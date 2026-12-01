@@ -1,0 +1,73 @@
+import type { BrowserContext, Request } from "playwright";
+
+/*
+ * Safe mode: the AI tester behaves like a careful tester on a live site. It never places an
+ * order, never pays, never deletes, never unsubscribes anyone, and only sends forms when the
+ * tester allowed it (a test site or the client's own site). Uploading a test file to a converter
+ * is allowed: that is what the tool is for. Everything it stopped is listed in the report.
+ */
+
+export type WriteMode =
+  /** Only reading: any request that could send or change data is stopped (and noted). */
+  | "none"
+  /** Uploads and conversions may be sent; orders, payments, deletes never. */
+  | "uploads"
+  /** Forms may be sent too (test site or own site, "Send forms" on); orders, payments, deletes never. */
+  | "forms";
+
+/** Requests that are never sent in any mode. */
+export const NEVER =
+  /\/(checkout\/(place|complete|confirm|submit)|place-?order|submit-?order|orders?\/(create|place|submit|new)|payment(s)?\/(create|confirm|capture|process)|charge|capture|refund|delete|destroy|remove-?account|close-?account|unsubscribe|cancel-?(subscription|order|plan))\b|api\.stripe\.com\/v1\/(charges|payment_intents\/[^/]+\/confirm|payment_methods)|api\.razorpay\.com\/v1\/(payments|orders)|paypal\.com\/v\d\/(checkout\/orders|payments)|api\.cashfree|payu|instamojo|paytm\.in\/.*(transaction|order)/i;
+
+/** Words on buttons that place orders or pay: the tester never clicks them. */
+export const NEVER_CLICK = /\b(place (my )?order|confirm (and )?pay|pay now|pay ₹|pay \$|complete (purchase|order)|buy now and pay|submit payment|delete (my )?account|close (my )?account|unsubscribe|cancel (my )?(subscription|plan|order))\b/i;
+
+/** Analytics and ad beacons always go through (the tracking checks need to see them). */
+const BEACON = /google-analytics\.com|googletagmanager\.com|analytics\.google\.com|facebook\.com\/tr|connect\.facebook\.net|doubleclick\.net|clarity\.ms|hotjar|linkedin\.com\/(px|li)|bat\.bing\.com|snap\.licdn|tiktok\.com\/(i18n|api\/v2\/pixel)|plausible|matomo|segment\.(io|com)|mixpanel|amplitude/i;
+
+const UPLOADISH = /upload|convert|process|merge|compress|split|resize|file|image|pdf|api|job|task|tool/i;
+
+export interface Guard {
+  /** What was stopped, in plain words. */
+  stopped: string[];
+  setMode(mode: WriteMode): void;
+}
+
+function describe(req: Request): string {
+  try {
+    const u = new URL(req.url());
+    return `${req.method()} ${u.host}${u.pathname}`;
+  } catch {
+    return `${req.method()} ${req.url().slice(0, 120)}`;
+  }
+}
+
+/** Puts the safety rules on a browser context. */
+export async function guard(context: BrowserContext, mode: WriteMode): Promise<Guard> {
+  const g = { stopped: [] as string[], mode };
+  await context.route("**/*", (route) => {
+    const req = route.request();
+    const method = req.method();
+    const url = req.url();
+    if (method === "GET" || method === "HEAD" || method === "OPTIONS" || BEACON.test(url)) return route.continue();
+    const stop = (why: string) => {
+      const line = `${describe(req)} — ${why}`;
+      if (!g.stopped.includes(line)) g.stopped.push(line);
+      return route.abort("blockedbyclient");
+    };
+    if (NEVER.test(url)) return stop("never sent (order, payment or delete)");
+    if (g.mode === "none") return stop("not sent: safe mode reads only in this test");
+    if (g.mode === "uploads") {
+      const multipart = /multipart\/form-data/i.test(req.headers()["content-type"] ?? "");
+      if (multipart || UPLOADISH.test(new URL(url).pathname)) return route.continue();
+      return stop("not sent: safe mode sends only the test files in this test");
+    }
+    return route.continue();
+  });
+  return {
+    stopped: g.stopped,
+    setMode(m) {
+      g.mode = m;
+    },
+  };
+}

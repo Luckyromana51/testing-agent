@@ -423,6 +423,22 @@ Everything that was deferred in wave 3 for want of a paid account is now built s
 
 - **Still deferred (noted in the handbook and gap doc)**: component/Storybook visual tests (needs a running Storybook; visual-compare covers it), test management & traceability (covered by manual checklists + master-control gate), and richer Allure-style history / a single combined risk score (the trends view and master-control gate already cover these). Native Wear/TV apps and MQTT/BLE IoT still need the matching emulators/broker; the web/panel side is covered above.
 
+## AI tester: tests like a human (December 2026)
+
+The scanner checks pages; the **AI tester** (tool tab "AI tester", on by default for websites, shops and web apps) checks what the product *does*, the way a human tester would:
+
+1. **Explore** – opens the site like a new visitor, works out what it is for and what each page is (home, tool, login, pricing, checkout…), and finds what can be tried (upload forms, sign-in, contact, newsletter, search, sort, pages, add to cart, cookie banner, chat, pop-ups).
+2. **Plan** – writes test cases: GLV's built-in flows for what it found, plus the AI's own cases for this particular site, plus any goals you type ("Try to break the sign-up form").
+3. **Act** – does them in a real browser: uploads real test files (made in-house, with known colours and order), clicks, downloads. A screenshot after every step, the console errors, failed calls, a network log (HAR) and the accessibility tree are kept.
+4. **Verify** – opens what came back: is it really a PDF (not an error page), how many pages, are they in the order uploaded, is any page blank, is it smaller (compressors). Every failure is run again (up to 3 times) before it is reported, with a confidence level.
+5. **Report** – each case passed or failed with steps, expected vs actual, screenshot and the output file ("Tested like a human" tab, and a full HTML report).
+
+**Safe mode** (default): never places an order, pays, deletes or unsubscribes; uploads test files to converters; checks forms but does not send enquiries unless "Send forms" is chosen (test site or your own site only). Polite speed, one page at a time.
+
+**Brain**: Claude with `ANTHROPIC_API_KEY` in `.env` (sees screenshots too); else a local Ollama model on GLV's server (`OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_VISION_MODEL`); else GLV's rules (the built-in flows still run; the exploratory goals and AI page review are skipped and the report says so). PDF page pictures need Poppler, which is in the Docker image.
+
+The same release adds 15 website checks a human tester does (analytics events after consent, embeds, video that plays, social links, www/trailing-slash redirects, the error page, date/number/email field formats, CSRF tokens on public forms, risky HTTP methods, secrets in JavaScript, password rules, HTTP/2 and CDN, outside services that failed, domain expiry, dark mode), and the report now opens with **In short** and **Fix these 5 first** (P1–P4) above the score.
+
 ## Client connections (SSH, Hostinger, MCP)
 
 Everything runs on GLV's own servers. A project's **Connections** tab is how they reach the client's own system. The owner adds a connection and presses **Test the connection**; from then on every test of the project (scheduled ones too) adds that connection's read-only checks to the report.

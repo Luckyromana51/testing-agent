@@ -49,7 +49,9 @@ import { loadOwnChecks, moduleOn, moduleReady, MODULES } from "./modules.js";
 import { MAX_PAGES, WEB_PRODUCTS } from "./products.js";
 import { flakyIssues, trendPoints } from "./trends.js";
 import { cleanWatch, watchUrl, Watcher } from "./watch.js";
-import { reportHtml, reportPdf } from "./report-html.js";
+import { appendixHtml, reportHtml, reportPdf } from "./report-html.js";
+import { bugList, bugsCsv, fixedSince } from "./bugs.js";
+import { checkOutcomes } from "./outcomes.js";
 import { validateTarget } from "./runner/urls.js";
 
 export { validateTarget } from "./runner/urls.js";
@@ -98,7 +100,7 @@ export function parallelProjects(asked?: number): number {
 const MAX_UPLOAD = 300_000_000;
 
 const SEVERITIES: Severity[] = ["critical", "high", "medium", "low", "info"];
-const STATUSES: IssueStatus[] = ["open", "in_progress", "fixed", "verified", "reopened", "wont_fix"];
+const STATUSES: IssueStatus[] = ["open", "in_progress", "fixed", "verified", "reopened", "wont_fix", "false_alarm"];
 const SCHEDULES: Schedule[] = ["off", "daily", "weekly"];
 
 class HttpError extends Error {
@@ -944,8 +946,72 @@ export async function createApp(opts: AppOptions) {
     const run = stores.runs.get(id);
     if (!run) throw new HttpError(404, "Run not found");
     if (!run.result) throw new HttpError(409, "This test has no result yet.");
-    return { html: reportHtml(run, stores.projects.get(run.projectId ?? "")?.name ?? run.url), name: exportOf(id).name };
+    const issues = run.projectId ? stores.issues.list(run.projectId) : [];
+    return { html: reportHtml(run, stores.projects.get(run.projectId ?? "")?.name ?? run.url, undefined, { issues, artifactsDir: queue.artifactsDir(run.id) }), name: exportOf(id).name };
   };
+  const runWithResult = (id: string) => {
+    const run = stores.runs.get(id);
+    if (!run) throw new HttpError(404, "Run not found");
+    if (!run.result) throw new HttpError(409, "This test has no result yet.");
+    return run;
+  };
+  app.get<{ Params: { id: string } }>("/api/runs/:id/appendix.html", async (req, reply) => {
+    const run = runWithResult(req.params.id);
+    reply.header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:").header("X-Content-Type-Options", "nosniff");
+    return reply.type("text/html; charset=utf-8").send(appendixHtml(run, stores.projects.get(run.projectId ?? "")?.name ?? run.url));
+  });
+  app.get<{ Params: { id: string } }>("/api/runs/:id/appendix.pdf", async (req, reply) => {
+    const run = runWithResult(req.params.id);
+    const pdf = await reportPdf(appendixHtml(run, stores.projects.get(run.projectId ?? "")?.name ?? run.url));
+    reply.header("Content-Disposition", `attachment; filename="${exportOf(run.id).name}-appendix.pdf"`).header("X-Content-Type-Options", "nosniff");
+    return reply.type("application/pdf").send(pdf);
+  });
+
+  // ---- The bug list: the online page, CSV and JSON for Jira or Linear, and "Mark as false alarm" ----
+  const bugsOf = (id: string) => {
+    const run = runWithResult(id);
+    const issues = run.projectId ? stores.issues.list(run.projectId) : [];
+    return { run, issues, bugs: bugList(run, issues) };
+  };
+  app.get<{ Params: { id: string } }>("/api/runs/:id/bugs", async (req) => {
+    const { run, issues, bugs } = bugsOf(req.params.id);
+    const outcomes = checkOutcomes(run.result!);
+    return {
+      bugs,
+      fixed: fixedSince(run.id, issues),
+      falseAlarms: issues.filter((i) => i.status === "false_alarm").map((i) => ({ key: i.fingerprint, ref: i.key, title: i.title, issueId: i.id })),
+      outcomes: { counts: outcomes.counts, notTested: outcomes.list.filter((o) => o.outcome === "could-not-test"), notApplicable: outcomes.list.filter((o) => o.outcome === "not-applicable") },
+      diff: run.diff ?? null,
+    };
+  });
+  app.get<{ Params: { id: string } }>("/api/runs/:id/bugs.csv", async (req, reply) => {
+    const { run, bugs } = bugsOf(req.params.id);
+    reply.header("Content-Disposition", `attachment; filename="${exportOf(run.id).name}-bugs.csv"`).header("X-Content-Type-Options", "nosniff");
+    return reply.type("text/csv; charset=utf-8").send("\ufeff" + bugsCsv(bugs));
+  });
+  app.get<{ Params: { id: string } }>("/api/runs/:id/bugs.json", async (req, reply) => {
+    const { run, bugs } = bugsOf(req.params.id);
+    reply.header("Content-Disposition", `attachment; filename="${exportOf(run.id).name}-bugs.json"`).header("X-Content-Type-Options", "nosniff");
+    return reply.type("application/json").send(JSON.stringify({ site: run.result!.startUrl, testedAt: run.finishedAt ?? run.createdAt, run: run.id, bugs }, null, 1));
+  });
+  app.post<{ Params: { id: string } }>("/api/runs/:id/false-alarm", async (req) => {
+    const run = runWithResult(req.params.id);
+    const b = body<{ key: string; reason: string; undo: boolean }>(req);
+    if (!run.projectId) throw new HttpError(400, "This test has no project.");
+    const issue = stores.issues.list(run.projectId).find((i) => i.fingerprint === String(b.key ?? ""));
+    if (!issue) throw new HttpError(404, "That bug is not on the project's issue board yet.");
+    const now = new Date().toISOString();
+    const by = req.user!.name;
+    const reason = String(b.reason ?? "").trim().slice(0, 500);
+    const next: Issue = {
+      ...issue,
+      status: b.undo ? "open" : "false_alarm",
+      updatedAt: now,
+      history: [...issue.history, { at: now, type: "status", text: b.undo ? "No longer a false alarm: back in the report" : `Marked as a false alarm${reason ? `: ${reason}` : ""}. It stays out of reports.`, by, runId: run.id }],
+    };
+    stores.issues.save(next);
+    return { ok: true, status: next.status };
+  });
   app.get<{ Params: { id: string } }>("/api/runs/:id/report.html", async (req, reply) => {
     const { html } = clientReport(req.params.id);
     // Only our inline styles: no scripts, nothing fetched.
@@ -1058,6 +1124,15 @@ export async function createApp(opts: AppOptions) {
           reply.header("Content-Disposition", `attachment; filename="${file}"`);
           reply.type("application/xml");
         }
+        return reply.sendFile(file, queue.artifactsDir(id));
+      }
+      // The AI tester's evidence: the files the site gave back (the converted PDF...) and each
+      // case's network log. Always downloaded, never shown as a page.
+      if (/^[\w-]+$/.test(id) && /^tool-ai-tester-[\w.-]+\.(pdf|zip|docx|xlsx|pptx|webp|gif|har|csv|txt|bin)$/.test(file)) {
+        reply.header("Content-Disposition", `attachment; filename="${file}"`);
+        reply.header("X-Content-Type-Options", "nosniff");
+        reply.header("Content-Security-Policy", "sandbox");
+        reply.type("application/octet-stream");
         return reply.sendFile(file, queue.artifactsDir(id));
       }
       // A page's network log as HAR, for Chrome's or any HAR viewer: downloaded, never shown.

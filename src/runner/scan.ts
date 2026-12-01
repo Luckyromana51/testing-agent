@@ -21,7 +21,7 @@ import { exploreApp } from "../app/explore.js";
 import { chosenSystem, detectSystem, profileOf } from "../app/systems.js";
 import type { RoleSession } from "./journeys.js";
 import { categoriesFor } from "../products.js";
-import { isCrawlable, normaliseUrl, siteOf } from "./urls.js";
+import { isCrawlable, isDemoPath, normaliseUrl, siteOf } from "./urls.js";
 import { scoreFindings } from "./score.js";
 import { addressAllowed, controlScope, globMatch, NETWORKS, type RunControl } from "../control.js";
 
@@ -32,6 +32,31 @@ const MOBILE = { width: 390, height: 844 };
 /** An iPad Air held upright. */
 export const TABLET = { width: 820, height: 1180 };
 const RETRY_STATUSES = [429, 502, 503, 504];
+
+/**
+ * Was the test browser stopped by a firewall or bot check, not by a broken page? Opens the page
+ * again "by hand" (a plain request, not the browser) and looks for Cloudflare, Sucuri, Akamai and
+ * captcha challenge pages. A page behind one is "Could not test", never "Page failed to load".
+ */
+export async function blockedBy(context: BrowserContext, url: string): Promise<string | null> {
+  const res = await context.request.get(url, { timeout: 20_000, failOnStatusCode: false, maxRedirects: 5 }).catch(() => null);
+  if (!res) return null;
+  const h = res.headers();
+  const body = (await res.text().catch(() => "")).slice(0, 20_000);
+  return blockReason(res.status(), h, body);
+}
+
+/** Pure, for tests: the firewall that answered, from the status, headers and page. */
+export function blockReason(status: number, h: Record<string, string>, body: string): string | null {
+  if (h["cf-mitigated"] === "challenge" || /cf-chl|challenge-platform|Just a moment\.\.\.|Attention Required! \| Cloudflare/i.test(body))
+    return "Cloudflare showed a bot check to the test browser";
+  if (status >= 400 && /cloudflare/i.test(h["server"] ?? "") && (status === 403 || status === 503 || status === 429)) return `Cloudflare refused the test browser (HTTP ${status})`;
+  if (/sucuri/i.test(h["server"] ?? "") || h["x-sucuri-block"] || /Sucuri WebSite Firewall - Access Denied/i.test(body)) return "The Sucuri firewall blocked the test browser";
+  if (status === 403 && /AkamaiGHost/i.test(h["server"] ?? "")) return "Akamai blocked the test browser";
+  if (/g-recaptcha|h-captcha|hcaptcha\.com\/1\/api|captcha-delivery\.com|px-captcha|Request unsuccessful\. Incapsula/i.test(body) && (status >= 400 || body.length < 6000))
+    return "A captcha or bot check stopped the test browser";
+  return null;
+}
 /** More pages at once than this does not make a test faster: the site and the server become the limit. */
 export const MAX_PARALLEL = 16;
 
@@ -347,6 +372,10 @@ async function scanPage(
     artifactsDir: opts.artifactsDir,
   });
   const runAgent = async (agent: PageAgent) => {
+    // A text or data file the crawl opened (security.txt, robots.txt, a JSON feed) is not a web
+    // page: title, language and viewport checks do not apply to it.
+    const type = res?.headers()["content-type"] ?? "";
+    if (type && !/html|xhtml/i.test(type)) return [];
     busy.add(agent.name);
     show("Checking");
     const at = inspector?.now() ?? 0;
@@ -408,7 +437,13 @@ async function scanPage(
           throw err;
         }
       });
-    res = await open();
+    // Check twice before reporting: a page that does not open is opened once more first.
+    res = await open().catch(async (e) => {
+      show(`${url} did not open (${(e as Error).message.split("\n")[0]}): trying once more`);
+      await sleep(2000);
+      for (const list of Object.values(signals)) list.length = 0;
+      return open();
+    });
     for (let attempt = 0; attempt < (control.retries ?? 1) && res && RETRY_STATUSES.includes(res.status()); attempt++) {
       // Usually rate limiting or a brief hiccup, not a broken page: wait, then look again.
       throttled ||= res.status() === 429;
@@ -433,7 +468,9 @@ async function scanPage(
     result.title = (await page.title()).slice(0, 200);
   } catch (err) {
     result.error = (err as Error).message.split("\n")[0];
-    findings.push(
+    const blocked = await blockedBy(page.context(), url);
+    if (blocked) result.blocked = blocked;
+    else findings.push(
       finding({
         category: "functional",
         rule: "page-load-failed",
@@ -453,7 +490,9 @@ async function scanPage(
   }
 
   try {
-    if (result.status && result.status >= 400) {
+    const blocked = result.status && result.status >= 400 && [401, 403, 429, 503].includes(result.status) ? await blockedBy(page.context(), url) : null;
+    if (blocked) result.blocked = blocked;
+    else if (result.status && result.status >= 400) {
       findings.push(
         finding({
           category: "functional",
@@ -692,6 +731,10 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
       if (!linkSources.has(link)) linkSources.set(link, pageUrl);
       if (isCrawlable(link, origin, site.loggedIn) && !site.unsafe?.test(link) && !seen.has(link)) {
         seen.add(link);
+        if (isDemoPath(link, startUrl)) {
+          outOfScope++;
+          continue;
+        }
         if ((control.maxDepth !== undefined && next > control.maxDepth) || !addressAllowed(link, control)) {
           outOfScope++;
           continue;
@@ -1056,6 +1099,9 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
   }
   const agentStats = runner.finalStats();
   const score = scoreFindings(findings, pages.length, categories, agentStats);
+  // Pages a firewall kept the browser out of: "Could not test", with the reason, not a bug.
+  const blockedPages = pages.filter((p) => p.blocked);
+  if (blockedPages.length) score.incomplete = [...(score.incomplete ?? []), ...blockedPages.map((p) => `${p.url}: ${p.blocked}. Allow GLV's server address in the firewall, or test a copy without the bot check.`)];
   log(`Done: ${pages.length} pages, ${findings.length} findings`);
   return {
     startUrl,

@@ -125,7 +125,9 @@ export function seoFindings(url: string, f: SeoFacts): Finding[] {
       'Without <meta name="viewport"> the page will not scale on phones, which hurts mobile ranking.',
     );
   }
-  if (f.robotsNoindex) {
+  // Sign-in, sign-up, account, cart, checkout, search and thank-you pages are SUPPOSED to be noindex.
+  const privatePage = /\/(log-?in|sign-?in|sign-?up|register|account|my-?account|dashboard|admin|wp-admin|cart|basket|checkout|search|thank-?you|password|reset|auth)\b/i.test(new URL(url).pathname);
+  if (f.robotsNoindex && !privatePage) {
     add(
       "seo:noindex",
       "high",

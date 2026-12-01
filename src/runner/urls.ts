@@ -40,6 +40,19 @@ export function normaliseUrl(raw: string): string {
 export const UNSAFE_LOGGED_IN =
   /\/(cancel|deactivate|disable|enable|archive|unarchive|approve|reject|revoke|reset|clear|empty|purge|mark[-_]?(as[-_]?)?(read|unread|all|done)|toggle|send|resend|impersonate|switch[-_]?\w*|leave|accept|decline|confirm|verify|install|uninstall|sync|restore|duplicate|clone|copy)(\/|\?|$)|[?&](action|do|op|task|cmd|delete|remove|toggle)=/i;
 
+/**
+ * Demo and sample files a site ships (a library's /examples/, a theme's /demo/): not the
+ * client's pages, so their bugs are not the website's. Skipped unless the test starts inside one.
+ */
+export const DEMO_PATH = /\/(examples?|demos?|samples?|playground|storybook|test-pages?|fixtures)(\/|$)/i;
+export function isDemoPath(link: string, startUrl: string): boolean {
+  try {
+    return DEMO_PATH.test(new URL(link).pathname) && !DEMO_PATH.test(new URL(startUrl).pathname);
+  } catch {
+    return false;
+  }
+}
+
 export function isUnsafeLink(link: string, loggedIn = false): boolean {
   const u = new URL(link);
   const where = u.pathname + u.search;

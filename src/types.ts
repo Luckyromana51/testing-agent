@@ -35,6 +35,23 @@ export interface Finding {
   count?: number;
   /** The specialist agent that found it. */
   agent?: string;
+  /**
+   * Evidence a human tester would attach (the AI tester and the flow checks fill these in): the
+   * steps that show it, what should have happened and what did, the screenshot, the output file.
+   */
+  steps?: string[];
+  expected?: string;
+  actual?: string;
+  /** A picture in the run's artifacts folder. */
+  screenshot?: string;
+  /** Files in the run's artifacts folder (the converted PDF, the network log...). */
+  files?: { label: string; file: string }[];
+  /** How sure the test is: high when it failed every time it was re-run, medium on 2 of 3, low for one failure or an AI opinion. */
+  confidence?: "high" | "medium" | "low";
+  /** How often the failure came back when re-run, e.g. { tries: 3, failed: 3 }. */
+  reproduced?: { tries: number; failed: number };
+  /** How soon to fix it (P1 first), set from severity, how many people it touches and confidence. */
+  priority?: "P1" | "P2" | "P3" | "P4";
 }
 
 export interface Box {
@@ -53,6 +70,8 @@ export interface PageResult {
   loadMs: number | null;
   /** The tester skipped this page from master control before every check ran. */
   skipped?: string;
+  /** A firewall or bot check (Cloudflare...) stopped the test browser: "Could not test", not a bug. */
+  blocked?: string;
   /** Speed numbers from the browser's timing data (lab measurement). */
   metrics?: {
     ttfbMs: number;
@@ -867,7 +886,8 @@ export interface JourneyWatchRun {
   error?: string;
 }
 
-export type IssueStatus = "open" | "in_progress" | "fixed" | "verified" | "reopened" | "wont_fix";
+/** false_alarm: a person checked it and it is not a real bug; it stays out of reports and never reopens. */
+export type IssueStatus = "open" | "in_progress" | "fixed" | "verified" | "reopened" | "wont_fix" | "false_alarm";
 
 export interface IssueEvent {
   at: string;

@@ -15,6 +15,9 @@ import { Inspect, VisualCompare } from "./Inspect.tsx";
 import { is17802Clause, is17802Report, wcagReport, type CriterionStatus } from "../../../src/wcag.ts";
 import { handbookReport, type HandbookStatus } from "../../../src/handbook.ts";
 import { setView, useSimple } from "../view.ts";
+import { plainSummary, topFixes } from "../../../src/priority.ts";
+import { BugsTab } from "./BugsTab.tsx";
+import { HumanTab } from "./HumanTab.tsx";
 
 /** Products tested in a browser, which can be watched live. */
 const BROWSER_PRODUCTS = new Set(["website", "webapp", "saas", "crm", "ecommerce"]);
@@ -58,7 +61,7 @@ export function Report({ id }: { id: string }) {
   );
   const [actionError, setError] = useState("");
   const simple = useSimple();
-  const [tab, setTab] = useState<"summary" | "issues" | "pages" | "api" | "app" | "journeys" | "visual" | "wcag" | "types" | "cookies" | "changes" | "seo" | "agents" | "tools">("summary");
+  const [tab, setTab] = useState<"summary" | "bugs" | "issues" | "human" | "pages" | "api" | "app" | "journeys" | "visual" | "wcag" | "types" | "cookies" | "changes" | "seo" | "agents" | "tools">("summary");
   const error = loadError || actionError;
   // Simple view hides the detail tabs; one that was open goes back to "Fix first".
   useEffect(() => {
@@ -116,8 +119,20 @@ export function Report({ id }: { id: string }) {
             <summary className="btn ghost">Download</summary>
             <div className="download-list">
               <a href={`/api/runs/${run.id}/report.pdf`} download>
-                <strong>PDF report</strong>
-                <span className="muted small">For the client: scores, major issues with fixes, WCAG table, cookies</span>
+                <strong>PDF report (short)</strong>
+                <span className="muted small">For the client, about 3 pages: score, bugs by severity, top 5 fixes, Critical/High in detail, Medium/Low table</span>
+              </a>
+              <a href={`/api/runs/${run.id}/appendix.pdf`} download>
+                <strong>Appendix PDF</strong>
+                <span className="muted small">The long tables: testing types, WCAG 2.2, cookies, journeys, every check's result</span>
+              </a>
+              <a href={`/api/runs/${run.id}/bugs.csv`} download>
+                <strong>Bugs as CSV</strong>
+                <span className="muted small">Import into Jira or Linear: title, description with steps, priority, labels</span>
+              </a>
+              <a href={`/api/runs/${run.id}/bugs.json`} download>
+                <strong>Bugs as JSON</strong>
+                <span className="muted small">The same bug list for scripts and other trackers</span>
               </a>
               <a href={`/api/runs/${run.id}/report.html`} target="_blank" rel="noreferrer">
                 <strong>Printable page</strong>
@@ -222,6 +237,7 @@ export function Report({ id }: { id: string }) {
   const unit = unitOf(run);
   const notTested = result.notTested ?? {};
   const categories = (Object.keys(CATEGORY_LABEL) as Category[]).filter((c) => result.scores[c] !== undefined || c in notTested);
+  const hasHuman = (result.tools ?? []).some((t) => t.id === "ai-tester" && t.status === "done");
   const untestedIn = (c: Category) => (result.agentStats ?? []).filter((s) => s.category === c && s.untested).length;
   return (
     <div className="page run">
@@ -256,6 +272,8 @@ export function Report({ id }: { id: string }) {
           </div>
         </section>
       )}
+
+      <FirstThings run={run} groups={groups} unit={unit} onAll={() => setTab("issues")} />
 
       <section className="scores">
         <div className={`overall ${scoreTone(result.overallScore)}`}>
@@ -313,9 +331,17 @@ export function Report({ id }: { id: string }) {
         <button className={tab === "summary" ? "active" : ""} onClick={() => setTab("summary")}>
           Fix first {major.length > 0 && <span className="tab-count bad">{major.length}</span>}
         </button>
-        <button className={tab === "issues" ? "active" : ""} onClick={() => setTab("issues")}>
-          All issues ({groups.length})
+        <button className={tab === "bugs" ? "active" : ""} onClick={() => setTab("bugs")}>
+          Bug list
         </button>
+        <button className={tab === "issues" ? "active" : ""} onClick={() => setTab("issues")}>
+          All issues ({groups.filter((g) => g.severity !== "info").length})
+        </button>
+        {hasHuman && (
+          <button className={tab === "human" ? "active" : ""} onClick={() => setTab("human")}>
+            Tested like a human
+          </button>
+        )}
         {result.api && (
           <button className={tab === "api" ? "active" : ""} onClick={() => setTab("api")}>
             API ({result.api.calls.length} calls)
@@ -399,7 +425,7 @@ export function Report({ id }: { id: string }) {
               <div className="card good-card">Nothing critical or high was found. The other issues are in All issues, and are polish.</div>
             )}
             {major.map((g) => (
-              <MajorCard key={g.key} g={g} unit={unit.many} />
+              <MajorCard key={g.key} g={g} unit={unit.many} runId={run.id} />
             ))}
             {groups.length > major.length && (
               <button className="btn ghost see-all" onClick={() => setTab("issues")}>
@@ -410,7 +436,9 @@ export function Report({ id }: { id: string }) {
           <AiPanel run={run} />
         </>
       )}
-      {tab === "issues" && <IssueList groups={groups} categories={categories} unit={unit.many} />}
+      {tab === "issues" && <IssueList groups={groups} categories={categories} unit={unit.many} runId={run.id} />}
+      {tab === "bugs" && <BugsTab runId={run.id} hasProject={!!run.projectId} />}
+      {tab === "human" && <HumanTab runId={run.id} />}
       {tab === "pages" && <Pages run={run} onRunChange={reload} />}
       {tab === "api" && <ApiReport run={run} onRunChange={reload} />}
       {tab === "app" && <AppReport result={result} />}
@@ -427,7 +455,111 @@ export function Report({ id }: { id: string }) {
   );
 }
 
-function MajorCard({ g, unit }: { g: IssueGroup; unit: string }) {
+/** The first thing on the report: what it means in plain words, and the five fixes to do first. */
+function FirstThings({ run, groups, unit, onAll }: { run: Run; groups: IssueGroup[]; unit: { one: string; many: string }; onAll: () => void }) {
+  const result = run.result!;
+  const top = topFixes(groups, 5);
+  return (
+    <section className="card first-things">
+      <div className="first-summary">
+        <div className="eyebrow">In short</div>
+        <p>{run.ai?.summary ?? plainSummary(result, unit.one)}</p>
+      </div>
+      <div className="top-fixes">
+        <div className="top-fixes-head">
+          <h2 className="section-title">{top.length ? `Fix these ${top.length === 1 ? "first" : `${top.length} first`}` : "Nothing urgent to fix"}</h2>
+          {groups.length > top.length && (
+            <button className="btn ghost small" onClick={onAll}>
+              All {groups.length} issues →
+            </button>
+          )}
+        </div>
+        {top.length === 0 && <p className="muted">No critical, high, medium or low issues were found.</p>}
+        <ol className="top-fix-list">
+          {top.map((t) => (
+            <li key={t.group.key} className={`top-fix sev-border-${t.group.severity}`}>
+              <div className="top-fix-title">
+                <span className={`prio prio-${t.priority}`} title="Priority: P1 first">
+                  {t.priority}
+                </span>
+                <strong>{t.group.first.title}</strong>
+              </div>
+              <div className="muted small">
+                <Sev s={t.group.severity} /> {CATEGORY_LABEL[t.group.first.category]} ·{" "}
+                {t.group.pages.length > 1 ? `on ${t.group.pages.length} ${unit.many}` : pathOf(t.group.first.pageUrl)}
+                {t.group.first.confidence && ` · ${t.group.first.confidence} confidence`}
+                {t.group.first.reproduced && t.group.first.reproduced.tries > 1 && ` (failed ${t.group.first.reproduced.failed} of ${t.group.first.reproduced.tries} tries)`}
+              </div>
+              <div className="top-fix-why">{t.why}</div>
+            </li>
+          ))}
+        </ol>
+      </div>
+    </section>
+  );
+}
+
+/** The proof a human tester attaches: steps, expected vs actual, screenshot, output files, confidence. */
+function Evidence({ f, runId }: { f: Finding; runId: string }) {
+  if (!f.steps?.length && !f.expected && !f.screenshot && !f.files?.length) return null;
+  return (
+    <div className="evidence-box">
+      {f.steps && f.steps.length > 0 && (
+        <div>
+          <div className="stat-label">Steps to reproduce</div>
+          <ol className="evidence-steps">
+            {f.steps.map((s, i) => (
+              <li key={i}>{s}</li>
+            ))}
+          </ol>
+        </div>
+      )}
+      {(f.expected || f.actual) && (
+        <div className="exp-act">
+          {f.expected && (
+            <div>
+              <div className="stat-label">Expected</div>
+              <div>{f.expected}</div>
+            </div>
+          )}
+          {f.actual && (
+            <div>
+              <div className="stat-label">Actual</div>
+              <div className="bad">{f.actual}</div>
+            </div>
+          )}
+        </div>
+      )}
+      <div className="evidence-media">
+        {f.screenshot && (
+          <a href={api.artifact(runId, f.screenshot)} target="_blank" rel="noreferrer">
+            <img src={api.artifact(runId, f.screenshot)} alt="Screenshot when it went wrong" loading="lazy" />
+          </a>
+        )}
+        {f.files && f.files.length > 0 && (
+          <ul className="evidence-files">
+            {f.files.map((x) => (
+              <li key={x.file}>
+                <a href={api.artifact(runId, x.file)} target="_blank" rel="noreferrer" download={/\.(jpe?g|png)$/i.test(x.file) ? undefined : x.file}>
+                  {x.label}
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      {(f.confidence || f.priority) && (
+        <div className="muted small">
+          {f.confidence && `Confidence: ${f.confidence}`}
+          {f.reproduced && f.reproduced.tries > 1 && ` · failed ${f.reproduced.failed} of ${f.reproduced.tries} tries`}
+          {f.confidence === "low" && " · an opinion or a one-off: check it by eye"}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MajorCard({ g, unit, runId }: { g: IssueGroup; unit: string; runId: string }) {
   const [open, setOpen] = useState(false);
   const f = g.first;
   return (
@@ -445,6 +577,7 @@ function MajorCard({ g, unit }: { g: IssueGroup; unit: string }) {
         </button>
       </div>
       <p>{f.detail}</p>
+      <Evidence f={f} runId={runId} />
       <FixBox fix={fixFor(f)} />
       {open && <Occurrences g={g} unit={unit} />}
     </div>
@@ -557,7 +690,7 @@ function AiPanel({ run: initial }: { run: Run }) {
   );
 }
 
-function IssueList({ groups, categories, unit }: { groups: IssueGroup[]; categories: Category[]; unit: string }) {
+function IssueList({ groups, categories, unit, runId }: { groups: IssueGroup[]; categories: Category[]; unit: string; runId: string }) {
   const [cat, setCat] = useState<Category | "all">("all");
   const [minSev, setMinSev] = useState<Severity>("low");
   const [open, setOpen] = useState<string | null>(null);
@@ -617,6 +750,7 @@ function IssueList({ groups, categories, unit }: { groups: IssueGroup[]; categor
               {open === key && (
                 <div className="finding-body">
                   <p>{f.detail}</p>
+                  <Evidence f={f} runId={runId} />
                   <FixBox fix={fixFor(f)} />
                   <Occurrences g={g} unit={unit} />
                 </div>
@@ -929,7 +1063,7 @@ function TypesTab({ run }: { run: Run }) {
         ))}
       </div>
       <p className="muted small">
-        {report.rows.length} testing types of the Software Testing Handbook apply to this kind of product. This test ran {plural(report.checks, "check")}
+        {report.rows.length} testing types apply to this kind of product. This test ran {plural(report.checks, "check")}
         {report.cases > 0 && (
           <>
             {" "}and counted {report.cases.toLocaleString("en-IN")} test cases, {report.casesFailed.toLocaleString("en-IN")} of them failed

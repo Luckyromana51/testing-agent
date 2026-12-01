@@ -1,3 +1,4 @@
+import { aiTesterTool } from "./ai-tester.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { CONNECTION_TOOLS } from "../connections/tools.js";
 import path from "node:path";
@@ -70,7 +71,8 @@ export type { ToolChoice, ToolInfo, ToolStat } from "./types.js";
 
 /** Every outside tool the platform can run, in the order of their tabs. Add new tools here. */
 export const TOOLS: Tool[] = [
-  // Websites and web apps
+  // Websites and web apps. The AI tester first: it tests what the product does, like a person.
+  aiTesterTool,
   lighthouseTool,
   vnuTool,
   zapTool,

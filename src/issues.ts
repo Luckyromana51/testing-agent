@@ -106,7 +106,7 @@ export function syncIssues(
   let seq = project.issueSeq;
   const seen = new Set<string>();
   for (const m of merged) {
-    if (m.status === "verified" || m.status === "wont_fix") {
+    if (m.status === "verified" || m.status === "wont_fix" || m.status === "false_alarm") {
       changed.push({ ...m, updatedAt: now });
       continue;
     }
@@ -114,7 +114,7 @@ export function syncIssues(
       ...m,
       status: "verified",
       updatedAt: now,
-      history: [...m.history, { at: now, type: "status", text: `Merged into ${m.mergedInto}: the same problem, only a number in its title differed.`, runId: run.id }],
+      history: [...m.history, { at: now, type: "status", text: `Merged into ${m.mergedInto}: the same problem (only a number differed, or another check reported the same bug).`, runId: run.id }],
     });
   }
 
@@ -234,7 +234,7 @@ export function syncIssues(
 
   const finalStatus = new Map(existing.map((i) => [i.id, i.status]));
   for (const i of [...changed, ...created]) finalStatus.set(i.id, i.status);
-  diff.open = [...finalStatus.values()].filter((s) => s !== "verified" && s !== "wont_fix" && s !== "fixed").length;
+  diff.open = [...finalStatus.values()].filter((s) => s !== "verified" && s !== "wont_fix" && s !== "false_alarm" && s !== "fixed").length;
 
   return { changed, created, diff, project: { ...project, issueSeq: seq } };
 }

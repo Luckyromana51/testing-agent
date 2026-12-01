@@ -1,0 +1,160 @@
+import { finding } from "../runner/finding.js";
+import type { Finding, Severity } from "../types.js";
+import type { CaseKind, CaseResult, TesterReport } from "./types.js";
+
+/*
+ * Report: each failed case becomes an issue with everything a developer needs to see it for
+ * themselves: steps, expected vs actual, the page, the screenshot of the moment it went wrong,
+ * the output file, the network log, and how sure the test is. The human-eye review adds its
+ * problems as issues too, marked as an AI opinion (low confidence) so nobody mistakes them for
+ * a measured failure.
+ */
+
+const CATEGORY: Partial<Record<CaseKind, Finding["category"]>> = {
+  "login-wrong-password": "security",
+  "signup-validation": "security",
+};
+
+const cap = (s: Severity, max: Severity): Severity => {
+  const order: Severity[] = ["critical", "high", "medium", "low", "info"];
+  return order[Math.max(order.indexOf(s), order.indexOf(max))];
+};
+
+function caseFinding(c: CaseResult): Finding {
+  const last = [...c.steps].reverse().find((s) => s.screenshot);
+  const bad = c.steps.find((s) => !s.ok);
+  const files = [
+    ...c.outputs.map((o) => ({ label: `Output file: ${o.name} (${o.type.toUpperCase()})`, file: o.file })),
+    ...c.outputs.flatMap((o) => (o.previews ?? []).map((p, i) => ({ label: `Output page ${i + 1} preview`, file: p }))),
+    ...(c.har ? [{ label: "Network log (HAR)", file: c.har }] : []),
+    ...(c.tree ? [{ label: "Accessibility tree at the end", file: c.tree }] : []),
+  ];
+  const evidence = [
+    ...(c.consoleErrors.length ? [`Browser errors: ${c.consoleErrors.slice(0, 3).join(" | ")}`] : []),
+    ...(c.failedRequests.length ? [`Failed calls: ${c.failedRequests.slice(0, 3).join(" | ")}`] : []),
+    ...c.outputs.flatMap((o) => o.checks.map((k) => `${k.ok ? "✓" : "✗"} ${k.text}`)),
+    ...(c.note ? [c.note] : []),
+  ].join("\n");
+  return {
+    ...finding({
+      category: CATEGORY[c.kind] ?? "functional",
+      rule: `ai-tester:${c.kind}`,
+      severity: c.by === "ai" && c.confidence === "low" ? cap(c.severity, "medium") : c.severity,
+      title: `${c.title}: failed`,
+      detail: `${c.why} ${c.actual}`,
+      pageUrl: c.url,
+      evidence: evidence || undefined,
+    }),
+    steps: c.steps.map((s) => `${s.text}${s.ok ? "" : ` (failed: ${s.error})`}`),
+    expected: c.expected,
+    actual: c.actual,
+    ...((bad ?? last)?.screenshot ? { screenshot: (bad ?? last)?.screenshot } : {}),
+    ...(files.length ? { files } : {}),
+    confidence: c.confidence,
+    reproduced: { tries: c.tries, failed: c.failures },
+  };
+}
+
+export function findingsFrom(r: TesterReport): Finding[] {
+  const out: Finding[] = r.cases.filter((c) => c.status === "failed").map(caseFinding);
+  // A server error during a task that otherwise passed is still a bug a user would hit.
+  for (const c of r.cases.filter((x) => x.status === "passed")) {
+    const fives = c.failedRequests.filter((x) => /^5\d\d/.test(x));
+    if (!fives.length) continue;
+    out.push({
+      ...finding({ category: "functional", rule: "ai-tester:server-error-during-task", severity: "high", title: `A server error happened during "${c.title}"`, detail: `The task looked fine on screen, but the site's server failed on ${fives.length} call(s) while doing it. Something behind the page is broken.`, pageUrl: c.url, evidence: fives.slice(0, 5).join("\n") }),
+      steps: c.steps.map((s) => s.text),
+      expected: "Every call the page makes succeeds.",
+      actual: fives[0],
+      ...(c.har ? { files: [{ label: "Network log (HAR)", file: c.har }] } : {}),
+      confidence: "high",
+    });
+  }
+  r.reviews.forEach((v, i) => {
+    for (const issue of v.issues) {
+      out.push({
+        ...finding({
+          category: "functional",
+          rule: v.by === "ai" ? "ux:ai-review" : "ux:review",
+          severity: v.by === "ai" ? cap(issue.severity, "medium") : issue.severity,
+          title: issue.title,
+          detail: `${issue.why} Fix: ${issue.fix}${v.by === "ai" ? " (An AI reviewer's opinion from the screenshots: check it by eye.)" : ""}`,
+          pageUrl: v.url,
+        }),
+        screenshot: `tool-ai-tester-review-${i + 1}-desktop.jpg`,
+        files: [{ label: "Phone view", file: `tool-ai-tester-review-${i + 1}-phone.jpg` }],
+        confidence: v.by === "ai" ? "low" : "high",
+      });
+    }
+    const missing = Object.entries(v.trust).filter(([, ok]) => !ok).map(([k]) => k);
+    if (i === 0 && missing.length >= 2) {
+      out.push({
+        ...finding({
+          category: "functional",
+          rule: "ux:trust-signals",
+          severity: "low",
+          title: `Few trust signals: no ${missing.join(", ")}`,
+          detail: "Visitors look for contact details, an about page, reviews and policies before they buy, sign up or upload files. Add the missing ones, linked from the footer.",
+          pageUrl: v.url,
+        }),
+        confidence: "medium",
+      });
+    }
+  });
+  return out;
+}
+
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/** The AI tester's own page: every case, its steps with pictures, and the output files. */
+export function testerHtml(r: TesterReport): string {
+  const count = (s: string) => r.cases.filter((c) => c.status === s).length;
+  const badge = (s: string) => `<span class="b ${s}">${s === "passed" ? "Passed" : s === "failed" ? "Failed" : s === "blocked" ? "Could not run" : "Skipped"}</span>`;
+  const cases = r.cases
+    .map(
+      (c) => `<details class="case ${c.status}"${c.status === "failed" ? " open" : ""}>
+<summary>${badge(c.status)} <strong>${esc(c.title)}</strong> <span class="m">${c.by === "ai" ? "AI case" : "built-in flow"}${c.status === "failed" ? ` · ${c.severity} · ${c.confidence} confidence (failed ${c.failures} of ${c.tries})` : ""}</span></summary>
+<p class="m">${esc(c.why)}</p>
+<p><b>Expected:</b> ${esc(c.expected)}<br><b>Actual:</b> ${esc(c.actual)}</p>
+<p class="m">Page: <a href="${esc(c.url)}" target="_blank" rel="noreferrer">${esc(c.url)}</a></p>
+${c.steps.length ? `<ol class="steps">${c.steps.map((s) => `<li class="${s.ok ? "" : "bad"}">${esc(s.text)}${s.thought ? `<div class="m">Thinking: ${esc(s.thought)}</div>` : ""}${s.error ? `<div class="err">${esc(s.error)}</div>` : ""}${s.screenshot ? `<a href="${s.screenshot}" target="_blank"><img loading="lazy" src="${s.screenshot}" alt="After step ${s.n}"></a>` : ""}</li>`).join("")}</ol>` : ""}
+${c.outputs.map((o) => `<div class="out"><b>Output:</b> <a href="${o.file}" download>${esc(o.name)}</a> (${o.type.toUpperCase()}${o.pages ? `, ${o.pages} page(s)` : ""}${o.pageSizes ? `, ${esc(o.pageSizes.join(", "))}` : ""})<ul>${o.checks.map((k) => `<li class="${k.ok ? "ok" : "bad"}">${k.ok ? "✓" : "✗"} ${esc(k.text)}</li>`).join("")}</ul>${(o.previews ?? []).map((p) => `<img class="pv" src="${p}" alt="Output page">`).join("")}</div>`).join("")}
+${c.consoleErrors.length ? `<p class="err">Browser errors: ${esc(c.consoleErrors.slice(0, 5).join(" | "))}</p>` : ""}
+${c.failedRequests.length ? `<p class="err">Failed calls: ${esc(c.failedRequests.slice(0, 5).join(" | "))}</p>` : ""}
+${c.tracking?.length ? `<p class="m">Tracking seen: ${esc(c.tracking.join(", "))}</p>` : ""}
+${c.note ? `<p class="m">${esc(c.note)}</p>` : ""}
+<p class="m">${c.har ? `<a href="${c.har}" download>Network log (HAR)</a>` : ""} ${c.tree ? ` · <a href="${c.tree}" target="_blank">Accessibility tree</a>` : ""}</p>
+</details>`,
+    )
+    .join("\n");
+  const reviews = r.reviews
+    .map(
+      (v, i) => `<div class="rev"><img src="tool-ai-tester-review-${i + 1}-desktop.jpg" alt="Desktop"><img class="ph" src="tool-ai-tester-review-${i + 1}-phone.jpg" alt="Phone"><div><b>${esc(v.url)}</b> <span class="m">(${v.by === "ai" ? "AI reviewer" : "GLV rules"})</span>
+<p>"${esc(v.firstImpression)}"</p>
+<p class="m">Purpose clear: ${v.purposeClear === null ? "?" : v.purposeClear ? "yes" : "no"} · Main button obvious: ${v.ctaObvious === null ? "?" : v.ctaObvious ? "yes" : "no"} · Menu clear: ${v.navClear === null ? "?" : v.navClear ? "yes" : "no"} · Trust: ${Object.entries(v.trust).map(([k, ok]) => `${k} ${ok ? "✓" : "✗"}`).join(", ")}</p>
+${v.issues.length ? `<ul>${v.issues.map((x) => `<li><b>${esc(x.title)}</b> (${x.severity}): ${esc(x.why)} <i>Fix: ${esc(x.fix)}</i></li>`).join("")}</ul>` : "<p>No problems seen.</p>"}</div></div>`,
+    )
+    .join("");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI tester report</title>
+<style>
+:root{--bg:#fff;--fg:#1d2330;--m:#5d6677;--line:#e3e6ec;--ok:#147a3d;--bad:#b42318;--card:#f7f8fa}
+@media (prefers-color-scheme:dark){:root{--bg:#14171c;--fg:#e8eaee;--m:#9aa3b2;--line:#2a2f38;--ok:#4ec27f;--bad:#ff7b72;--card:#1b1f26}}
+body{font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--fg);margin:0 auto;max-width:1100px;padding:16px}
+h1{font-size:22px;margin:0 0 4px}.m{color:var(--m);font-size:13px}a{color:inherit}
+.sum{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0}.sum div{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 14px}
+.case{border:1px solid var(--line);border-radius:8px;margin:8px 0;padding:8px 12px;background:var(--card)}.case.failed{border-left:4px solid var(--bad)}.case.passed{border-left:4px solid var(--ok)}
+summary{cursor:pointer}.b{font-size:12px;font-weight:600;padding:2px 8px;border-radius:10px;border:1px solid var(--line)}.b.passed{color:var(--ok)}.b.failed{color:var(--bad)}
+.steps{padding-left:20px}.steps li{margin:8px 0}.steps img{display:block;max-width:360px;width:100%;border:1px solid var(--line);border-radius:4px;margin-top:4px}
+.bad,.err{color:var(--bad)}.ok{color:var(--ok)}.out{border-top:1px dashed var(--line);padding-top:6px}.pv{height:120px;border:1px solid var(--line);margin:4px}
+.rev{display:flex;gap:12px;flex-wrap:wrap;border:1px solid var(--line);border-radius:8px;padding:10px;margin:8px 0}.rev img{width:320px;max-width:100%;border:1px solid var(--line)}.rev img.ph{width:120px}.rev>div{flex:1;min-width:240px}
+</style></head><body>
+<h1>Tested like a human</h1>
+<div class="m">${esc(r.site.startUrl)} · ${esc(r.site.purpose)} · brain: ${esc(r.brain)} · ${r.safeMode ? "safe mode (no real orders, enquiries or payments)" : "forms were sent (test or own site)"}</div>
+<div class="sum"><div><b>${count("failed")}</b> failed</div><div><b>${count("passed")}</b> passed</div><div><b>${count("skipped") + count("blocked")}</b> skipped</div><div><b>${r.site.pages.length}</b> pages explored</div></div>
+${r.changes ? `<p><b>Since the last AI test:</b> ${r.changes.newFailures.length} new failure(s), ${r.changes.nowPassing.length} now passing, ${r.changes.stillFailing.length} still failing.</p>` : ""}
+${r.notes.map((n) => `<p class="m">${esc(n)}</p>`).join("")}
+<h2>Test cases</h2>${cases || "<p>No test cases.</p>"}
+<h2>First-time visitor review</h2>${reviews || "<p>Not run.</p>"}
+<h2>What the explorer found</h2><ul>${r.site.pages.map((p) => `<li><a href="${esc(p.url)}" target="_blank">${esc(p.url)}</a>: ${esc(p.kind)}, ${esc(p.purpose)}${p.components.length ? ` <span class="m">(${esc(p.components.map((c) => c.label).join("; "))})</span>` : ""}</li>`).join("")}</ul>
+</body></html>`;
+}

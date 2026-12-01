@@ -95,7 +95,7 @@ ENV PIP_DEFAULT_TIMEOUT=300 PIP_RETRIES=10 \
 # testssl.sh (from Ubuntu's own packages) checks HTTPS setups. Lighthouse comes with npm.
 # adb, aapt, apksigner and zipalign (Ubuntu's own packages) let Appium install and drive apps on
 # the Android emulator (docker compose --profile android).
-RUN apt-get update && apt-get install -y --no-install-recommends git openssh-client ca-certificates default-jre-headless testssl.sh python3-venv \
+RUN apt-get update && apt-get install -y --no-install-recommends git openssh-client ca-certificates default-jre-headless testssl.sh python3-venv poppler-utils \
       adb aapt apksigner zipalign \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /opt/android-sdk/platform-tools /opt/android-sdk/build-tools/34.0.0 \

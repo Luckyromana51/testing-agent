@@ -77,7 +77,7 @@ export function Issues({ projectId, openId }: { projectId?: string; openId?: str
         <Empty title="No issues yet">Issues appear here after the first test of a project.</Empty>
       )}
       <div className="board">
-        {[...COLUMNS, ...(showWontFix ? [{ title: "Won't fix", statuses: ["wont_fix" as IssueStatus], hint: "Accepted as is" }] : [])].map(
+        {[...COLUMNS, ...(showWontFix ? [{ title: "Won't fix or false alarm", statuses: ["wont_fix", "false_alarm"] as IssueStatus[], hint: "Accepted as is, or not a real bug" }] : [])].map(
           (col) => {
             const items = filtered.filter((i) => col.statuses.includes(i.status));
             // Long columns show the worst 12 first; the rest are one click away.
@@ -170,14 +170,14 @@ function IssueDrawer({ id, onClose, onChanged }: { id: string; onClose: () => vo
             </div>
 
             <div className="status-actions">
-              {(["open", "in_progress", "fixed", "wont_fix"] as IssueStatus[]).map((s) => (
+              {(["open", "in_progress", "fixed", "wont_fix", "false_alarm"] as IssueStatus[]).map((s) => (
                 <button
                   key={s}
                   className={`btn small ${issue.status === s ? "primary" : ""}`}
                   disabled={busy || issue.status === s}
                   onClick={() => update({ status: s })}
                 >
-                  {s === "fixed" ? "Mark fixed" : s === "wont_fix" ? "Won't fix" : STATUS_LABEL[s]}
+                  {s === "fixed" ? "Mark fixed" : s === "wont_fix" ? "Won't fix" : s === "false_alarm" ? "Mark as false alarm" : STATUS_LABEL[s]}
                 </button>
               ))}
               <button

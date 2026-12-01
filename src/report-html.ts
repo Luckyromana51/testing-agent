@@ -1,67 +1,159 @@
+import { existsSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
 import { chromium } from "playwright";
-import { fixFor } from "./fixes.js";
-import { groupFindings, SEVERITY_ORDER } from "./group.js";
-import type { Category, Run } from "./types.js";
-import { wcagReport } from "./wcag.js";
+import { bugList, CATEGORY_NAME, fixedSince, type Bug } from "./bugs.js";
 import { handbookReport } from "./handbook.js";
+import { checkOutcomes } from "./outcomes.js";
+import { plainSummary, topFixes } from "./priority.js";
+import { groupFindings } from "./group.js";
+import type { Category, Issue, Run } from "./types.js";
+import { wcagReport } from "./wcag.js";
 
 /**
- * The client report: one printable page with our brand (scores, the major issues with how to fix
- * them, every issue, the WCAG 2.2 table, journeys, visual changes and cookies). The PDF is the same
- * page printed by our own Chromium, so nothing leaves the server.
+ * The client report, short: page 1 is the score and how it is worked out, the bugs by severity,
+ * the five fixes to do first and what could not be tested; page 2 is every Critical and High bug
+ * in one simple format; page 3 is a small table of the Medium and Low bugs with the quick wins
+ * marked. The long tables (testing types, WCAG, cookies, journeys, pictures) are in the appendix.
+ * The PDF is the same page printed by our own Chromium, so nothing leaves the server.
  */
 const esc = (s: unknown) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
-const LABEL: Record<Category, string> = {
-  functional: "Functional",
-  accessibility: "Accessibility",
-  seo: "SEO",
-  security: "Security",
-  performance: "Performance",
-  mobile: "Mobile",
-};
+const LABEL: Record<Category, string> = CATEGORY_NAME;
 const tone = (s: number) => (s >= 90 ? "#16a34a" : s >= 70 ? "#ca8a04" : "#dc2626");
+const SEV_WORD = { critical: "Critical", high: "High", medium: "Medium", low: "Low" } as const;
+const CHANGE_WORD = { new: "New", "came-back": "Came back", still: "" } as const;
 
-export function reportHtml(run: Run, projectName: string, brand = process.env.REPORT_BRAND || "GLV Infotech Solutions"): string {
+export interface ReportOptions {
+  /** The project's issues: false alarms are left out, and New / Came back / Fixed are shown. */
+  issues?: Issue[];
+  /** Where the test's pictures are, to put each bug's screenshot in the report. */
+  artifactsDir?: string;
+}
+
+/** A picture as a data: address (the report fetches nothing), when it is small enough. */
+function inline(dir: string | undefined, file: string | undefined): string | null {
+  if (!dir || !file || !/^[\w.-]+\.(jpe?g|png)$/i.test(file)) return null;
+  const full = path.join(dir, file);
+  try {
+    if (!existsSync(full) || statSync(full).size > 700_000) return null;
+    return `data:image/${/png$/i.test(file) ? "png" : "jpeg"};base64,${readFileSync(full).toString("base64")}`;
+  } catch {
+    return null;
+  }
+}
+
+const STYLE = `
+@page{size:A4;margin:16mm 14mm}
+body{font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;color:#16202e;font-size:12.5px;line-height:1.5;margin:0;padding:24px;max-width:900px;margin:auto}
+header{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:3px solid #2563eb;padding-bottom:12px;margin-bottom:18px}
+h1{font-size:24px;margin:4px 0}h2{font-size:17px;margin:22px 0 8px;border-bottom:1px solid #e3e7ed;padding-bottom:4px;page-break-after:avoid}
+.brand{font-weight:800;color:#2563eb;font-size:15px}.muted{color:#5f6b7a;font-size:11.5px}
+.overall{display:flex;gap:18px;align-items:center}.big{font-size:46px;font-weight:800}
+.scores{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}.score{border:1px solid #e3e7ed;border-radius:8px;padding:8px 12px;min-width:90px}.score b{font-size:22px;display:block}
+.sevs{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:10px 0}.sevbox{border-radius:8px;padding:8px 10px;color:#fff}.sevbox b{font-size:24px;display:block}
+.sevbox.critical{background:#b91c1c}.sevbox.high{background:#ea580c}.sevbox.medium{background:#ca8a04}.sevbox.low{background:#2563eb}
+table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e3e7ed;padding:5px 6px;text-align:left;vertical-align:top}th{font-size:11px;color:#5f6b7a;text-transform:uppercase}
+.sev{display:inline-block;font-size:10px;font-weight:700;text-transform:uppercase;padding:1px 6px;border-radius:4px;color:#fff;background:#64748b}
+.sev.critical{background:#b91c1c}.sev.high{background:#ea580c}.sev.medium{background:#ca8a04}.sev.low{background:#2563eb}
+.tag{display:inline-block;font-size:10px;font-weight:700;padding:1px 6px;border-radius:4px;border:1px solid #16a34a;color:#15803d;margin-left:4px}.tag.new{border-color:#2563eb;color:#1d4ed8}.tag.back{border-color:#dc2626;color:#b91c1c}
+.bug{border:1px solid #e3e7ed;border-left:4px solid #ea580c;border-radius:6px;padding:10px 12px;margin:10px 0;page-break-inside:avoid}.bug.critical{border-left-color:#b91c1c}
+.bug p{margin:5px 0}.bug ol{margin:4px 0 4px 18px;padding:0}.fix{background:#effaf3;padding:6px 8px;border-radius:4px}
+.ea{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:6px 0}.ea div{background:#f6f8fa;border-radius:4px;padding:6px 8px}.ea .act{background:#fef2f2}
+.shot{max-width:100%;max-height:260px;border:1px solid #e3e7ed;border-radius:4px;margin-top:6px}
+.small-box{border:1px dashed #cbd2db;border-radius:8px;padding:8px 12px;font-size:11.5px;color:#3c4654}.small-box ul{margin:4px 0 0 16px;padding:0}
+.st.fails{color:#dc2626;font-weight:700}.st.passes{color:#16a34a}.st.manual{color:#5f6b7a}.st.not-tested{color:#ca8a04}
+.page{page-break-before:always}tr{page-break-inside:avoid}footer{margin-top:30px;color:#5f6b7a;font-size:11px;border-top:1px solid #e3e7ed;padding-top:8px}
+@media (max-width:640px){body{padding:16px}.sevs{grid-template-columns:repeat(2,1fr)}.ea{grid-template-columns:1fr}header{flex-direction:column;align-items:flex-start;gap:8px}}
+`;
+
+const pageLinks = (pages: string[], n = 4) => pages.slice(0, n).map((p) => `<a href="${esc(p)}">${esc(p)}</a>`).join(", ") + (pages.length > n ? ` and ${pages.length - n} more` : "");
+
+function bugBlock(b: Bug, dir?: string): string {
+  const pic = inline(dir, b.screenshot);
+  const change = b.change && b.change !== "still" ? `<span class="tag ${b.change === "new" ? "new" : "back"}">${CHANGE_WORD[b.change]}</span>` : "";
+  return `<div class="bug ${b.severity}"><div><span class="sev ${b.severity}">${SEV_WORD[b.severity]}</span> <b>${esc(b.title)}</b>${change}${b.quickWin ? '<span class="tag">Quick win</span>' : ""}${b.ref ? ` <span class="muted">${esc(b.ref)}</span>` : ""}</div>
+<p class="muted"><b>Where:</b> ${pageLinks(b.pages)}</p>
+<p>${esc(b.why)}</p>
+<b>Steps to see it</b><ol>${b.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>
+<div class="ea"><div><b>Expected</b><br>${esc(b.expected)}</div><div class="act"><b>Actual</b><br>${esc(b.actual)}</div></div>
+${pic ? `<img class="shot" src="${pic}" alt="Screenshot of the bug">` : ""}
+<p class="fix"><b>How to fix:</b> ${esc(b.fix)}</p></div>`;
+}
+
+export function reportHtml(run: Run, projectName: string, brand = process.env.REPORT_BRAND || "GLV Infotech Solutions", opts: ReportOptions = {}): string {
   const r = run.result!;
-  const groups = groupFindings(r.findings.filter((f) => f.severity !== "info"));
-  const major = groups.filter((g) => g.severity === "critical" || g.severity === "high");
+  const issues = opts.issues ?? [];
+  const bugs = bugList(run, issues);
+  const count = { critical: 0, high: 0, medium: 0, low: 0 };
+  for (const b of bugs) count[b.severity]++;
+  const major = bugs.filter((b) => b.severity === "critical" || b.severity === "high");
+  const minor = bugs.filter((b) => b.severity === "medium" || b.severity === "low");
+  const hidden = new Set(issues.filter((i) => i.status === "false_alarm").map((i) => i.fingerprint));
+  const groups = groupFindings(r.findings.filter((f) => f.severity !== "info")).filter((g) => !hidden.has(g.key));
   const date = new Date(run.finishedAt ?? run.createdAt).toLocaleString("en-IN", { dateStyle: "long", timeStyle: "short" });
   const isWeb = r.pages.length > 0 && /^https?:/.test(r.pages[0].url);
-  const wcag = isWeb ? wcagReport(r) : null;
-  const types = handbookReport(r, run.product ?? "website");
-  const TYPE_TEXT = { fails: "Problems found", passes: "Tested, no problems", platform: "Done by the platform", "not-run": "Not run this time", manual: "Needs a person" } as const;
-  const typeRows = types.rows
-    .map((t) => `<tr><td>${esc(t.section)}</td><td><b>${esc(t.name)}</b></td><td class="st ${t.status === "fails" ? "fails" : t.status === "passes" || t.status === "platform" ? "passes" : t.status === "manual" ? "manual" : "not-tested"}">${TYPE_TEXT[t.status]}${t.findings ? ` (${t.findings})` : ""}</td><td>${t.problems.map(esc).join("<br>") || esc(t.ranBy.join(", ") || t.platform || t.manual || "")}</td></tr>`)
-    .join("");
+  const outcomes = checkOutcomes(r);
+  const notTested = outcomes.list.filter((o) => o.outcome === "could-not-test");
+  const notApplicable = outcomes.list.filter((o) => o.outcome === "not-applicable");
+  const fixed = fixedSince(run.id, issues);
   const scoreCards = (Object.entries(r.scores) as [Category, number][])
     .map(([c, s]) => `<div class="score"><b style="color:${tone(s)}">${s}</b><span>${LABEL[c]}</span></div>`)
     .join("");
-  const issueRows = groups
-    .sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity))
-    .map(
-      (g) =>
-        `<tr><td><span class="sev ${g.severity}">${g.severity}</span></td><td><b>${esc(g.first.title)}</b><div class="muted">${esc(LABEL[g.first.category])} · ${g.pages.length} page${g.pages.length === 1 ? "" : "s"}</div></td></tr>`,
-    )
-    .join("");
-  const majorBlocks = major
-    .slice(0, 15)
-    .map((g) => {
-      const fix = fixFor(g.first);
-      return `<div class="issue"><div><span class="sev ${g.severity}">${g.severity}</span> <b>${esc(g.first.title)}</b></div>
-<p>${esc(g.first.detail)}</p><p class="fix"><b>How to fix:</b> ${esc(fix.steps)}</p>
-<div class="muted">Pages: ${g.pages.slice(0, 5).map(esc).join(", ")}${g.pages.length > 5 ? ` and ${g.pages.length - 5} more` : ""}</div></div>`;
+  const top = topFixes(groups, 5)
+    .map((t) => {
+      const b = bugs.find((x) => x.key === t.group.key);
+      return `<li><b>${esc(b?.title ?? t.group.first.title)}</b> <span class="sev ${t.group.severity}">${t.group.severity}</span> <span class="muted">${t.priority}${b?.quickWin ? " · quick win" : ""}</span><div class="muted">${esc(b?.why ?? t.why)} · ${t.group.pages.length} page${t.group.pages.length === 1 ? "" : "s"}</div></li>`;
     })
+    .join("");
+  const reasons = (list: typeof notTested) => {
+    const by = new Map<string, string[]>();
+    for (const o of list) by.set(o.why ?? "", [...(by.get(o.why ?? "") ?? []), o.name]);
+    return [...by.entries()]
+      .slice(0, 8)
+      .map(([why, names]) => `<li><b>${esc(names.slice(0, 3).join(", "))}${names.length > 3 ? ` and ${names.length - 3} more` : ""}</b>: ${esc(why)}</li>`)
+      .join("");
+  };
+  const minorRows = minor
+    .map((b) => `<tr><td><span class="sev ${b.severity}">${SEV_WORD[b.severity]}</span></td><td><b>${esc(b.title)}</b>${b.quickWin ? '<span class="tag">Quick win</span>' : ""}${b.change && b.change !== "still" ? `<span class="tag ${b.change === "new" ? "new" : "back"}">${CHANGE_WORD[b.change]}</span>` : ""}<div class="muted">${esc(b.fix.slice(0, 220))}${b.fix.length > 220 ? "…" : ""}</div></td><td>${b.pages.length}</td><td>${b.effort === "minutes" ? "under 30 min" : b.effort === "hours" ? "a few hours" : "days"}</td></tr>`)
+    .join("");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(projectName)} test report</title>
+<style>${STYLE}</style></head><body>
+<header><div><div class="brand">${esc(brand)}</div><h1>${esc(projectName)}</h1><div class="muted">${esc(r.startUrl)} · tested ${esc(date)}</div></div>
+<div class="overall"><div><div class="big" style="color:${tone(r.overallScore)}">${r.overallScore}</div><div class="muted">overall score out of 100</div></div></div></header>
+<div class="scores">${scoreCards}</div>
+<p class="muted"><b>How the score works:</b> each area starts at 100. Every distinct bug takes points off once, whatever the number of pages it is on: Critical 25, High 10, Medium 4, Low 1, from half for one page up to the full amount when it is on every page. The overall score is the average of the areas that could be tested, and any Critical bug caps it at 69.</p>
+<h2>Bugs found</h2>
+<div class="sevs">${(["critical", "high", "medium", "low"] as const).map((s) => `<div class="sevbox ${s}"><b>${count[s]}</b>${SEV_WORD[s]}</div>`).join("")}</div>
+<p>${r.pages.length} ${isWeb ? "pages" : "items"} tested · <b>${bugs.length} bug${bugs.length === 1 ? "" : "s"}</b>, each counted once with the pages it is on${run.diff ? ` · since the last test: ${run.diff.new} new, ${run.diff.fixed} fixed, ${run.diff.reopened} came back` : " · first test"}.</p>
+<h2>In short</h2><p>${esc(run.ai?.summary ?? plainSummary(r, isWeb ? "page" : "item"))}</p>
+${top ? `<h2>Fix these 5 first</h2><ol class="top">${top}</ol>` : ""}
+${fixed.length ? `<p class="muted"><b>Fixed since the last test:</b> ${fixed.slice(0, 10).map((f) => esc(f.title)).join("; ")}${fixed.length > 10 ? ` and ${fixed.length - 10} more` : ""}</p>` : ""}
+<h2>What was not tested</h2>
+<div class="small-box">${outcomes.counts.passed} checks passed · ${outcomes.counts.failed} found bugs · ${notTested.length} could not test · ${notApplicable.length} not applicable to this site.
+${notTested.length ? `<div><b>Could not test</b><ul>${reasons(notTested)}</ul></div>` : ""}
+${notApplicable.length ? `<div class="muted">Not applicable: ${esc(notApplicable.slice(0, 12).map((o) => o.name).join(", "))}${notApplicable.length > 12 ? ` and ${notApplicable.length - 12} more` : ""}.</div>` : ""}
+</div>
+<section class="page"><h2>Critical and High bugs</h2>${major.length ? major.map((b) => bugBlock(b, opts.artifactsDir)).join("") : "<p>No Critical or High bugs. 🎉</p>"}</section>
+<section class="page"><h2>Medium and Low bugs</h2>${minorRows ? `<p class="muted">"Quick win" means it usually takes under 30 minutes to fix.</p><table><tr><th>Severity</th><th>Bug and how to fix it</th><th>Pages</th><th>Effort</th></tr>${minorRows}</table>` : "<p>No Medium or Low bugs.</p>"}</section>
+<footer>Made by ${esc(brand)}. The full tables (testing types, WCAG 2.2, cookies, user journeys, picture changes) are in the appendix. Test run ${esc(run.id)}.</footer>
+</body></html>`;
+}
+
+/** The appendix: the long tables that would make the short report hard to read. */
+export function appendixHtml(run: Run, projectName: string, brand = process.env.REPORT_BRAND || "GLV Infotech Solutions"): string {
+  const r = run.result!;
+  const isWeb = r.pages.length > 0 && /^https?:/.test(r.pages[0].url);
+  const wcag = isWeb ? wcagReport(r) : null;
+  const types = handbookReport(r, run.product ?? "website");
+  const outcomes = checkOutcomes(r);
+  const TYPE_TEXT = { fails: "Failed", passes: "Passed", platform: "Passed (done by the platform)", "not-run": "Could not test", manual: "Needs a person" } as const;
+  const typeRows = types.rows
+    .map((t) => `<tr><td>${esc(t.section)}</td><td><b>${esc(t.name)}</b></td><td class="st ${t.status === "fails" ? "fails" : t.status === "passes" || t.status === "platform" ? "passes" : t.status === "manual" ? "manual" : "not-tested"}">${TYPE_TEXT[t.status]}${t.findings ? ` (${t.findings})` : ""}</td><td>${t.problems.map(esc).join("<br>") || esc(t.ranBy.join(", ") || t.platform || t.manual || "")}</td></tr>`)
     .join("");
   const wcagRows = wcag
     ? wcag.results
-        .map(
-          (c) =>
-            `<tr><td>${c.id}</td><td>${esc(c.name)}</td><td>${c.level}</td><td class="st ${c.status}">${
-              { fails: "Fails", passes: "No problems found", manual: "Check by hand", "not-tested": "Not tested" }[c.status]
-            }</td><td>${c.problems.map(esc).join("<br>")}</td></tr>`,
-        )
+        .map((c) => `<tr><td>${c.id}</td><td>${esc(c.name)}</td><td>${c.level}</td><td class="st ${c.status}">${{ fails: "Fails", passes: "No problems found", manual: "Check by hand", "not-tested": "Could not test" }[c.status]}</td><td>${c.problems.map(esc).join("<br>")}</td></tr>`)
         .join("")
     : "";
   const journeys = (r.journeys ?? [])
@@ -72,47 +164,31 @@ export function reportHtml(run: Run, projectName: string, brand = process.env.RE
     .map((p) => `<tr><td>${esc(p.url)}</td><td>${p.visual?.desktop?.changed ?? 0}%</td><td>${p.visual?.phone?.changed ?? 0}%</td></tr>`)
     .join("");
   const cookies = (r.cookies ?? [])
-    .map(
-      (c) =>
-        `<tr><td>${esc(c.name)}</td><td>${esc(c.domain)}${c.firstParty ? "" : " (other site)"}</td><td>${c.secure ? "✓" : "✗"}</td><td>${c.httpOnly ? "✓" : "✗"}</td><td>${c.sameSite}</td><td>${c.expires ? c.expires.slice(0, 10) : "when closed"}</td></tr>`,
-    )
+    .map((c) => `<tr><td>${esc(c.name)}</td><td>${esc(c.domain)}${c.firstParty ? "" : " (other site)"}</td><td>${c.secure ? "✓" : "✗"}</td><td>${c.httpOnly ? "✓" : "✗"}</td><td>${c.sameSite}</td><td>${c.expires ? c.expires.slice(0, 10) : "when closed"}</td></tr>`)
     .join("");
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(projectName)} test report</title>
-<style>
-@page{size:A4;margin:16mm 14mm}
-body{font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;color:#16202e;font-size:12.5px;line-height:1.5;margin:0;padding:24px;max-width:900px;margin:auto}
-header{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:3px solid #2563eb;padding-bottom:12px;margin-bottom:18px}
-h1{font-size:24px;margin:4px 0}h2{font-size:17px;margin:26px 0 8px;border-bottom:1px solid #e3e7ed;padding-bottom:4px;page-break-after:avoid}
-.brand{font-weight:800;color:#2563eb;font-size:15px}.muted{color:#5f6b7a;font-size:11.5px}
-.overall{display:flex;gap:18px;align-items:center}.big{font-size:46px;font-weight:800}
-.scores{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}.score{border:1px solid #e3e7ed;border-radius:8px;padding:8px 12px;min-width:90px}.score b{font-size:22px;display:block}
-table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e3e7ed;padding:5px 6px;text-align:left;vertical-align:top}th{font-size:11px;color:#5f6b7a;text-transform:uppercase}
-.sev{display:inline-block;font-size:10px;font-weight:700;text-transform:uppercase;padding:1px 6px;border-radius:4px;color:#fff;background:#64748b}
-.sev.critical{background:#b91c1c}.sev.high{background:#ea580c}.sev.medium{background:#ca8a04}.sev.low{background:#2563eb}
-.issue{border:1px solid #e3e7ed;border-left:4px solid #ea580c;border-radius:6px;padding:10px 12px;margin:8px 0;page-break-inside:avoid}.issue p{margin:6px 0}.fix{background:#effaf3;padding:6px 8px;border-radius:4px}
-.st.fails{color:#dc2626;font-weight:700}.st.passes{color:#16a34a}.st.manual{color:#5f6b7a}.st.not-tested{color:#ca8a04}
-tr{page-break-inside:avoid}footer{margin-top:30px;color:#5f6b7a;font-size:11px;border-top:1px solid #e3e7ed;padding-top:8px}
-</style></head><body>
-<header><div><div class="brand">${esc(brand)}</div><h1>${esc(projectName)}</h1><div class="muted">${esc(r.startUrl)} · tested ${esc(date)}</div></div>
-<div class="overall"><div><div class="big" style="color:${tone(r.overallScore)}">${r.overallScore}</div><div class="muted">overall score</div></div></div></header>
-${r.incomplete?.length ? `<p><b>Incomplete test:</b> ${r.incomplete.map(esc).join("; ")}</p>` : ""}
-<div class="scores">${scoreCards}</div>
-<p>${r.pages.length} ${isWeb ? "pages" : "items"} tested · ${groups.length} issues (${major.length} major) · ${run.diff ? `${run.diff.new} new, ${run.diff.fixed} fixed since the last test` : "first test"}</p>
-${run.ai?.summary ? `<h2>Summary</h2><p>${esc(run.ai.summary)}</p>` : ""}
-${majorBlocks ? `<h2>Major issues and how to fix them</h2>${majorBlocks}` : ""}
-<h2>All issues</h2>${issueRows ? `<table>${issueRows}</table>` : "<p>No issues found.</p>"}
-${journeys ? `<h2>User journeys</h2><table>${journeys}</table>` : ""}
-${visual ? `<h2>Pages that look different from their approved picture</h2><table><tr><th>Page</th><th>Desktop changed</th><th>Phone changed</th></tr>${visual}</table>` : ""}
+  const OUT = { passed: "Passed", failed: "Failed", "could-not-test": "Could not test", "not-applicable": "Not applicable" } as const;
+  const checkRows = outcomes.list
+    .slice()
+    .sort((a, b) => ["failed", "could-not-test", "passed", "not-applicable"].indexOf(a.outcome) - ["failed", "could-not-test", "passed", "not-applicable"].indexOf(b.outcome))
+    .map((o) => `<tr><td>${esc(o.name)}</td><td class="st ${o.outcome === "failed" ? "fails" : o.outcome === "passed" ? "passes" : o.outcome === "could-not-test" ? "not-tested" : "manual"}">${OUT[o.outcome]}${o.bugs ? ` (${o.bugs})` : ""}</td><td>${esc(o.why ?? "")}</td></tr>`)
+    .join("");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(projectName)} report appendix</title>
+<style>${STYLE}</style></head><body>
+<header><div><div class="brand">${esc(brand)}</div><h1>${esc(projectName)}: appendix</h1><div class="muted">${esc(r.startUrl)} · test run ${esc(run.id)}</div></div></header>
+<p>The detailed tables behind the short report.</p>
+<h2>Testing types</h2><p>${types.counts.fails} failed · ${types.counts.passes + types.counts.platform} passed · ${types.counts["not-run"]} could not test this time · ${types.counts.manual} need a person.${types.cases ? ` ${types.cases.toLocaleString("en-IN")} test cases counted, ${types.casesFailed.toLocaleString("en-IN")} failed.` : ""}</p>
+<table><tr><th>Group</th><th>Testing type</th><th>Result</th><th>Details</th></tr>${typeRows}</table>
 ${
   wcag
-    ? `<h2>WCAG 2.2 level A and AA</h2><p>${wcag.counts.fails} criteria fail · ${wcag.counts.passes} had no problems in the automatic checks · ${wcag.counts.manual} need a person to check · ${wcag.counts["not-tested"]} not tested in this run. Automatic checks find about a third to a half of accessibility problems, so a full conformance claim also needs the manual checks.</p>
+    ? `<h2 class="page">WCAG 2.2 level A and AA</h2><p>${wcag.counts.fails} criteria fail · ${wcag.counts.passes} had no problems in the automatic checks · ${wcag.counts.manual} need a person to check · ${wcag.counts["not-tested"]} could not be tested in this run. Automatic checks find about a third to a half of accessibility problems, so a full conformance claim also needs the manual checks.</p>
 <table><tr><th>Criterion</th><th>Name</th><th>Level</th><th>Result</th><th>Problems found</th></tr>${wcagRows}</table>`
     : ""
 }
-<h2>Testing types (Software Testing Handbook)</h2><p>${types.counts.fails} types found problems · ${types.counts.passes} tested with no problems · ${types.counts.platform} done by the platform · ${types.counts["not-run"]} not run this time · ${types.counts.manual} need a person.${types.cases ? ` ${types.cases.toLocaleString("en-IN")} test cases counted, ${types.casesFailed.toLocaleString("en-IN")} failed.` : ""}</p>
-<table><tr><th>Group</th><th>Testing type</th><th>Result</th><th>Details</th></tr>${typeRows}</table>
+${journeys ? `<h2>User journeys</h2><table>${journeys}</table>` : ""}
+${visual ? `<h2>Pages that look different from their approved picture</h2><table><tr><th>Page</th><th>Desktop changed</th><th>Phone changed</th></tr>${visual}</table>` : ""}
 ${cookies ? `<h2>Cookies the site sets</h2><table><tr><th>Name</th><th>Set by</th><th>Secure</th><th>HttpOnly</th><th>SameSite</th><th>Ends</th></tr>${cookies}</table>` : ""}
-<footer>Made by ${esc(brand)} with the GLV Testing Agent. Test run ${esc(run.id)}.</footer>
+<h2 class="page">Every check and its result</h2><table><tr><th>Check</th><th>Result</th><th>Reason</th></tr>${checkRows}</table>
+<footer>Made by ${esc(brand)}.</footer>
 </body></html>`;
 }
 

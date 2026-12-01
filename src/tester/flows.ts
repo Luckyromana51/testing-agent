@@ -1,0 +1,460 @@
+import type { Severity } from "../types.js";
+import type { RunData } from "./runner.js";
+import type { FileSet } from "./testfiles.js";
+import type { CaseKind, Component, OutputExpectation, PageInfo, SiteMap, TestCase } from "./types.js";
+
+/*
+ * Plan (rules): the test cases a human tester would write from what the explorer found. A page
+ * with an upload form gets "upload, convert, open the result"; a sign-in form gets "sign in, sign
+ * in with a wrong password, sign out"; a shop gets "add to cart, go to checkout, stop before
+ * paying"; and so on. The AI planner adds its own cases on top (planner.ts).
+ */
+
+/** Words a site uses when it refuses something politely. */
+export const REFUSE = /invalid|not (a )?valid|not supported|unsupported|only .{0,30}(allowed|accepted|supported)|allowed|wrong|incorrect|error|failed|could not|couldn't|cannot|can't|please (select|choose|upload|add|enter|fill|provide)|required|must|too (short|weak|long)|no file|select (a )?file|choose (a )?file|doesn't match|do not match|mismatch|try again|not recogni[sz]ed|isn't|is not|unable/i;
+/** Words a site uses when something worked. */
+export const SUCCESS = /thank(s| you)|received|we('ll| will) (be in touch|get back|contact)|message (has been |was )?sent|success|submitted|subscribed|confirm(ation)? (email|link)|check your (email|inbox)|added to (your )?(cart|bag|basket)/i;
+
+/** What the output of a file tool should be, from what the page says it does. */
+export function toolExpectation(p: PageInfo, files: FileSet, uploaded: number): { expect: OutputExpectation; says: string } {
+  const text = `${p.heading} ${p.title} ${p.url}`.toLowerCase();
+  const total = files.good.slice(0, uploaded).reduce((n, f) => n + f.bytes, 0);
+  if (/compress|reduce|shrink|optimi[sz]e/.test(text)) return { expect: { type: files.format === "pdf" ? "pdf" : undefined, smallerThan: total, minBytes: 100 }, says: "a smaller file than the one uploaded" };
+  if (/(pdf|document).{0,12}(to|2|→).{0,12}(jpe?g|png|image|picture)/.test(text)) return { expect: { minBytes: 100 }, says: "pictures (one per page, or a ZIP of them)" };
+  if (/(pdf).{0,12}(to|2).{0,12}(word|docx?)/.test(text)) return { expect: { type: "docx", minBytes: 100 }, says: "a Word file" };
+  if (/(word|docx?).{0,12}(to|2).{0,12}pdf/.test(text)) return { expect: { type: "pdf", noBlankPages: true }, says: "a PDF" };
+  if (/merge|combine|join/.test(text) && files.family === "pdf") return { expect: { type: "pdf", pages: uploaded * 2, noBlankPages: true }, says: `one PDF with all ${uploaded * 2} pages` };
+  if (/split|extract/.test(text) && files.family === "pdf") return { expect: { minBytes: 100 }, says: "the pages as separate files (or a ZIP)" };
+  if (files.family === "image" && /pdf/.test(text)) {
+    return {
+      expect: { type: "pdf", pages: uploaded, pageColours: files.good.slice(0, uploaded).map((f) => f.colour as [number, number, number]), noBlankPages: true },
+      says: `one PDF with ${uploaded} page(s), one picture per page, in the order uploaded`,
+    };
+  }
+  if (files.family === "image" && /(to|2) ?(jpe?g)/.test(text)) return { expect: { type: "jpg" }, says: "a JPG picture" };
+  if (files.family === "image" && /(to|2) ?png/.test(text)) return { expect: { type: "png" }, says: "a PNG picture" };
+  if (files.family === "image" && /(to|2) ?webp/.test(text)) return { expect: { type: "webp" }, says: "a WebP picture" };
+  return { expect: { minBytes: 50 }, says: "a working file (not an error page)" };
+}
+
+export interface PlanInput {
+  site: SiteMap;
+  /** Test files made for each upload component, by page url + selector. */
+  fileSets: Map<string, FileSet>;
+  /** The saved test login (sign-in page, user, password), when the tester gave one. */
+  login?: { loginUrl?: string; username?: string; password?: string; successText?: string };
+  sendForms: boolean;
+  product: string;
+}
+
+let seq = 0;
+const id = (kind: CaseKind) => `${kind.replace(/[^a-z]/g, "")}${++seq}`;
+
+export function fileKey(url: string, c: Component): string {
+  return `${url}|${c.selector ?? ""}`;
+}
+
+/** Builds the rules' test cases. Each case says why it is there. */
+export function planCases(input: PlanInput): TestCase[] {
+  seq = 0;
+  const out: TestCase[] = [];
+  const { site } = input;
+  const once = new Set<string>();
+  const first = (kind: string) => {
+    if (once.has(kind)) return false;
+    once.add(kind);
+    return true;
+  };
+
+  for (const p of site.pages) {
+    const comps = p.components;
+    // Upload tools: the main task, then the two mistakes real users make.
+    for (const c of comps.filter((x) => x.kind === "file-upload").slice(0, 1)) {
+      const set = input.fileSets.get(fileKey(p.url, c));
+      if (!set || out.filter((t) => t.kind === "upload-convert").length >= 4) continue;
+      const n = c.meta?.multiple ? Math.min(3, set.good.length) : 1;
+      const { expect, says } = toolExpectation(p, set, n);
+      const fileIds = set.good.slice(0, n).map((f) => f.path);
+      out.push({
+        id: id("upload-convert"),
+        kind: "upload-convert",
+        title: `${p.heading || p.title}: upload ${n === 1 ? "a file" : `${n} files`}, convert, and check the result`,
+        why: `${p.url} has an upload form (${c.label.replace(/^Upload: /, "")}). This is what visitors come for.`,
+        url: p.url,
+        steps: [
+          { do: "upload", target: c.selector ?? "input[type=file]", files: fileIds },
+          { do: "wait", ms: 1500 },
+          { do: "screenshot", label: "files added" },
+          { do: "download", target: "@action", expect },
+        ],
+        expected: `The site gives back ${says}.`,
+        severity: "critical",
+        by: "rules",
+      });
+      out.push({
+        id: id("upload-wrong-type"),
+        kind: "upload-wrong-type",
+        title: `${p.heading || p.title}: upload a file of the wrong kind`,
+        why: "Real users pick the wrong file. The tool should say so politely, not break or hand back a broken file.",
+        url: p.url,
+        steps: [{ do: "upload", target: c.selector ?? "input[type=file]", files: [set.wrong.path] }, { do: "wait", ms: 1500 }, { do: "click", target: "@action" }, { do: "wait", ms: 3000 }],
+        expected: "A clear message that the file is not supported, and no broken file.",
+        severity: "medium",
+        by: "rules",
+      });
+      out.push({
+        id: id("upload-nothing"),
+        kind: "upload-nothing",
+        title: `${p.heading || p.title}: press the button without choosing a file`,
+        why: "An impatient user presses the button first. The page should say what to do.",
+        url: p.url,
+        steps: [{ do: "click", target: "@action" }, { do: "wait", ms: 2000 }],
+        expected: 'A message like "Please choose a file", or the button is not clickable yet.',
+        severity: "low",
+        by: "rules",
+      });
+    }
+
+    const login = comps.find((c) => c.kind === "login-form");
+    if (login && first("login")) {
+      const creds = input.login?.username && input.login.password ? input.login : undefined;
+      if (creds) {
+        out.push({
+          id: id("login"),
+          kind: "login",
+          title: "Sign in with the test account",
+          why: `${p.url} has a sign-in form and a test login was given.`,
+          url: p.url,
+          steps: [
+            { do: "fill", target: `${login.selector} input[type=email], ${login.selector} input[type=text]`, value: creds.username as string },
+            { do: "fill", target: `${login.selector} input[type=password]`, value: creds.password as string },
+            { do: "click", target: `${login.selector} button[type=submit], ${login.selector} input[type=submit], ${login.selector} button` },
+            { do: "wait", ms: 3000 },
+            ...(creds.successText ? [{ do: "see" as const, text: creds.successText }] : []),
+          ],
+          expected: "The test account is signed in (the sign-in form is gone, the account area shows).",
+          severity: "critical",
+          by: "rules",
+          sends: false,
+        });
+      }
+      out.push({
+        id: id("login-wrong-password"),
+        kind: "login-wrong-password",
+        title: "Sign in with a wrong password",
+        why: `${p.url} has a sign-in form. A wrong password must be refused with a clear message.`,
+        url: p.url,
+        steps: [
+          { do: "fill", target: `${login.selector} input[type=email], ${login.selector} input[type=text]`, value: creds?.username ?? "glv-test-nobody@example.com" },
+          { do: "fill", target: `${login.selector} input[type=password]`, value: "Wrong-Password-GLV-1" },
+          { do: "click", target: `${login.selector} button[type=submit], ${login.selector} input[type=submit], ${login.selector} button` },
+          { do: "wait", ms: 3000 },
+        ],
+        expected: "A message says the details are wrong, and the visitor stays signed out.",
+        severity: "high",
+        by: "rules",
+      });
+    }
+    const signup = comps.find((c) => c.kind === "signup-form");
+    if (signup && first("signup")) {
+      out.push({
+        id: id("signup-validation"),
+        kind: "signup-validation",
+        title: "Sign up with a wrong email and a weak password",
+        why: `${p.url} has a sign-up form. It should refuse "not-an-email" and the password "123" before creating anything.`,
+        url: p.url,
+        steps: [
+          { do: "fill", target: `${signup.selector} input[type=email], ${signup.selector} input[name*=email i]`, value: "not-an-email" },
+          { do: "fill", target: `${signup.selector} input[type=password]`, value: "123" },
+          { do: "click", target: `${signup.selector} button[type=submit], ${signup.selector} input[type=submit], ${signup.selector} button` },
+          { do: "wait", ms: 2000 },
+        ],
+        expected: "The form refuses both, with a message by each field, and nothing is sent.",
+        severity: "medium",
+        by: "rules",
+      });
+    }
+    const forgot = comps.find((c) => c.kind === "forgot-form");
+    if (forgot && first("forgot")) {
+      out.push({
+        id: id("forgot-password"),
+        kind: "forgot-password",
+        title: "Forgot password: send the form with a wrong email",
+        why: `${p.url} has a forgot-password form.`,
+        url: p.url,
+        steps: [
+          { do: "fill", target: `${forgot.selector} input[type=email], ${forgot.selector} input[type=text]`, value: "not-an-email" },
+          { do: "click", target: `${forgot.selector} button[type=submit], ${forgot.selector} input[type=submit], ${forgot.selector} button` },
+          { do: "wait", ms: 2000 },
+        ],
+        expected: "The form asks for a real email address.",
+        severity: "low",
+        by: "rules",
+      });
+    }
+    const contact = comps.find((c) => c.kind === "contact-form");
+    if (contact && first("contact")) {
+      out.push({
+        id: id("contact-validation"),
+        kind: "contact-validation",
+        title: "Contact form: send it empty",
+        why: `${p.url} has a contact form. Sent empty, it should point at the missing fields, not send an empty enquiry.`,
+        url: p.url,
+        steps: [{ do: "click", target: `${contact.selector} button[type=submit], ${contact.selector} input[type=submit], ${contact.selector} button` }, { do: "wait", ms: 2000 }],
+        expected: "The form shows which fields are needed, and nothing is sent.",
+        severity: "medium",
+        by: "rules",
+      });
+      out.push({
+        id: id("contact-submit"),
+        kind: "contact-submit",
+        title: "Contact form: send a real-looking enquiry",
+        why: "Leads are the reason the form exists. After sending, the visitor should see a thank-you message.",
+        url: p.url,
+        steps: [
+          { do: "fill", target: `${contact.selector} input[name*=name i], ${contact.selector} input[type=text]`, value: "GLV test enquiry" },
+          { do: "fill", target: `${contact.selector} input[type=email], ${contact.selector} input[name*=email i]`, value: "glv-test@example.com" },
+          { do: "fill", target: `${contact.selector} textarea`, value: "GLV test message: please ignore. Sent by the GLV testing agent." },
+          { do: "click", target: `${contact.selector} button[type=submit], ${contact.selector} input[type=submit], ${contact.selector} button` },
+          { do: "wait", ms: 4000 },
+        ],
+        expected: 'A thank-you or "message sent" note shows, with no error. (Check the lead arrived in the site\'s inbox or CRM.)',
+        severity: "high",
+        by: "rules",
+        sends: true,
+      });
+    }
+    const news = comps.find((c) => c.kind === "newsletter-form");
+    if (news && first("news")) {
+      out.push({
+        id: id("newsletter"),
+        kind: "newsletter",
+        title: "Newsletter: subscribe with a wrong email",
+        why: `${p.url} has a newsletter box. A typo like "name@" should be refused.`,
+        url: p.url,
+        steps: [
+          { do: "fill", target: `${news.selector} input[type=email], ${news.selector} input[name*=email i]`, value: "name@" },
+          { do: "click", target: `${news.selector} button[type=submit], ${news.selector} input[type=submit], ${news.selector} button` },
+          { do: "wait", ms: 2000 },
+        ],
+        expected: "The box asks for a real email address.",
+        severity: "low",
+        by: "rules",
+      });
+    }
+    const search = comps.find((c) => c.kind === "search-form");
+    if (search && first("search")) {
+      const word = (p.heading.split(/\s+/).find((w) => w.length > 4 && /^[a-z]+$/i.test(w)) ?? "about").toLowerCase();
+      const field = search.selector?.includes("input") || !search.meta?.button ? search.selector ?? "input[type=search]" : `${search.selector} input:not([type=hidden])`;
+      out.push({
+        id: id("search"),
+        kind: "search",
+        title: `Search for "${word}"`,
+        why: `${p.url} has a search box. Searching a word that is on the site should find it.`,
+        url: p.url,
+        steps: [{ do: "fill", target: field, value: word }, { do: "press", key: "Enter" }, { do: "wait", ms: 3000 }],
+        expected: `Results that mention "${word}".`,
+        severity: "high",
+        by: "rules",
+      });
+      out.push({
+        id: id("search-nothing"),
+        kind: "search-nothing",
+        title: "Search for a word that is nowhere",
+        why: "A search with no matches should say so and suggest what to do, not show an empty page or an error.",
+        url: p.url,
+        steps: [{ do: "fill", target: field, value: "zzqxglvnothing" }, { do: "press", key: "Enter" }, { do: "wait", ms: 3000 }],
+        expected: 'A "no results" message.',
+        severity: "low",
+        by: "rules",
+      });
+    }
+    const sort = comps.find((c) => c.kind === "sort");
+    if (sort && first("sort")) {
+      out.push({
+        id: id("filters-sort"),
+        kind: "filters-sort",
+        title: "Change the sort order",
+        why: `${p.url} has a sort control.`,
+        url: p.url,
+        steps: [{ do: "select", target: sort.selector as string, value: "@next" }, { do: "wait", ms: 2500 }],
+        expected: "The list changes order (or the address changes) without an error.",
+        severity: "medium",
+        by: "rules",
+      });
+    }
+    const pages = comps.find((c) => c.kind === "pagination");
+    if (pages && first("pagination")) {
+      out.push({
+        id: id("pagination"),
+        kind: "pagination",
+        title: "Go to the next page of the list",
+        why: `${p.url} has page numbers.`,
+        url: p.url,
+        steps: [{ do: "click", target: pages.selector as string }, { do: "wait", ms: 2000 }],
+        expected: "A different page of results opens, without an error.",
+        severity: "medium",
+        by: "rules",
+      });
+    }
+    const cart = comps.find((c) => c.kind === "add-to-cart");
+    if (cart && first("cart")) {
+      out.push({
+        id: id("cart-checkout"),
+        kind: "cart-checkout",
+        title: "Add to cart, open the cart, go to checkout (stop before paying)",
+        why: `${p.url} has an add-to-cart button. Buying is the shop's main task.`,
+        url: p.url,
+        steps: [
+          { do: "click", target: cart.selector as string },
+          { do: "wait", ms: 2500 },
+          { do: "open", url: "/cart" },
+          { do: "wait", ms: 1500 },
+          { do: "not-see", text: "cart is empty" },
+          { do: "click", target: "Checkout" },
+          { do: "wait", ms: 3000 },
+          { do: "screenshot", label: "checkout (stopped before payment)" },
+        ],
+        expected: "The product is in the cart and the checkout page opens with its form. The test stops there: no order is placed.",
+        severity: "critical",
+        by: "rules",
+      });
+    }
+    const banner = comps.find((c) => c.kind === "cookie-banner");
+    if (banner && first("cookie")) {
+      out.push({
+        id: id("cookie-banner"),
+        kind: "cookie-banner",
+        title: "Accept the cookie banner, then reload",
+        why: "The banner should go away when accepted, and stay away on the next page.",
+        url: p.url,
+        steps: [
+          { do: "click", target: "@accept" },
+          { do: "wait", ms: 1500 },
+          { do: "open", url: p.url },
+          { do: "wait", ms: 2000 },
+          { do: "hidden", target: "@banner" },
+        ],
+        expected: "The banner closes and does not come back after reloading.",
+        severity: "low",
+        by: "rules",
+      });
+    }
+    const chat = comps.find((c) => c.kind === "chat-widget");
+    if (chat && first("chat")) {
+      out.push({
+        id: id("chat-widget"),
+        kind: "chat-widget",
+        title: "Open the chat button",
+        why: `${p.url} has ${chat.label.toLowerCase()}.`,
+        url: p.url,
+        steps: chat.label.startsWith("WhatsApp") ? [{ do: "screenshot", label: "chat button" }] : [{ do: "click", target: chat.selector as string }, { do: "wait", ms: 2500 }, { do: "screenshot", label: "chat open" }],
+        expected: "The chat opens (or the WhatsApp link has a real phone number).",
+        severity: "low",
+        by: "rules",
+        goal: chat.label.startsWith("WhatsApp") ? String(chat.meta?.href ?? "") : undefined,
+      });
+    }
+    const modal = comps.find((c) => c.kind === "modal-trigger");
+    if (modal && first("modal")) {
+      out.push({
+        id: id("modal"),
+        kind: "modal",
+        title: "Open the pop-up and close it with Escape",
+        why: `${p.url} has a button that opens a pop-up.`,
+        url: p.url,
+        steps: [
+          { do: "click", target: modal.selector as string },
+          { do: "wait", ms: 1000 },
+          { do: "screenshot", label: "pop-up open" },
+          { do: "press", key: "Escape" },
+          { do: "wait", ms: 800 },
+          { do: "hidden", target: "[role=dialog], dialog[open], .modal.show, [aria-modal=true]" },
+        ],
+        expected: "The pop-up opens, and closes with the Escape key.",
+        severity: "low",
+        by: "rules",
+      });
+    }
+  }
+  return out;
+}
+
+export interface Verdict {
+  status: "passed" | "failed" | "blocked";
+  actual: string;
+  severity?: Severity;
+}
+
+const has = (texts: string[], re: RegExp) => texts.some((t) => re.test(t));
+
+/** Decides whether a case passed, from what happened, the way a tester would read the screen. */
+export function judge(tc: TestCase, d: RunData): Verdict {
+  const failedStep = d.steps.find((s) => !s.ok);
+  const outputsBad = d.outputs.flatMap((o) => o.checks.filter((c) => !c.ok).map((c) => c.text));
+  const outputsGood = d.outputs.flatMap((o) => o.checks.filter((c) => c.ok).map((c) => c.text));
+  const said = [...d.messages, d.finalText.slice(0, 1500)];
+  const crashed = d.pageErrors.length > 0;
+  const stoppedSend = d.stopped.length > 0;
+
+  switch (tc.kind) {
+    case "upload-convert":
+      if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}.${d.pageErrors.length ? ` The page also had a JavaScript error: ${d.pageErrors[0]}` : ""}` };
+      if (outputsBad.length) return { status: "failed", actual: `A file came back, but: ${outputsBad.join("; ")}.` };
+      return { status: "passed", actual: `The file came back and checked out: ${outputsGood.join("; ")}.` };
+    case "upload-wrong-type": {
+      if (d.outputs.length) {
+        const broken = outputsBad.length > 0;
+        return { status: "failed", actual: broken ? `The tool accepted a text file posing as a picture and handed back a broken file (${outputsBad.join("; ")}).` : "The tool accepted a text file posing as the right kind and produced a file anyway, without a warning.", severity: broken ? "medium" : "low" };
+      }
+      if (crashed) return { status: "failed", actual: `The page broke with a JavaScript error instead of a message: ${d.pageErrors[0]}`, severity: "medium" };
+      if (has(d.messages, REFUSE)) return { status: "passed", actual: `The tool refused it: "${d.messages.find((m) => REFUSE.test(m))}".` };
+      if (failedStep && /not find "@action"/.test(failedStep.error ?? "")) return { status: "passed", actual: "The tool did not offer to convert the wrong file." };
+      return { status: "failed", actual: "Nothing happened and no message explained why: a real user would be stuck.", severity: "low" };
+    }
+    case "upload-nothing":
+      if (crashed) return { status: "failed", actual: `The page broke with a JavaScript error: ${d.pageErrors[0]}`, severity: "medium" };
+      if (failedStep && /disabled|not enabled|not find/i.test(failedStep.error ?? "")) return { status: "passed", actual: "The button is not clickable until a file is chosen." };
+      if (has(d.messages, REFUSE) || has(said, /choose|select|upload|add|drop/i)) return { status: "passed", actual: `The page asked for a file${d.messages[0] ? `: "${d.messages[0]}"` : "."}` };
+      return { status: "failed", actual: "Pressing the button without a file did nothing and said nothing.", severity: "low" };
+    case "login":
+      if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}` };
+      if (has(d.messages, /invalid|incorrect|wrong|failed|not match/i)) return { status: "failed", actual: `The site refused the test account: "${d.messages[0]}". Check the saved login.` };
+      return { status: "passed", actual: `Signed in; the page is now ${d.finalUrl}.` };
+    case "login-wrong-password":
+      if (failedStep) return { status: "blocked", actual: `Could not fill the sign-in form: ${failedStep.error}` };
+      if (crashed) return { status: "failed", actual: `A JavaScript error instead of a message: ${d.pageErrors[0]}`, severity: "medium" };
+      if (d.failedRequests.some((r) => /^5\d\d/.test(r))) return { status: "failed", actual: `The server failed (${d.failedRequests.find((r) => /^5\d\d/.test(r))}) instead of saying the password is wrong.`, severity: "high" };
+      if (has(said, REFUSE)) return { status: "passed", actual: `Refused with a message: "${d.messages.find((m) => REFUSE.test(m)) ?? "wrong details"}".` };
+      return { status: "failed", actual: "No message said the details were wrong: the visitor cannot tell what happened.", severity: "medium" };
+    case "signup-validation":
+    case "contact-validation":
+    case "forgot-password":
+    case "newsletter":
+      if (failedStep) return { status: "blocked", actual: `Could not fill the form: ${failedStep.error}` };
+      if (has(d.messages, REFUSE) || d.messages.some((m) => /:/.test(m))) return { status: "passed", actual: `The form refused it: "${d.messages[0]}".` };
+      if (stoppedSend) return { status: "failed", actual: `The form tried to send the bad details without any warning in the browser (safe mode stopped it: ${d.stopped[0]}).`, severity: tc.kind === "contact-validation" ? "medium" : "low" };
+      return { status: "failed", actual: "Nothing showed what was wrong.", severity: "low" };
+    case "contact-submit":
+      if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}` };
+      if (d.failedRequests.some((r) => /^5\d\d/.test(r))) return { status: "failed", actual: `The server failed while sending: ${d.failedRequests.find((r) => /^5\d\d/.test(r))}`, severity: "critical" };
+      if (has(said, SUCCESS)) return { status: "passed", actual: `A thank-you message showed${d.tracking.length ? `, and tracking fired: ${[...new Set(d.tracking)].slice(0, 4).join(", ")}` : ""}.` };
+      return { status: "failed", actual: "The enquiry was sent but no thank-you or confirmation showed: visitors will send it again or give up." };
+    case "search":
+      if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}` };
+      if (d.failedRequests.some((r) => /^5\d\d/.test(r))) return { status: "failed", actual: `Search failed on the server: ${d.failedRequests[0]}` };
+      if (/no (results|matches|products)|nothing found|0 results/i.test(d.finalText)) return { status: "failed", actual: "Search found nothing for a word that is on the site." };
+      return { status: "passed", actual: `Results showed (${d.finalUrl}).` };
+    case "search-nothing":
+      if (failedStep) return { status: "blocked", actual: failedStep.error ?? "" };
+      if (/no (results|matches|products|items)|nothing (was )?found|0 results|didn't match|did not match|try (a )?different/i.test(d.finalText)) return { status: "passed", actual: 'The page said there were no results.' };
+      return { status: "failed", actual: 'No "no results" message: the visitor sees an empty or unchanged page.' };
+    case "cart-checkout":
+      if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}` };
+      return { status: "passed", actual: `The product went into the cart and checkout opened (${d.finalUrl}). Stopped before payment.${d.stopped.length ? ` Safe mode stopped: ${d.stopped.join("; ")}.` : ""}` };
+    default:
+      if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}` };
+      if (crashed) return { status: "failed", actual: `JavaScript error: ${d.pageErrors[0]}`, severity: "medium" };
+      return { status: "passed", actual: "Worked as expected." };
+  }
+}

@@ -341,7 +341,21 @@ export interface ConnectionDraft {
   token?: string;
 }
 
+export interface BugsInfo {
+  bugs: import("../../src/bugs.ts").Bug[];
+  fixed: { ref: string; title: string }[];
+  falseAlarms: { key: string; ref: string; title: string; issueId: string }[];
+  outcomes: {
+    counts: Record<import("../../src/outcomes.ts").Outcome, number>;
+    notTested: import("../../src/outcomes.ts").CheckOutcome[];
+    notApplicable: import("../../src/outcomes.ts").CheckOutcome[];
+  };
+  diff: { new: number; fixed: number; reopened: number; open: number } | null;
+}
+
 export const api = {
+  bugs: (runId: string) => call<BugsInfo>("GET", `/api/runs/${runId}/bugs`),
+  falseAlarm: (runId: string, key: string, reason: string, undo = false) => call<{ ok: boolean }>("POST", `/api/runs/${runId}/false-alarm`, { key, reason, undo }),
   draftJourney: (text: string, startUrl?: string) => call<{ steps: string; by: "claude" | "rules"; notes: string[] }>("POST", "/api/journeys/draft", { text, startUrl }),
   connections: (id: string) => call<ConnectionsInfo>("GET", `/api/projects/${id}/connections`),
   addConnection: (id: string, b: ConnectionDraft) => call<ConnectionsInfo & { id: string }>("POST", `/api/projects/${id}/connections`, b),

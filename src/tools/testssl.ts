@@ -62,8 +62,11 @@ const CIPHERS: Record<string, string> = {
   RC4: "RC4 ciphers",
 };
 
+/** testssl.sh adds " <hostCert#1>" to certificate items when the server has more than one: not for clients' eyes. */
+const plainId = (id: string) => id.replace(/\s*<[^>]*#\d+>\s*$/, "").trim();
+
 function describe(item: TestsslItem): { title: string; detail: string } {
-  const id = item.id;
+  const id = plainId(item.id);
   const finding = item.finding.replace(/\s+/g, " ").trim();
   const ref = [item.cve && `CVE: ${item.cve}`, item.cwe && `${item.cwe}`].filter(Boolean).join(", ");
   const tail = ref ? ` (${ref})` : "";
@@ -127,7 +130,8 @@ function describe(item: TestsslItem): { title: string; detail: string } {
 export function readTestssl(items: TestsslItem[], pageUrl: string): ToolFinding[] {
   const seen = new Set<string>();
   const out: ToolFinding[] = [];
-  for (const item of items) {
+  for (const raw of items) {
+    const item = { ...raw, id: plainId(raw.id) };
     let severity = SEVERITY[item.severity];
     if (!severity || seen.has(item.id) || SKIP.test(item.id)) continue;
     seen.add(item.id);
