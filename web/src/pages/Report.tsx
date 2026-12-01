@@ -278,7 +278,12 @@ export function Report({ id }: { id: string }) {
       <section className="scores">
         <div className={`overall ${scoreTone(result.overallScore)}`}>
           <div className="overall-num">{result.overallScore}</div>
-          <div className="overall-label">{result.incomplete?.length ? "Overall score (incomplete)" : "Overall score"}</div>
+          <div className="overall-label">{result.incomplete?.length ? "Overall score (partial)" : "Overall score"}</div>
+          {result.cap && (
+            <div className="overall-cap small">
+              Score {result.cap.score}, capped to {result.overallScore} because of {result.cap.by.length} verified Critical bug{result.cap.by.length === 1 ? "" : "s"}
+            </div>
+          )}
         </div>
         <div className="score-grid">
           {categories.map((c) => {
@@ -479,9 +484,6 @@ function FirstThings({ run, groups, unit, onAll }: { run: Run; groups: IssueGrou
           {top.map((t) => (
             <li key={t.group.key} className={`top-fix sev-border-${t.group.severity}`}>
               <div className="top-fix-title">
-                <span className={`prio prio-${t.priority}`} title="Priority: P1 first">
-                  {t.priority}
-                </span>
                 <strong>{t.group.first.title}</strong>
               </div>
               <div className="muted small">

@@ -237,6 +237,8 @@ interface MonkeyResult {
   errors: { message: string; steps: string[] }[];
   crashed: string;
   frozen: string;
+  /** Every step up to the freeze, to repeat it. */
+  frozenSteps?: string[];
 }
 
 async function monkey(browser: BrowserContext, url: string, origin: string, loggedIn: boolean): Promise<MonkeyResult> {
@@ -298,6 +300,7 @@ async function monkey(browser: BrowserContext, url: string, origin: string, logg
       ]).finally(() => clearTimeout(timer))) as { what: string; type?: boolean; x?: number; y?: number } | "frozen" | null;
       if (action === "frozen") {
         result.frozen = steps.slice(-4).join(" → ") || "after loading";
+        result.frozenSteps = [...steps];
         break;
       }
       if (!action) break;
@@ -327,6 +330,13 @@ export const monkeyAgent: SiteAgent = {
   async run({ browser, pages, origin, site }) {
     const sample = goodPages(pages, 3);
     const results = await Promise.all(sample.map((p) => monkey(browser, p.url, origin, Boolean(site.loggedIn)).catch(() => null)));
+    // Check twice: a page that froze is tried again with the same steps, alone, before it is reported.
+    const again = new Map<string, MonkeyResult>();
+    for (const [i, p] of sample.entries()) {
+      if (!results[i]?.frozen) continue;
+      const r2 = await monkey(browser, p.url, origin, Boolean(site.loggedIn)).catch(() => null);
+      if (r2) again.set(p.url, r2);
+    }
     const out: Finding[] = [];
     sample.forEach((p, i) => {
       const r = results[i];
@@ -344,16 +354,22 @@ export const monkeyAgent: SiteAgent = {
           }),
         );
       }
-      if (r.frozen) {
+      if (r.frozen && again.get(p.url)?.frozen) {
+        const steps = again.get(p.url)?.frozenSteps ?? r.frozenSteps ?? [];
         out.push(
           finding({
             category: "functional",
             rule: "monkey:frozen",
             severity: "high",
             title: "The page froze while it was being used",
-            detail: "The page stopped responding for more than 8 seconds after these steps. Look for a loop or heavy work on the main thread.",
+            detail: "The page stopped responding for more than 8 seconds after the steps below. It froze again when the same steps were repeated with nothing else running, so it is not caused by the test's own load. Look for a loop or heavy work on the main thread in what the last step starts.",
             pageUrl: p.url,
             evidence: r.frozen,
+            steps: [`Open ${p.url}`, ...steps.map((x) => x.charAt(0).toUpperCase() + x.slice(1)), "Wait: the page stops responding for more than 8 seconds"],
+            expected: "The page keeps responding after every click and every typed value.",
+            actual: "The page stopped responding for more than 8 seconds, twice with the same steps.",
+            reproduced: { tries: 2, failed: 2 },
+            confidence: "high",
           }),
         );
       }

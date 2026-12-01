@@ -299,6 +299,8 @@ export interface ScanResult {
   notTested?: Partial<Record<Category, string>>;
   /** Checks that could not run. When set, the run is incomplete and the report says so first. */
   incomplete?: string[];
+  /** The overall score before a verified Critical bug capped it, and which bugs did. */
+  cap?: { score: number; by: string[] };
   /** What each specialist agent did. */
   agentStats?: AgentStat[];
   /** What was tested, for engines without pages ("Scanned 1,203 files"). */

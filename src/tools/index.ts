@@ -552,7 +552,7 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
   const findings = [...own, ...added.filter((f) => categories.includes(f.category))];
   const agentStats = [...(result.agentStats ?? []), ...stats];
   const { notTested, incomplete, ...score } = scoreFindings(findings, result.pages.length, categories, agentStats);
-  const { notTested: _n, incomplete: _i, ...rest } = result;
+  const { notTested: _n, incomplete: _i, cap: _c, ...rest } = result;
   return {
     ...rest,
     findings,

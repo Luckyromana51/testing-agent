@@ -21,14 +21,20 @@ const singular = (w: string) =>
  * the AI review) is one bug in the report, with every page it happens on. Each family has a plain
  * title used in place of the checks' own wording.
  */
-export const FAMILIES: { key: string; title: string; rules: RegExp; titles?: RegExp }[] = [
+export const FAMILIES: { key: string; title: string; rules: RegExp; titles?: RegExp; anyRule?: boolean }[] = [
   {
     key: "sideways",
     title: "The page scrolls sideways on small screens",
     rules: /^(mobile-overflow|tablet-overflow|layout:phone-side-scroll|layout:sideways-at-size|browser:sideways|safari:sideways|screen:overflow|winbrowser:overflow)$/,
     titles: /scrolls? sideways|side-?scroll/i,
   },
-  { key: "text-overlap", title: "Text overlaps other text", rules: /^(overlap|ui:text-overlap-tablet|device:overlap|ui:overlap(-phone)?)$/, titles: /text (over|on top of) (other )?text|overlapping text|text overlaps/i },
+  { key: "text-overlap", title: "Text overlaps other text", rules: /^(overlap|ui:text-overlap(-tablet|-phone)?|device:(overlap|tablet-overlap|landscape-overlap|large-text-overlap)|ui:overlap(-phone)?)$/, titles: /text (over|on top of) (other )?text|overlapping text|text overlaps/i },
+  // One root cause each (Lucky, December 2026): the same broken thing reported by several checks.
+  { key: "consent-agree", title: "The \"I agree\" button for the terms cannot be used", rules: /^ui:consent-(no-button|button-covered|gate)$/ },
+  { key: "lookalike", title: "Lookalike domains of the site are registered by others", rules: /^lookalike:/ },
+  { key: "caa", title: "No CAA record limits who can issue the site's certificates", rules: /^(testssl:DNS_CAArecord|dns:(no-)?caa.*)$/, titles: /\bCAA\b/, anyRule: true },
+  { key: "csp", title: "The Content-Security-Policy is missing or weak", rules: /^(sec:csp-weak|header:content-security-policy|missing-header:content-security-policy|sec:no-csp|lighthouse:csp-xss)$/, titles: /content.security.policy|\bCSP\b(?!.*violation)/i, anyRule: true },
+  { key: "weak-tls", title: "The HTTPS settings still allow old or weak encryption", rules: /^testssl:(cipherlist_|cipher_|FS|BREACH|LUCKY13|SWEET32|BEAST|ROBOT|POODLE|FREAK|LOGJAM|DROWN|RC4|CRIME|TLS_session_ticket|session_ticket|SSLv|TLS1$|TLS1_1|secure_client_renego|renegotiation)/ },
   { key: "small-targets", title: "Buttons and links are too small to tap", rules: /^(small-tap-targets|tablet-small-targets|small-target|device:small-target|screen:tiny-target|axe:target-size)$/ },
   { key: "contrast", title: "Some text has too little contrast to read easily", rules: /^(low-contrast|axe:color-contrast|device:low-contrast)$/ },
   { key: "focus-visible", title: "Keyboard users cannot see which item is selected", rules: /^(a11y:focus-not-visible|screen:no-focus)$/ },
@@ -37,7 +43,9 @@ export const FAMILIES: { key: string; title: string; rules: RegExp; titles?: Reg
 
 /** The family a finding belongs to, if any. AI-review titles join a family by their wording. */
 export function familyOf(f: Pick<Finding, "rule" | "title">): (typeof FAMILIES)[number] | undefined {
-  return FAMILIES.find((x) => x.rules.test(f.rule) || (x.titles && f.rule.startsWith("ux:") && x.titles.test(f.title)));
+  // CSP violations in the console are a different problem from a weak policy: never joined.
+  if (/csp-violation/.test(f.rule)) return undefined;
+  return FAMILIES.find((x) => x.rules.test(f.rule) || (x.titles && (x.anyRule || f.rule.startsWith("ux:")) && x.titles.test(f.title)));
 }
 
 export function issueKey(f: Pick<Finding, "rule" | "title">): string {

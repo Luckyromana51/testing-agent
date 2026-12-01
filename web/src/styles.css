@@ -6722,3 +6722,7 @@ code {
   .bugs-sevs { grid-template-columns: repeat(2, 1fr); }
   .exp-act { grid-template-columns: 1fr; }
 }
+.capline { margin-top: 8px; background: var(--warn-soft); border: 1px solid var(--warn); border-radius: 8px; padding: 6px 10px; }
+.bug-found { white-space: pre-wrap; word-break: break-word; font-size: 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin: 0; }
+.bug-figure { margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.overall-cap { margin-top: 6px; color: var(--muted); max-width: 220px; text-align: center; }

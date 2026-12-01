@@ -50,7 +50,7 @@ import { MAX_PAGES, WEB_PRODUCTS } from "./products.js";
 import { flakyIssues, trendPoints } from "./trends.js";
 import { cleanWatch, watchUrl, Watcher } from "./watch.js";
 import { appendixHtml, reportHtml, reportPdf } from "./report-html.js";
-import { bugList, bugsCsv, fixedSince } from "./bugs.js";
+import { bugList, bugsCsv, compareRuns, effectiveScore, fixedSince, partialAreas } from "./bugs.js";
 import { checkOutcomes } from "./outcomes.js";
 import { validateTarget } from "./runner/urls.js";
 
@@ -947,7 +947,7 @@ export async function createApp(opts: AppOptions) {
     if (!run) throw new HttpError(404, "Run not found");
     if (!run.result) throw new HttpError(409, "This test has no result yet.");
     const issues = run.projectId ? stores.issues.list(run.projectId) : [];
-    return { html: reportHtml(run, stores.projects.get(run.projectId ?? "")?.name ?? run.url, undefined, { issues, artifactsDir: queue.artifactsDir(run.id) }), name: exportOf(id).name };
+    return { html: reportHtml(run, stores.projects.get(run.projectId ?? "")?.name ?? run.url, undefined, { issues, artifactsDir: queue.artifactsDir(run.id), earlier: stores.runs.earlierOfSite(run) }), name: exportOf(id).name };
   };
   const runWithResult = (id: string) => {
     const run = stores.runs.get(id);
@@ -971,14 +971,19 @@ export async function createApp(opts: AppOptions) {
   const bugsOf = (id: string) => {
     const run = runWithResult(id);
     const issues = run.projectId ? stores.issues.list(run.projectId) : [];
-    return { run, issues, bugs: bugList(run, issues) };
+    const earlier = stores.runs.earlierOfSite(run);
+    return { run, issues, earlier, bugs: bugList(run, issues, earlier) };
   };
   app.get<{ Params: { id: string } }>("/api/runs/:id/bugs", async (req) => {
-    const { run, issues, bugs } = bugsOf(req.params.id);
+    const { run, issues, earlier, bugs } = bugsOf(req.params.id);
     const outcomes = checkOutcomes(run.result!);
+    const cmp = compareRuns(run, earlier);
+    const score = effectiveScore(run, issues);
     return {
       bugs,
-      fixed: fixedSince(run.id, issues),
+      score: { ...score, partial: [...partialAreas(run.result!)] },
+      since: cmp ? { ...cmp.counts, runs: earlier.length } : null,
+      fixed: cmp ? cmp.fixed.map((f) => ({ ref: "", title: f.title })) : fixedSince(run.id, issues),
       falseAlarms: issues.filter((i) => i.status === "false_alarm").map((i) => ({ key: i.fingerprint, ref: i.key, title: i.title, issueId: i.id })),
       outcomes: { counts: outcomes.counts, notTested: outcomes.list.filter((o) => o.outcome === "could-not-test"), notApplicable: outcomes.list.filter((o) => o.outcome === "not-applicable") },
       diff: run.diff ?? null,

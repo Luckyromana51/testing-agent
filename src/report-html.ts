@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { chromium } from "playwright";
-import { bugList, CATEGORY_NAME, fixedSince, type Bug } from "./bugs.js";
+import { bugList, CATEGORY_NAME, compareRuns, effectiveScore, fixedSince, partialAreas, type Bug } from "./bugs.js";
 import { handbookReport } from "./handbook.js";
 import { checkOutcomes } from "./outcomes.js";
 import { plainSummary, topFixes } from "./priority.js";
@@ -25,6 +25,8 @@ const SEV_WORD = { critical: "Critical", high: "High", medium: "Medium", low: "L
 const CHANGE_WORD = { new: "New", "came-back": "Came back", still: "" } as const;
 
 export interface ReportOptions {
+  /** Earlier finished tests of the same site, newest first: New / Still open / Came back / Fixed. */
+  earlier?: Run[];
   /** The project's issues: false alarms are left out, and New / Came back / Fixed are shown. */
   issues?: Issue[];
   /** Where the test's pictures are, to put each bug's screenshot in the report. */
@@ -60,6 +62,7 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e3e7ed;
 .bug{border:1px solid #e3e7ed;border-left:4px solid #ea580c;border-radius:6px;padding:10px 12px;margin:10px 0;page-break-inside:avoid}.bug.critical{border-left-color:#b91c1c}
 .bug p{margin:5px 0}.bug ol{margin:4px 0 4px 18px;padding:0}.fix{background:#effaf3;padding:6px 8px;border-radius:4px}
 .ea{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:6px 0}.ea div{background:#f6f8fa;border-radius:4px;padding:6px 8px}.ea .act{background:#fef2f2}
+.capline{background:#fff7ed;border:1px solid #fdba74;border-radius:6px;padding:6px 10px}
 .shot{max-width:100%;max-height:260px;border:1px solid #e3e7ed;border-radius:4px;margin-top:6px}
 .small-box{border:1px dashed #cbd2db;border-radius:8px;padding:8px 12px;font-size:11.5px;color:#3c4654}.small-box ul{margin:4px 0 0 16px;padding:0}
 .st.fails{color:#dc2626;font-weight:700}.st.passes{color:#16a34a}.st.manual{color:#5f6b7a}.st.not-tested{color:#ca8a04}
@@ -76,15 +79,21 @@ function bugBlock(b: Bug, dir?: string): string {
 <p class="muted"><b>Where:</b> ${pageLinks(b.pages)}</p>
 <p>${esc(b.why)}</p>
 <b>Steps to see it</b><ol>${b.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>
-<div class="ea"><div><b>Expected</b><br>${esc(b.expected)}</div><div class="act"><b>Actual</b><br>${esc(b.actual)}</div></div>
-${pic ? `<img class="shot" src="${pic}" alt="Screenshot of the bug">` : ""}
+${b.expected ? `<div class="ea"><div><b>Expected</b><br>${esc(b.expected)}</div><div class="act"><b>Actual</b><br>${esc(b.actual)}</div></div>` : `<div class="ea"><div class="act" style="grid-column:1/-1"><b>What the test found</b><br>${esc(b.actual)}</div></div>`}
+${b.found && b.found !== b.actual ? `<p class="muted"><b>Details:</b> ${esc(b.found).replace(/\n/g, "<br>")}</p>` : ""}
+${b.template ? `<p class="muted"><b>One fix for all pages:</b> the same element is on ${b.pages.length} pages (it is part of the site template).</p>` : ""}
+${pic ? `<img class="shot" src="${pic}" alt="${b.screenshotKind === "bug" ? "Picture of the bug" : "The page where it was found"}"><div class="muted">${b.screenshotKind === "bug" ? "Picture of the bug" : "The page where it was found"}</div>` : ""}
 <p class="fix"><b>How to fix:</b> ${esc(b.fix)}</p></div>`;
 }
 
 export function reportHtml(run: Run, projectName: string, brand = process.env.REPORT_BRAND || "GLV Infotech Solutions", opts: ReportOptions = {}): string {
   const r = run.result!;
   const issues = opts.issues ?? [];
-  const bugs = bugList(run, issues);
+  const earlier = opts.earlier ?? [];
+  const bugs = bugList(run, issues, earlier);
+  const cmp = compareRuns(run, earlier);
+  const shown = effectiveScore(run, issues);
+  const partial = partialAreas(r);
   const count = { critical: 0, high: 0, medium: 0, low: 0 };
   for (const b of bugs) count[b.severity]++;
   const major = bugs.filter((b) => b.severity === "critical" || b.severity === "high");
@@ -96,14 +105,23 @@ export function reportHtml(run: Run, projectName: string, brand = process.env.RE
   const outcomes = checkOutcomes(r);
   const notTested = outcomes.list.filter((o) => o.outcome === "could-not-test");
   const notApplicable = outcomes.list.filter((o) => o.outcome === "not-applicable");
-  const fixed = fixedSince(run.id, issues);
-  const scoreCards = (Object.entries(r.scores) as [Category, number][])
-    .map(([c, s]) => `<div class="score"><b style="color:${tone(s)}">${s}</b><span>${LABEL[c]}</span></div>`)
+  const fixed = cmp ? cmp.fixed.map((f) => ({ ref: "", title: f.title })) : fixedSince(run.id, issues);
+  const scoreCards = (Object.entries(shown.scores) as [Category, number][])
+    .map(([c, s]) => `<div class="score"><b style="color:${tone(s)}">${s}</b><span>${LABEL[c]}${partial.has(c) ? " (partial)" : ""}</span></div>`)
     .join("");
+  const capping = bugs.filter((b) => b.severity === "critical" && (b.confidence ?? "high") === "high");
+  const capLine = shown.cap
+    ? `<p class="capline"><b>Score ${shown.cap.score}, capped to ${shown.overall}</b> because of ${capping.length || shown.cap.by.length} verified Critical bug${(capping.length || shown.cap.by.length) === 1 ? "" : "s"} (${esc((capping.length ? capping.map((b) => (b.ref ? `${b.ref}: ` : "") + b.title) : shown.cap.by).slice(0, 3).join("; "))}). Fix ${(capping.length || shown.cap.by.length) === 1 ? "it" : "them"}, or mark ${(capping.length || shown.cap.by.length) === 1 ? "it" : "them"} as a false alarm, and the score goes back to ${shown.cap.score}.</p>`
+    : "";
+  const since = cmp
+    ? ` · since the last test of this site: ${cmp.counts.new} new, ${cmp.counts.still} still open, ${cmp.counts.cameBack} came back, ${cmp.counts.fixed} fixed`
+    : run.diff
+      ? ` · since the last test: ${run.diff.new} new, ${run.diff.fixed} fixed, ${run.diff.reopened} came back`
+      : " · first test of this site";
   const top = topFixes(groups, 5)
     .map((t) => {
       const b = bugs.find((x) => x.key === t.group.key);
-      return `<li><b>${esc(b?.title ?? t.group.first.title)}</b> <span class="sev ${t.group.severity}">${t.group.severity}</span> <span class="muted">${t.priority}${b?.quickWin ? " · quick win" : ""}</span><div class="muted">${esc(b?.why ?? t.why)} · ${t.group.pages.length} page${t.group.pages.length === 1 ? "" : "s"}</div></li>`;
+      return `<li><b>${esc(b?.title ?? t.group.first.title)}</b> <span class="sev ${t.group.severity}">${t.group.severity}</span>${b?.quickWin ? ' <span class="muted">quick win</span>' : ""}<div class="muted">${esc(b?.why ?? t.why)} · ${t.group.pages.length} page${t.group.pages.length === 1 ? "" : "s"}</div></li>`;
     })
     .join("");
   const reasons = (list: typeof notTested) => {
@@ -115,22 +133,23 @@ export function reportHtml(run: Run, projectName: string, brand = process.env.RE
       .join("");
   };
   const minorRows = minor
-    .map((b) => `<tr><td><span class="sev ${b.severity}">${SEV_WORD[b.severity]}</span></td><td><b>${esc(b.title)}</b>${b.quickWin ? '<span class="tag">Quick win</span>' : ""}${b.change && b.change !== "still" ? `<span class="tag ${b.change === "new" ? "new" : "back"}">${CHANGE_WORD[b.change]}</span>` : ""}<div class="muted">${esc(b.fix.slice(0, 220))}${b.fix.length > 220 ? "…" : ""}</div></td><td>${b.pages.length}</td><td>${b.effort === "minutes" ? "under 30 min" : b.effort === "hours" ? "a few hours" : "days"}</td></tr>`)
+    .map((b) => `<tr><td><span class="sev ${b.severity}">${SEV_WORD[b.severity]}</span></td><td><b>${esc(b.title)}</b>${b.quickWin ? '<span class="tag">Quick win</span>' : ""}${b.change && b.change !== "still" ? `<span class="tag ${b.change === "new" ? "new" : "back"}">${CHANGE_WORD[b.change]}</span>` : ""}<div class="muted">${esc(b.fix)}</div></td><td>${b.pages.length}</td><td>${b.effort === "minutes" ? "under 30 min" : b.effort === "hours" ? "a few hours" : "days"}</td></tr>`)
     .join("");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(projectName)} test report</title>
 <style>${STYLE}</style></head><body>
 <header><div><div class="brand">${esc(brand)}</div><h1>${esc(projectName)}</h1><div class="muted">${esc(r.startUrl)} · tested ${esc(date)}</div></div>
-<div class="overall"><div><div class="big" style="color:${tone(r.overallScore)}">${r.overallScore}</div><div class="muted">overall score out of 100</div></div></div></header>
+<div class="overall"><div><div class="big" style="color:${tone(shown.overall)}">${shown.overall}</div><div class="muted">overall score out of 100${partial.size ? " (partial)" : ""}</div></div></div></header>
 <div class="scores">${scoreCards}</div>
-<p class="muted"><b>How the score works:</b> each area starts at 100. Every distinct bug takes points off once, whatever the number of pages it is on: Critical 25, High 10, Medium 4, Low 1, from half for one page up to the full amount when it is on every page. The overall score is the average of the areas that could be tested, and any Critical bug caps it at 69.</p>
+${capLine}
+<p class="muted"><b>How the score works:</b> each area starts at 100. Every distinct bug takes points off once, whatever the number of pages it is on: Critical 25, High 10, Medium 4, Low 1, from half for one page up to the full amount when it is on every page. The overall score is the average of the areas that could be tested, and a verified Critical bug (re-tested, high confidence) caps it at 69.${partial.size ? ` "Partial" means some checks of that area could not run (see "What was not tested").` : ""}</p>
 <h2>Bugs found</h2>
 <div class="sevs">${(["critical", "high", "medium", "low"] as const).map((s) => `<div class="sevbox ${s}"><b>${count[s]}</b>${SEV_WORD[s]}</div>`).join("")}</div>
-<p>${r.pages.length} ${isWeb ? "pages" : "items"} tested · <b>${bugs.length} bug${bugs.length === 1 ? "" : "s"}</b>, each counted once with the pages it is on${run.diff ? ` · since the last test: ${run.diff.new} new, ${run.diff.fixed} fixed, ${run.diff.reopened} came back` : " · first test"}.</p>
-<h2>In short</h2><p>${esc(run.ai?.summary ?? plainSummary(r, isWeb ? "page" : "item"))}</p>
+<p>${r.pages.length} ${isWeb ? "pages" : "items"} tested · <b>${bugs.length} bug${bugs.length === 1 ? "" : "s"}</b>, each counted once with the pages it is on${since}.</p>
+<h2>In short</h2><p>${esc(run.ai?.summary ?? plainSummary(r, isWeb ? "page" : "item", notTested.length))}</p>
 ${top ? `<h2>Fix these 5 first</h2><ol class="top">${top}</ol>` : ""}
 ${fixed.length ? `<p class="muted"><b>Fixed since the last test:</b> ${fixed.slice(0, 10).map((f) => esc(f.title)).join("; ")}${fixed.length > 10 ? ` and ${fixed.length - 10} more` : ""}</p>` : ""}
 <h2>What was not tested</h2>
-<div class="small-box">${outcomes.counts.passed} checks passed · ${outcomes.counts.failed} found bugs · ${notTested.length} could not test · ${notApplicable.length} not applicable to this site.
+<div class="small-box">Of ${outcomes.list.length} checks: <b>${outcomes.counts.passed} passed</b> (ran, found nothing) · <b>${outcomes.counts.failed} failed</b> (found the bugs above) · <b>${notTested.length} could not test</b> (should have run but could not; reasons below) · <b>${notApplicable.length} not applicable</b> (do not fit this site).
 ${notTested.length ? `<div><b>Could not test</b><ul>${reasons(notTested)}</ul></div>` : ""}
 ${notApplicable.length ? `<div class="muted">Not applicable: ${esc(notApplicable.slice(0, 12).map((o) => o.name).join(", "))}${notApplicable.length > 12 ? ` and ${notApplicable.length - 12} more` : ""}.</div>` : ""}
 </div>

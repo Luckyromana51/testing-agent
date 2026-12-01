@@ -26,21 +26,83 @@ export const SCRIPT_SIGNS: [RegExp, string][] = [
   [/(?:cc_?number|cardnumber|card-number|cvv|cvc)[\s\S]{0,300}(?:btoa|atob|XMLHttpRequest|fetch|new Image\(\)\.src|sendBeacon)\s*\(/i, "card fields read and sent away (a web skimmer, Magecart)"],
 ];
 
-/** Text that defacers leave. */
-export const DEFACE = /\b(hacked by|h4ck3d|owned by|defaced by|greetz|was here\s*[-–]+\s*\w+|security is (just )?an illusion)\b/i;
+/**
+ * Text that defacers leave. Only phrases that almost never appear in normal writing: "owned by"
+ * and "greetz" were dropped (an article saying a company is "owned by" another is not a hack).
+ */
+export const DEFACE = /\b(hacked by|h4ck3d|hacked\s+by|defaced by|security is (just )?an illusion|was here\s*[-–]+\s*\w+)\b/i;
+
+export interface DefaceFacts {
+  title: string;
+  /** Page text outside articles, blog posts and comments. */
+  outsideArticle: string;
+  /** Words on the whole page. */
+  words: number;
+  /** The page has an article, blog post or comment area. */
+  hasArticle: boolean;
+}
+
+/**
+ * Is the page defaced? Pure, for tests. Words alone are not enough: the defacer's phrase must be
+ * in the title, or outside any article on a page that has lost almost all its content. A phrase on
+ * a full page outside articles is "needs manual check" (High), never Critical.
+ */
+export function defacement(f: DefaceFacts): { level: "defaced" | "check" ; where: string; text: string } | null {
+  const inTitle = DEFACE.exec(f.title);
+  if (inTitle) return { level: "defaced", where: "the page title", text: f.title.slice(0, 160) };
+  const m = DEFACE.exec(f.outsideArticle);
+  if (!m) return null;
+  const at = m.index;
+  const text = f.outsideArticle.slice(Math.max(0, at - 70), at + m[0].length + 70).replace(/\s+/g, " ").trim();
+  // Content replaced: a defaced page is a short message, not a full site page.
+  if (f.words < 150) return { level: "defaced", where: "the page text (the page has almost no other content)", text };
+  return { level: "check", where: "the page text, outside any article", text };
+}
 
 /** Pure: which injected-script signs a script's text has. */
 export function scriptSigns(code: string): string[] {
   return SCRIPT_SIGNS.filter(([re]) => re.test(code)).map(([, what]) => what);
 }
 
+/** Marks the defacer's words in red on the page and takes a picture of them. */
+async function highlightShot(page: import("playwright").Page, dir: string, index: number): Promise<string | undefined> {
+  try {
+    const found = await page.evaluate(`(function () {
+      var re = new RegExp(${JSON.stringify(DEFACE.source)}, "i");
+      var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (var n = walker.nextNode(); n; n = walker.nextNode()) {
+        var m = re.exec(n.nodeValue || "");
+        if (!m) continue;
+        var range = document.createRange();
+        range.setStart(n, m.index); range.setEnd(n, m.index + m[0].length);
+        var mark = document.createElement("mark");
+        mark.setAttribute("data-glv-mark", "1");
+        mark.style.cssText = "background:#ffeb3b;outline:4px solid #e53935;color:#000";
+        range.surroundContents(mark);
+        mark.scrollIntoView({ block: "center" });
+        return true;
+      }
+      return false;
+    })()`);
+    const file = `page-${index}-defaced.jpg`;
+    await page.screenshot({ path: `${dir}/${file}`, type: "jpeg", quality: 70 });
+    if (found) await page.evaluate(`document.querySelectorAll("[data-glv-mark]").forEach(function (m) { m.replaceWith(document.createTextNode(m.textContent)); })`);
+    return file;
+  } catch {
+    return undefined;
+  }
+}
+
 interface DomFacts {
-  hiddenLinks: { href: string; text: string; how: string }[];
+  hiddenLinks: { href: string; text: string; how: string; inMenu?: boolean }[];
   hiddenIframes: string[];
   inlineScripts: string[];
   externalScripts: string[];
   text: string;
   title: string;
+  outsideArticle: string;
+  words: number;
+  hasArticle: boolean;
 }
 
 const DOM_SCRIPT = `(function () {
@@ -67,7 +129,10 @@ const DOM_SCRIPT = `(function () {
     var other = new URL(h).hostname.replace(/^www\\./, "") !== host;
     if (!other) continue;
     var how = hiddenHow(a);
-    if (how) hiddenLinks.push({ href: h, text: (a.textContent || "").trim().slice(0, 80), how: how });
+    // A closed menu, a phone-only menu or a cookie panel hides its links on purpose: that is a
+    // template element, not injected spam (spam words are still checked below for every link).
+    var inMenu = !!a.closest("nav, header, footer, [role=navigation], [role=menu], [role=dialog], .menu, .sub-menu, .dropdown, .dropdown-menu, .offcanvas, .mobile-menu, .mega-menu, .cookie, [class*=cookie], [aria-hidden=true]");
+    if (how) hiddenLinks.push({ href: h, text: (a.textContent || "").trim().slice(0, 80), how: how, inMenu: inMenu });
   }
   var hiddenIframes = [];
   var frames = document.querySelectorAll("iframe[src]");
@@ -85,7 +150,16 @@ const DOM_SCRIPT = `(function () {
     if (scripts[k].src) external.push(scripts[k].src);
     else if (scripts[k].textContent && !/json|template/i.test(scripts[k].type || "")) inline.push(scripts[k].textContent.slice(0, 20000));
   }
-  return { hiddenLinks: hiddenLinks, hiddenIframes: hiddenIframes, inlineScripts: inline.slice(0, 40), externalScripts: external.slice(0, 80), text: (document.body ? document.body.innerText : "").slice(0, 20000), title: document.title };
+  var ARTICLE = "article, [itemprop=articleBody], .entry-content, .post-content, .article-content, .blog-post, .post-body, .comments, #comments, .comment-list, blockquote";
+  var hasArticle = !!document.querySelector(ARTICLE);
+  var outside = "";
+  if (document.body) {
+    var copy = document.body.cloneNode(true);
+    copy.querySelectorAll(ARTICLE + ", script, style, noscript, template").forEach(function (n) { n.remove(); });
+    outside = (copy.textContent || "").replace(/\s+/g, " ");
+  }
+  var bodyText = document.body ? document.body.innerText : "";
+  return { hiddenLinks: hiddenLinks, hiddenIframes: hiddenIframes, inlineScripts: inline.slice(0, 40), externalScripts: external.slice(0, 80), text: bodyText.slice(0, 20000), title: document.title, outsideArticle: outside.slice(0, 20000), words: bodyText.split(/\s+/).filter(Boolean).length, hasArticle: hasArticle };
 })()`;
 
 export const hackedAgent: PageAgent = {
@@ -98,7 +172,7 @@ export const hackedAgent: PageAgent = {
   products: WEB_PRODUCTS,
   stage: "end",
   skipErrorPages: true,
-  async run({ page, url }) {
+  async run({ page, url, artifactsDir, index }) {
     const facts = (await page.evaluate(DOM_SCRIPT)) as DomFacts;
     const out: Finding[] = [];
     const spamLinks = facts.hiddenLinks.filter((l) => SPAM_WORDS.test(`${l.text} ${l.href}`));
@@ -115,16 +189,20 @@ export const hackedAgent: PageAgent = {
           evidence: spamLinks.slice(0, 8).map((l) => `${l.how}: "${l.text}" → ${l.href}`).join("\n"),
         }),
       );
-    } else if (facts.hiddenLinks.length >= 5) {
+    }
+    // Hidden links inside menus, or to the usual social, app-store and map sites, are the theme's own.
+    const COMMON = /(facebook|instagram|twitter|x\.com|linkedin|youtube|pinterest|tiktok|whatsapp|wa\.me|t\.me|telegram|apple\.com|google\.|goo\.gl|maps\.|play\.google|apps\.apple|github|medium|behance|dribbble|clutch\.co|g2\.com|trustpilot)/i;
+    const odd = facts.hiddenLinks.filter((l) => !l.inMenu && !COMMON.test(l.href));
+    if (!spamLinks.length && odd.length >= 5) {
       out.push(
         finding({
           category: "security",
           rule: "hack:hidden-links",
           severity: "medium",
-          title: `${facts.hiddenLinks.length} hidden links to other sites`,
+          title: `${odd.length} hidden links to other sites`,
           detail: "Links to other sites that visitors cannot see are a common sign of injected SEO spam (or a theme selling hidden links). Check where they come from and remove them.",
           pageUrl: url,
-          evidence: facts.hiddenLinks.slice(0, 8).map((l) => `${l.how}: "${l.text}" → ${l.href}`).join("\n"),
+          evidence: odd.slice(0, 8).map((l) => `${l.how}: "${l.text}" → ${l.href}`).join("\n"),
         }),
       );
     }
@@ -176,19 +254,38 @@ export const hackedAgent: PageAgent = {
     if (miners.length && !signs.size) {
       out.push(finding({ category: "security", rule: "hack:cryptominer", severity: "critical", title: "A crypto-mining script runs on the page", detail: "The page loads a crypto miner, which uses visitors' processors to make money for an attacker. Remove it and find how it got in.", pageUrl: url, evidence: miners.join("\n") }));
     }
-    const deface = facts.text.match(DEFACE) ?? facts.title.match(DEFACE);
+    const deface = defacement(facts);
     if (deface) {
-      out.push(
-        finding({
-          category: "security",
-          rule: "hack:defaced",
-          severity: "critical",
-          title: "The page looks defaced",
-          detail: "The page shows text that defacers leave (\"hacked by …\"). Take the site offline, restore a clean backup, and find the hole before putting it back.",
-          pageUrl: url,
-          evidence: deface[0],
-        }),
-      );
+      // Check twice before reporting: load the page again (twice) and look for the same words.
+      let seen = 0;
+      for (let i = 0; i < 2; i++) {
+        const again = await page.context().request.get(url, { timeout: 20_000, failOnStatusCode: false }).catch(() => null);
+        const html = again ? await again.text().catch(() => "") : "";
+        if (DEFACE.test(html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " "))) seen++;
+      }
+      if (seen === 2) {
+        const shot = await highlightShot(page, artifactsDir, index);
+        const sure = deface.level === "defaced";
+        out.push(
+          finding({
+            category: "security",
+            rule: sure ? "hack:defaced" : "hack:defaced-check",
+            severity: sure ? "critical" : "high",
+            title: sure ? "The page looks defaced" : "Defacement words on the page: needs a manual check",
+            detail: sure
+              ? `The page shows a defacer's message in ${deface.where}: "${deface.text}". Take the site offline, restore a clean backup, and find the hole before putting it back.`
+              : `Words that defacers leave were found in ${deface.where}, but the rest of the page looks normal: "${deface.text}". Open the page and look at the highlighted text: if it is part of the site's own content, mark this as a false alarm.`,
+            pageUrl: url,
+            evidence: `Found in ${deface.where} (seen again in 2 of 2 re-loads): "${deface.text}"`,
+            ...(shot ? { screenshot: shot } : {}),
+            steps: [`Open ${url}`, `Find the text "${deface.text.slice(0, 90)}" (highlighted in the picture)`],
+            expected: "The page shows the site's own content only.",
+            actual: `The page shows "${deface.text.slice(0, 120)}" in ${deface.where}.`,
+            confidence: sure ? "high" : "low",
+            reproduced: { tries: 3, failed: 3 },
+          }),
+        );
+      }
     }
     return out;
   },

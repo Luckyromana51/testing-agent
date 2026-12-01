@@ -76,6 +76,30 @@ export class RunStore {
     return rows.map((r) => JSON.parse(r.data) as Run);
   }
 
+  /** Earlier finished tests of the same site (any project), newest first, to compare bugs across tests. */
+  earlierOfSite(run: Run, limit = 5): Run[] {
+    let host: string;
+    try {
+      host = new URL(run.result?.startUrl ?? run.url).hostname.replace(/^www\./, "");
+    } catch {
+      return [];
+    }
+    const rows = this.db
+      .prepare("SELECT data FROM runs WHERE status = 'done' AND created_at < ? AND id != ? AND url LIKE ? ORDER BY created_at DESC LIMIT 40")
+      .all(run.createdAt, run.id, `%${host}%`) as { data: string }[];
+    const out: Run[] = [];
+    for (const r of rows) {
+      const x = JSON.parse(r.data) as Run;
+      try {
+        if (x.result && new URL(x.result.startUrl ?? x.url).hostname.replace(/^www\./, "") === host && (x.product ?? "website") === (run.product ?? "website")) out.push(x);
+      } catch {
+        /* not a web address */
+      }
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
   withoutProject(): Run[] {
     const rows = this.db.prepare("SELECT data FROM runs WHERE project_id IS NULL").all() as { data: string }[];
     return rows.map((r) => JSON.parse(r.data) as Run);

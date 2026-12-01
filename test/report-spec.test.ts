@@ -169,3 +169,113 @@ describe("report: one bug format, short report, bug list", () => {
     assert.ok(html.includes("Quick win") || html.includes("under 30 min") || html.includes("a few hours"));
   });
 });
+
+/* Lucky's second round (1 December 2026, afternoon). */
+import { defacement } from "../src/agents/web/hacked.js";
+import { compareRuns, effectiveScore } from "../src/bugs.js";
+import { topFixes } from "../src/priority.js";
+import { scoreFindings } from "../src/runner/score.js";
+
+describe("round 2: defacement needs real signs", () => {
+  it("ignores defacer-like words inside an article and 'owned by' anywhere", () => {
+    assert.equal(defacement({ title: "Choose a CRM path", outsideArticle: "Home Blog Contact", words: 1800, hasArticle: true }), null);
+    assert.equal(defacement({ title: "Pricing", outsideArticle: "The brand is owned by GLV Infotech. Contact us.", words: 900, hasArticle: false }), null);
+  });
+  it("is Critical only when the title changed or the content was replaced, else High 'needs a manual check'", () => {
+    assert.equal(defacement({ title: "Hacked by Xyz", outsideArticle: "", words: 40, hasArticle: false })?.level, "defaced");
+    assert.equal(defacement({ title: "Home", outsideArticle: "HACKED BY xyz greetz to all", words: 12, hasArticle: false })?.level, "defaced");
+    const unsure = defacement({ title: "Home", outsideArticle: `${"word ".repeat(400)} hacked by someone ${"word ".repeat(50)}`, words: 460, hasArticle: false });
+    assert.equal(unsure?.level, "check");
+    assert.match(unsure?.text ?? "", /hacked by someone/);
+  });
+});
+
+describe("round 2: the score cap", () => {
+  const cats = ["functional", "security", "accessibility", "seo"] as const;
+  const page = (n: number) => `https://shop.test/${n}`;
+  it("no bugs gives 100", () => assert.equal(scoreFindings([], 10, [...cats]).overallScore, 100));
+  it("only Low bugs stays above 90", () => {
+    const s = scoreFindings([f({ category: "seo", severity: "low", rule: "a" }), f({ category: "functional", severity: "low", rule: "b" })], 10, [...cats]);
+    assert.ok(s.overallScore > 90, String(s.overallScore));
+    assert.equal(s.cap, undefined);
+  });
+  it("one verified Critical caps at 69 and says what the real score was", () => {
+    const crit = f({ category: "security", severity: "critical", rule: "sec:no-https", title: "Page is served over plain HTTP", pageUrl: page(1) });
+    const s = scoreFindings([crit], 10, [...cats]);
+    assert.ok(s.overallScore <= 69);
+    assert.ok(s.cap && s.cap.score > 69, JSON.stringify(s.cap));
+    assert.deepEqual(s.cap?.by, ["Page is served over plain HTTP"]);
+    const without = scoreFindings([], 10, [...cats]);
+    assert.equal(without.overallScore, 100);
+  });
+  it("a Critical the test is not sure of never caps", () => {
+    const s = scoreFindings([f({ category: "security", severity: "critical", rule: "hack:defaced", confidence: "low" })], 10, [...cats]);
+    assert.ok(s.overallScore > 69, String(s.overallScore));
+    assert.equal(s.cap, undefined);
+  });
+  it("marking the Critical as a false alarm gives the real score back", () => {
+    const crit = f({ category: "security", severity: "critical", rule: "hack:defaced", title: "The page looks defaced" });
+    const r = run([crit, f({ category: "seo", severity: "low", rule: "x" })]);
+    r.result!.scores = { security: 75, seo: 99 };
+    r.result!.overallScore = 69;
+    r.result!.cap = { score: 87, by: ["The page looks defaced"] };
+    const e = effectiveScore(r, [issue({ fingerprint: issueKey(crit), status: "false_alarm" })]);
+    assert.ok(e.overall > 69, String(e.overall));
+    assert.equal(e.cap, undefined);
+  });
+});
+
+describe("round 2: one root cause, one bug", () => {
+  it("joins the I agree, lookalike, CAA, CSP and weak TLS findings", () => {
+    const groups = groupFindings([
+      f({ rule: "ui:consent-no-button", title: "No I agree button on phone" }),
+      f({ rule: "ui:consent-button-covered", title: "I agree button is covered" }),
+      f({ rule: "ui:consent-gate", title: "Consent gate blocks the page" }),
+      f({ rule: "lookalike:registered", title: "glvinfotech.co looks like glvinfotechsolutions.com and is registered" }),
+      f({ rule: "lookalike:registered", title: "glv-infotech.com looks like glvinfotechsolutions.com and is registered" }),
+      f({ rule: "testssl:DNS_CAArecord", title: "No CAA record limits who can issue certificates for this domain" }),
+      f({ rule: "dns:no-caa", title: "No CAA record" }),
+      f({ rule: "sec:csp-weak", title: "The Content-Security-Policy is weak (3 problems)" }),
+      f({ rule: "zap:10038", title: "Content Security Policy (CSP) Header Not Set" }),
+      f({ rule: "testssl:cipherlist_OBSOLETED", title: "The server offers obsolete CBC ciphers" }),
+      f({ rule: "testssl:FS_TLS12_sig_algs", title: "HTTPS setup: FS TLS12 sig algs" }),
+      f({ rule: "testssl:LUCKY13", title: "Possible LUCKY13 weakness" }),
+      f({ rule: "testssl:BREACH", title: "Possible BREACH weakness" }),
+      f({ rule: "testssl:TLS_session_ticket", title: "session ticket" }),
+      f({ rule: "csp-violation", title: "2 Content-Security-Policy violation(s)" }),
+    ]);
+    assert.deepEqual(groups.map((g) => g.key).sort(), ["csp-violation|# content-security-policy violation(s)", "family:caa", "family:consent-agree", "family:csp", "family:lookalike", "family:weak-tls"].sort());
+  });
+});
+
+describe("round 2: real bug cards and ranking", () => {
+  it("shows typical and worst instead of only the worst page's number", () => {
+    const bugs = bugList(run([4.1, 3.9, 14.7, 4.0].map((s, i) => f({ rule: "perf:lcp", category: "performance", title: `Main content takes ${s} s to appear (LCP)`, pageUrl: `https://shop.test/${i}` }))));
+    assert.equal(bugs[0].title, "Main content takes typical 4.1 s, worst 14.7 s to appear (LCP)");
+    assert.equal(bugs[0].expected, "The main content shows within 2.5 s.");
+  });
+  it("never writes the generic expected line or a 'Look for this' step", () => {
+    const [b] = bugList(run([f({ rule: "some:rare-rule", title: "Something odd", evidence: "div.hero > img (1200 x 4000)" })]));
+    assert.equal(b.expected, undefined);
+    assert.ok(!b.steps.join(" ").includes("Look for this"));
+    assert.match(b.steps[1], /div\.hero/);
+  });
+  it("puts a blocker on one page above a Medium bug on 200 pages", () => {
+    const many = Array.from({ length: 200 }, (_, i) => f({ rule: "forms:unnamed-fields", severity: "medium", title: "4 form field(s) have no name", pageUrl: `https://shop.test/p${i}` }));
+    const top = topFixes(groupFindings([...many, f({ rule: "ui:consent-button-covered", severity: "high", title: "I agree button is covered", pageUrl: "https://shop.test/terms" })]));
+    assert.equal(top[0].group.key, "family:consent-agree");
+  });
+  it("matches bugs by key across tests: new, still open, came back, fixed", () => {
+    const a = f({ rule: "a", title: "A" });
+    const b = f({ rule: "b", title: "B" });
+    const c = f({ rule: "c", title: "C" });
+    const d = f({ rule: "d", title: "D" });
+    const cmp = compareRuns(run([a, b, d]), [run([a, c]), run([d])]);
+    assert.deepEqual(cmp?.counts, { new: 1, still: 1, cameBack: 1, fixed: 1 });
+    assert.equal(cmp?.change.get(issueKey(d)), "came-back");
+  });
+  it("cleans testssl's '--' out of titles and details", () => {
+    const [x] = readTestssl([{ id: "cert_crlDistributionPoints", severity: "LOW", finding: "--" }], "https://x/");
+    assert.ok(!/--|testssl\.sh: \./.test(`${x.title} ${x.detail}`), `${x.title} | ${x.detail}`);
+  });
+});

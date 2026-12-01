@@ -328,16 +328,29 @@ export const textSpacingAgent: PageAgent = {
   interacts: true,
   async run({ page, url }) {
     const before = new Set((await page.evaluate(CLIPPED_JS)) as string[]);
-    await page.addStyleTag({
-      content:
-        "* { line-height: 1.5 !important; letter-spacing: 0.12em !important; word-spacing: 0.16em !important; } p { margin-bottom: 2em !important; }",
-    });
+    // The spacing goes in through the CSS object model (a constructed style sheet), not a <style>
+    // tag: a strict Content-Security-Policy blocks style tags, which made this check fail and showed
+    // up as a "CSP violation" of our own making on every page.
+    const applied = await page.evaluate(`(function () {
+      var rules = "* { line-height: 1.5 !important; letter-spacing: 0.12em !important; word-spacing: 0.16em !important; } p { margin-bottom: 2em !important; }";
+      try {
+        var sheet = new CSSStyleSheet();
+        sheet.replaceSync(rules);
+        document.adoptedStyleSheets = document.adoptedStyleSheets.concat([sheet]);
+        window.__glvSpacing = sheet;
+        return true;
+      } catch (e) {
+        return false;
+      }
+    })()`);
+    if (!applied) return [];
     await page.waitForTimeout(150);
     const after = (await page.evaluate(CLIPPED_JS)) as string[];
     // Take the spacing away again: the next agents and the screenshot see the page as it was.
     await page.evaluate(`(function () {
-      var tags = document.querySelectorAll("style");
-      for (var i = tags.length - 1; i >= 0; i--) if (tags[i].textContent.indexOf("letter-spacing: 0.12em !important") >= 0) { tags[i].remove(); break; }
+      var s = window.__glvSpacing;
+      if (s) document.adoptedStyleSheets = document.adoptedStyleSheets.filter(function (x) { return x !== s; });
+      delete window.__glvSpacing;
     })()`);
     const lost = [...new Set(after.filter((d) => !before.has(d)))];
     if (!lost.length) return [];

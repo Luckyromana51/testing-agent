@@ -351,6 +351,8 @@ export interface BugsInfo {
     notApplicable: import("../../src/outcomes.ts").CheckOutcome[];
   };
   diff: { new: number; fixed: number; reopened: number; open: number } | null;
+  since: { new: number; still: number; cameBack: number; fixed: number; runs: number } | null;
+  score: { overall: number; scores: Record<string, number>; cap?: { score: number; by: string[] }; partial: string[] };
 }
 
 export const api = {

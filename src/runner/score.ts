@@ -32,6 +32,13 @@ export function coverage(stats: AgentStat[], categories: Category[]) {
  * With the agents' stats, categories that could not be tested get no score (never a free 100),
  * and the overall score averages only the categories that were tested.
  */
+export const CAP = 69;
+
+/** Critical findings the test is sure of: reproduced or marked high confidence (checks that read a fact, like no HTTPS, are). */
+export function verifiedCriticals(findings: Finding[]): Finding[] {
+  return findings.filter((f) => f.severity === "critical" && (f.confidence ?? "high") === "high" && (!f.reproduced || f.reproduced.failed >= 2));
+}
+
 export function scoreFindings(
   findings: Finding[],
   pageCount: number,
@@ -42,6 +49,7 @@ export function scoreFindings(
   overallScore: number;
   notTested?: Partial<Record<Category, string>>;
   incomplete?: string[];
+  cap?: { score: number; by: string[] };
 } {
   const { notTested, incomplete } = coverage(stats, categories);
   const tested = categories.filter((c) => !(c in notTested));
@@ -55,11 +63,15 @@ export function scoreFindings(
   const scores: Partial<Record<Category, number>> = {};
   for (const cat of tested) scores[cat] = Math.max(0, Math.round(100 - penalty[cat]));
   let overallScore = tested.length ? Math.round(tested.reduce((s, c) => s + (scores[c] ?? 100), 0) / tested.length) : 0;
-  // A single critical issue (site down, no HTTPS, unusable for screen readers) caps the grade.
-  if (findings.some((f) => f.severity === "critical")) overallScore = Math.min(overallScore, 69);
+  // A single verified critical issue (site down, no HTTPS, unusable for screen readers) caps the
+  // grade. Only verified ones: a critical the test is not sure of (low or medium confidence) never caps.
+  const capping = verifiedCriticals(findings);
+  const uncapped = overallScore;
+  if (capping.length && overallScore > CAP) overallScore = CAP;
   return {
     scores,
     overallScore,
+    ...(overallScore !== uncapped ? { cap: { score: uncapped, by: capping.map((f) => f.title) } } : {}),
     ...(Object.keys(notTested).length ? { notTested } : {}),
     ...(incomplete.length ? { incomplete } : {}),
   };

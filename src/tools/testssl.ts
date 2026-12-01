@@ -121,8 +121,8 @@ function describe(item: TestsslItem): { title: string; detail: string } {
     };
   }
   return {
-    title: `HTTPS setup: ${id.replace(/_/g, " ")} ${finding}`.slice(0, 160),
-    detail: `testssl.sh reports "${finding}" for ${id}. Update the server's TLS settings.${tail}`,
+    title: `An HTTPS setting needs attention (${id.replace(/_/g, " ")})`.slice(0, 160),
+    detail: `The server's HTTPS check reported "${finding}" for ${id.replace(/_/g, " ")}. Update the server's TLS settings to Mozilla's "intermediate" profile (ssl-config.mozilla.org).${tail}`,
   };
 }
 
@@ -137,7 +137,10 @@ export function readTestssl(items: TestsslItem[], pageUrl: string): ToolFinding[
     seen.add(item.id);
     // BREACH only applies to pages that echo secrets in compressed answers: usually a false alarm.
     if (item.id === "BREACH" && severity !== "low") severity = "low";
-    const { title, detail } = describe(item);
+    const said = describe(item);
+    // testssl's "--" means "nothing to show": never put it (or a dangling "testssl.sh: --.") in the report.
+    const title = said.title.replace(/\s+-{1,3}$/, "").replace(/\s{2,}/g, " ").trim();
+    const detail = said.detail.replace(/testssl\.sh(?: found [^:]*)?:\s*-{1,3}\.\s*/g, "").replace(/\s*\(-{1,3}\)/g, "").replace(/"-{1,3}"/g, "a problem").trim();
     out.push({
       category: "security",
       rule: `testssl:${item.id}`,

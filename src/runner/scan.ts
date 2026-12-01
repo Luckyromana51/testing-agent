@@ -23,6 +23,7 @@ import type { RoleSession } from "./journeys.js";
 import { categoriesFor } from "../products.js";
 import { isCrawlable, isDemoPath, normaliseUrl, siteOf } from "./urls.js";
 import { scoreFindings } from "./score.js";
+import { recheckSpeed } from "../agents/web/speed.js";
 import { addressAllowed, controlScope, globMatch, NETWORKS, type RunControl } from "../control.js";
 
 export { isCrawlable, normaliseUrl } from "./urls.js";
@@ -1071,6 +1072,8 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
       );
     findings.push(...(await Promise.all(siteAgents.filter((a) => !last(a)).map(runSite))).flat());
     for (const agent of siteAgents.filter(last)) findings.push(...(await runSite(agent)));
+    // Check twice: the slowest pages are measured again alone (16 pages at once slows a site down).
+    if (!opts.signal?.aborted) await recheckSpeed(context, findings, parallel, log).catch((e) => log(`Speed re-check skipped: ${(e as Error).message}`));
   } finally {
     stopCalls?.();
     opts.signal?.removeEventListener("abort", stop);
