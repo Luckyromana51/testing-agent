@@ -38,7 +38,7 @@ import type {
 } from "../../src/types.ts";
 
 /** A run as its report page gets it: with master control's settings in words and its live switches. */
-export type RunDetail = Run & { controlSummary?: string[]; liveActions?: LiveAction[] };
+export type RunDetail = Run & { controlSummary?: string[]; liveActions?: LiveAction[]; siteSince?: { new: number; still: number; cameBack: number; fixed: number; runs: number } | null };
 
 export interface ControlMeta {
   sections: { id: SectionId; name: string; about: string }[];
@@ -346,11 +346,14 @@ export interface BugsInfo {
   fixed: { ref: string; title: string }[];
   falseAlarms: { key: string; ref: string; title: string; issueId: string }[];
   outcomes: {
+    total: number;
     counts: Record<import("../../src/outcomes.ts").Outcome, number>;
     notTested: import("../../src/outcomes.ts").CheckOutcome[];
+    notConnected: import("../../src/outcomes.ts").CheckOutcome[];
     notApplicable: import("../../src/outcomes.ts").CheckOutcome[];
   };
-  diff: { new: number; fixed: number; reopened: number; open: number } | null;
+  /** When the last earlier test of the site ran, for the "since the last test" line. */
+  lastTestAt: string | null;
   since: { new: number; still: number; cameBack: number; fixed: number; runs: number } | null;
   score: { overall: number; scores: Record<string, number>; cap?: { score: number; by: string[] }; partial: string[] };
 }

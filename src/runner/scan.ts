@@ -24,6 +24,7 @@ import { categoriesFor } from "../products.js";
 import { isCrawlable, isDemoPath, normaliseUrl, siteOf } from "./urls.js";
 import { scoreFindings } from "./score.js";
 import { recheckSpeed } from "../agents/web/speed.js";
+import { bugPictures } from "../agents/web/shot.js";
 import { addressAllowed, controlScope, globMatch, NETWORKS, type RunControl } from "../control.js";
 
 export { isCrawlable, normaliseUrl } from "./urls.js";
@@ -401,8 +402,11 @@ async function scanPage(
     const isErrorPage = (result.status ?? 0) >= 400 || Boolean(result.error);
     const agents = runner.pageAgents(stage).filter((a) => !(a.skipErrorPages && isErrorPage));
     const together = await Promise.all(agents.filter((a) => !a.interacts).map(runAgent));
-    findings.push(...together.flat());
-    for (const agent of agents.filter((a) => a.interacts)) findings.push(...(await runAgent(agent)));
+    const found = together.flat();
+    for (const agent of agents.filter((a) => a.interacts)) found.push(...(await runAgent(agent)));
+    // The size each bug was seen at, and a picture of the bug itself with the problem outlined.
+    await bugPictures(page, found, { stage, index, dir: opts.artifactsDir, site }).catch(() => {});
+    findings.push(...found);
   };
 
   const saveInspect = async () => {

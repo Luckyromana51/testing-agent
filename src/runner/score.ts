@@ -34,6 +34,11 @@ export function coverage(stats: AgentStat[], categories: Category[]) {
  */
 export const CAP = 69;
 
+/** Frame rate and other numbers that depend on the test machine: shown, never scored. */
+export function isEnvDependent(f: Pick<Finding, "rule" | "envDependent">): boolean {
+  return Boolean(f.envDependent) || /^(game:low-fps|.+:low-fps|perf:fps.*)$/.test(f.rule);
+}
+
 /** Critical findings the test is sure of: reproduced or marked high confidence (checks that read a fact, like no HTTPS, are). */
 export function verifiedCriticals(findings: Finding[]): Finding[] {
   return findings.filter((f) => f.severity === "critical" && (f.confidence ?? "high") === "high" && (!f.reproduced || f.reproduced.failed >= 2));
@@ -55,7 +60,8 @@ export function scoreFindings(
   const tested = categories.filter((c) => !(c in notTested));
   const pages = Math.max(1, pageCount);
   const penalty = Object.fromEntries(tested.map((c) => [c, 0])) as Record<Category, number>;
-  for (const g of groupFindings(findings)) {
+  // Results that depend on the test machine (frame rate on a server with no graphics card) are shown, never scored.
+  for (const g of groupFindings(findings.filter((f) => !isEnvDependent(f)))) {
     if (!(g.first.category in penalty)) continue;
     const spread = Math.min(1, g.pages.length / pages);
     penalty[g.first.category] += PENALTY[g.severity] * (0.5 + 0.5 * spread);

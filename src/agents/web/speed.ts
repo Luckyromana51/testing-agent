@@ -35,58 +35,119 @@ const RECHECK: Record<string, { key: "lcp" | "ttfb" | "load"; limit: number; lab
 };
 const secs = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+/** Most pages measured again alone, 3 times each. */
+export const RECHECK_PAGES = 6;
+
+/** The page template of an address: "/", "/contact", "/insights/*". */
+function templateOf(url: string): string {
+  try {
+    const parts = new URL(url).pathname.split("/").filter(Boolean);
+    return !parts.length ? "/" : parts.length === 1 ? `/${parts[0]}` : `/${parts[0]}/*`;
+  } catch {
+    return url;
+  }
+}
 
 /**
- * Speed is measured while many pages load at once, which can slow the site down. So the slowest
- * pages are measured again, three times each, one page at a time, after the main test: a page that
- * is fast when measured alone is dropped (it was the test's own load), and the rest show the three
- * real numbers. Other speed findings say they were measured under load.
+ * Which pages to measure again alone: the slowest page of each kind of speed problem, then one page
+ * of each page template (most common first), up to RECHECK_PAGES. Pure, for tests.
  */
-export async function recheckSpeed(context: import("playwright").BrowserContext, findings: Finding[], parallel: number, log: (m: string) => void): Promise<void> {
+export function recheckPlan(timing: Pick<Finding, "rule" | "title" | "pageUrl">[], max = RECHECK_PAGES): string[] {
+  const num = (f: Pick<Finding, "title">) => Number(/([\d.]+) s/.exec(f.title)?.[1] ?? 0);
+  const out: string[] = [];
+  const add = (u: string) => {
+    if (out.length < max && !out.includes(u)) out.push(u);
+  };
+  for (const rule of Object.keys(RECHECK)) {
+    const worst = timing.filter((x) => x.rule === rule).sort((a, b) => num(b) - num(a))[0];
+    if (worst) add(worst.pageUrl);
+  }
+  const byTemplate = new Map<string, string[]>();
+  for (const f of timing) byTemplate.set(templateOf(f.pageUrl), [...(byTemplate.get(templateOf(f.pageUrl)) ?? []), f.pageUrl]);
+  const templates = [...byTemplate.entries()].sort((a, b) => b[1].length - a[1].length);
+  for (const [t, urls] of templates) if (!out.some((u) => templateOf(u) === t)) add(urls[0]);
+  return out;
+}
+
+/**
+ * Speed is measured while many pages load at once, which slows the site down and makes numbers jump
+ * from test to test (Lucky saw LCP 4.1 s, 4.6 s, 14.7 s and 9.0 s on the same site). So after the
+ * main test, a few pages are measured again one at a time, 3 times each (low concurrency, one
+ * browser tab), and the median is the number reported:
+ * - a page that is fast when measured alone is dropped (the slow number was the test's own load);
+ * - pages of the same template as a page that was fast alone are dropped too, for the same reason;
+ * - the rest keep their main-test number, marked "measured under load".
+ */
+export async function recheckSpeed(context: import("playwright").BrowserContext, findings: Finding[], parallel: number, log: (m: string) => void, max = RECHECK_PAGES): Promise<void> {
   const timing = findings.filter((f) => f.rule in RECHECK);
   if (!timing.length) return;
-  const num = (f: Finding) => Number(/([\d.]+) s/.exec(f.title)?.[1] ?? 0);
-  const picked = new Set<Finding>();
-  for (const rule of Object.keys(RECHECK)) for (const f of timing.filter((x) => x.rule === rule).sort((a, b) => num(b) - num(a)).slice(0, 3)) picked.add(f);
-  log(`Measuring the ${picked.size} slowest page result(s) again, 3 times each, one page at a time`);
-  const drop = new Set<Finding>();
-  for (const f of picked) {
-    const r = RECHECK[f.rule];
-    const values: number[] = [];
+  const plan = recheckPlan(timing, max);
+  log(`Measuring ${plan.length} page${plan.length === 1 ? "" : "s"} again for speed, 3 times each, one page at a time`);
+  const alone = new Map<string, Record<"lcp" | "ttfb" | "load", number[]>>();
+  for (const url of plan) {
+    const values = { lcp: [] as number[], ttfb: [] as number[], load: [] as number[] };
     for (let i = 0; i < 3; i++) {
       const page = await context.newPage();
       try {
-        await page.goto(f.pageUrl, { waitUntil: "load", timeout: 45_000 });
+        await page.goto(url, { waitUntil: "load", timeout: 45_000 });
         await page.waitForTimeout(500);
         const m = await measure(page);
-        if (m[r.key]) values.push(m[r.key]);
+        for (const k of ["lcp", "ttfb", "load"] as const) if (m[k]) values[k].push(m[k]);
       } catch {
         /* a failed load is not a speed number */
       } finally {
         await page.close().catch(() => {});
       }
     }
-    if (values.length < 2) continue;
-    const mid = median(values);
-    const over = values.filter((v) => v > r.limit).length;
-    if (mid <= r.limit) {
-      drop.add(f);
-      log(`${f.pageUrl}: ${r.label} ${values.map(secs).join(", ")} when measured alone: fast enough, so the slow first number was the test's own load`);
-      continue;
+    alone.set(url, values);
+  }
+  const drop = new Set<Finding>();
+  /** Templates whose page was fast when measured alone, by rule. */
+  const fastTemplate = new Map<string, Set<string>>();
+  const slowTemplate = new Map<string, Set<string>>();
+  for (const [url, values] of alone) {
+    for (const [rule, r] of Object.entries(RECHECK)) {
+      const v = values[r.key];
+      if (v.length < 2) continue;
+      const mid = median(v);
+      const t = templateOf(url);
+      if (mid <= r.limit) (fastTemplate.get(rule) ?? fastTemplate.set(rule, new Set()).get(rule)!).add(t);
+      else (slowTemplate.get(rule) ?? slowTemplate.set(rule, new Set()).get(rule)!).add(t);
+      const f = timing.find((x) => x.rule === rule && x.pageUrl === url);
+      if (!f) continue;
+      if (mid <= r.limit) {
+        drop.add(f);
+        log(`${url}: ${r.label} ${v.map(secs).join(", ")} when measured alone: fast enough, so the slow first number was the test's own load`);
+        continue;
+      }
+      const first = Number(/([\d.]+) s/.exec(f.title)?.[1] ?? 0) * 1000;
+      const over = v.filter((x) => x > r.limit).length;
+      f.title = f.title.replace(/[\d.]+ s/, secs(mid));
+      f.evidence = `${r.label} ${v.map(secs).join(", ")} (3 runs, one page at a time, after the main test; during the main test: ${secs(first)})`;
+      f.measure = { values: v, median: mid, limit: r.limit, alone: true };
+      f.reproduced = { tries: v.length, failed: over };
+      f.confidence = over >= 2 ? "high" : "medium";
+      f.expected = r.key === "lcp" ? `The main content shows within ${secs(r.limit)}.` : r.key === "ttfb" ? `The server starts answering within ${secs(r.limit)}.` : `The page finishes loading within ${secs(r.limit)}.`;
+      f.actual = `${secs(mid)}: the median of ${v.map(secs).join(", ")} in 3 runs, one page at a time.`;
+      f.steps = [`Open ${f.pageUrl} in a fresh browser window`, `Time how long until ${r.key === "lcp" ? "the main picture or heading shows" : r.key === "ttfb" ? "the server starts sending the page" : "the page stops loading"} (Chrome DevTools > Performance, or PageSpeed Insights)`, `Repeat 3 times and take the middle number: ${secs(mid)} here`];
+      f.underLoad = false;
     }
-    f.title = f.title.replace(/[\d.]+ s/, secs(mid));
-    f.evidence = `${r.label} ${values.map(secs).join(", ")} (3 runs, one page at a time, after the main test; first measurement during the test: ${secs(num(f) * 1000)})`;
-    f.reproduced = { tries: values.length, failed: over };
-    f.confidence = over >= 2 ? "high" : "medium";
-    f.expected = `Under ${secs(r.limit)}.`;
-    f.actual = `${values.map(secs).join(", ")} in 3 runs (typical ${secs(mid)}).`;
-    f.steps = [`Open ${f.pageUrl} in a fresh browser window`, `Time how long until ${r.key === "lcp" ? "the main picture or heading shows" : r.key === "ttfb" ? "the server starts sending the page" : "the page stops loading"} (Chrome DevTools > Performance, or PageSpeed Insights)`, "Repeat 3 times"];
   }
   for (const f of timing) {
-    if (picked.has(f) || parallel <= 2) continue;
-    f.detail += ` Measured while ${parallel} pages were tested at the same time, so this number may be higher than a visitor sees.`;
-    f.confidence = "medium";
+    if (f.measure?.alone || drop.has(f)) continue;
+    const t = templateOf(f.pageUrl);
+    // A page of the same kind was fast when measured alone, and none was slow: the slow number was the test's own load.
+    if (fastTemplate.get(f.rule)?.has(t) && !slowTemplate.get(f.rule)?.has(t)) {
+      drop.add(f);
+      continue;
+    }
+    if (parallel > 2) {
+      f.underLoad = true;
+      f.detail += ` Measured under load: ${parallel} pages were tested at the same time, so this number may be higher than a visitor sees.`;
+      f.confidence = "medium";
+    }
   }
+  if (drop.size) log(`Speed: ${drop.size} slow result${drop.size === 1 ? "" : "s"} left out, because the page (or a page of the same kind) was fast when measured alone`);
   for (let i = findings.length - 1; i >= 0; i--) if (drop.has(findings[i])) findings.splice(i, 1);
 }
 

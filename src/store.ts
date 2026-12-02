@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { HelperStore } from "./helpers.js";
 import { ManualStore } from "./manual.js";
 import type { Issue, Project, Role, Run, User } from "./types.js";
+import { siteHost, snapshotOf, type SiteSnapshot } from "./history.js";
 import { Vault } from "./vault.js";
 import { WatchStore } from "./watch.js";
 import { ConnectionStore } from "./connections/store.js";
@@ -36,6 +37,10 @@ export function openDatabase(dataDir: string): DatabaseSync {
       password_hash TEXT NOT NULL, created_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS site_history (
+      run_id TEXT PRIMARY KEY, host TEXT NOT NULL, product TEXT NOT NULL, created_at TEXT NOT NULL, data TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS site_history_host ON site_history (host, created_at);
   `);
   // Databases from the first version have no project column on runs.
   const cols = db.prepare("PRAGMA table_info(runs)").all() as { name: string }[];
@@ -51,6 +56,21 @@ export class RunStore {
       const run = JSON.parse(r.data) as Run;
       this.save({ ...run, status: "failed", error: "Server restarted before the scan finished." });
     }
+    // Finished tests from before the site history existed get their snapshot once.
+    const missing = this.db
+      .prepare("SELECT data FROM runs WHERE status = 'done' AND id NOT IN (SELECT run_id FROM site_history)")
+      .all() as { data: string }[];
+    for (const r of missing) this.keepSnapshot(JSON.parse(r.data) as Run);
+  }
+
+  /** The bugs of a finished test, kept for the site's history even after the test or project is deleted. */
+  private keepSnapshot(run: Run): void {
+    if (run.status !== "done" || !run.result) return;
+    const snap = snapshotOf(run);
+    if (!snap) return;
+    this.db
+      .prepare("INSERT INTO site_history (run_id, host, product, created_at, data) VALUES (?, ?, ?, ?, ?) ON CONFLICT(run_id) DO UPDATE SET data = excluded.data")
+      .run(snap.runId, snap.host, snap.product, snap.at, JSON.stringify(snap));
   }
 
   save(run: Run): void {
@@ -60,6 +80,7 @@ export class RunStore {
          ON CONFLICT(id) DO UPDATE SET status = excluded.status, project_id = excluded.project_id, data = excluded.data`,
       )
       .run(run.id, run.url, run.status, run.createdAt, run.projectId ?? null, JSON.stringify(run));
+    if (run.status === "done" && run.result) this.keepSnapshot(run);
   }
 
   get(id: string): Run | undefined {
@@ -98,6 +119,21 @@ export class RunStore {
       if (out.length >= limit) break;
     }
     return out;
+  }
+
+  /**
+   * The bug snapshots of earlier finished tests of the same site, newest first: tests still in the
+   * database are read with today's grouping, and deleted ones (a deleted project) from their kept snapshot.
+   */
+  siteHistory(run: Run, limit = 5): SiteSnapshot[] {
+    const host = siteHost(run.result?.startUrl ?? run.url);
+    if (!host) return [];
+    const live = new Map(this.earlierOfSite(run, limit).map((r) => [r.id, snapshotOf(r)!] as const));
+    const rows = this.db
+      .prepare("SELECT data FROM site_history WHERE host = ? AND product = ? AND created_at < ? AND run_id != ? ORDER BY created_at DESC LIMIT ?")
+      .all(host, run.product ?? "website", run.createdAt, run.id, limit + live.size) as { data: string }[];
+    const kept = rows.map((r) => JSON.parse(r.data) as SiteSnapshot).filter((s) => !live.has(s.runId));
+    return [...live.values(), ...kept].sort((a, b) => b.at.localeCompare(a.at)).slice(0, limit);
   }
 
   withoutProject(): Run[] {

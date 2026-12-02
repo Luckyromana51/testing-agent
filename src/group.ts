@@ -32,7 +32,13 @@ export const FAMILIES: { key: string; title: string; rules: RegExp; titles?: Reg
   // One root cause each (Lucky, December 2026): the same broken thing reported by several checks.
   { key: "consent-agree", title: "The \"I agree\" button for the terms cannot be used", rules: /^ui:consent-(no-button|button-covered|gate)$/ },
   { key: "lookalike", title: "Lookalike domains of the site are registered by others", rules: /^lookalike:/ },
-  { key: "caa", title: "No CAA record limits who can issue the site's certificates", rules: /^(testssl:DNS_CAArecord|dns:(no-)?caa.*)$/, titles: /\bCAA\b/, anyRule: true },
+  // Round 3 (Lucky, 2 December 2026): the speed numbers are one bug, and so are the email and DNS settings.
+  {
+    key: "slow-load",
+    title: "Pages load slowly",
+    rules: /^(perf:(lcp|ttfb|fcp|no-cdn|no-http2)|slow-page|heavy-page|lighthouse:perf-(lcp|tbt|fcp|si|mainthread-work-breakdown|bootup-time|server-response-time|render-blocking-resources|render-blocking-insight))$/,
+  },
+  { key: "email-dns", title: "Email and DNS hardening", rules: /^(dns:.+|testssl:DNS_CAArecord)$/, titles: /\bCAA\b|\bDMARC\b|\bMTA-STS\b|\bDNSSEC\b/, anyRule: true },
   { key: "csp", title: "The Content-Security-Policy is missing or weak", rules: /^(sec:csp-weak|header:content-security-policy|missing-header:content-security-policy|sec:no-csp|lighthouse:csp-xss)$/, titles: /content.security.policy|\bCSP\b(?!.*violation)/i, anyRule: true },
   { key: "weak-tls", title: "The HTTPS settings still allow old or weak encryption", rules: /^testssl:(cipherlist_|cipher_|FS|BREACH|LUCKY13|SWEET32|BEAST|ROBOT|POODLE|FREAK|LOGJAM|DROWN|RC4|CRIME|TLS_session_ticket|session_ticket|SSLv|TLS1$|TLS1_1|secure_client_renego|renegotiation)/ },
   { key: "small-targets", title: "Buttons and links are too small to tap", rules: /^(small-tap-targets|tablet-small-targets|small-target|device:small-target|screen:tiny-target|axe:target-size)$/ },

@@ -9,6 +9,8 @@ import { plural } from "../lib.ts";
  * false alarm" button, and the CSV or JSON to import into Jira or Linear.
  */
 const SEV = { critical: "Critical", high: "High", medium: "Medium", low: "Low" } as const;
+const VIEW = { phone: "phone, 390 px wide", tablet: "tablet, 820 px wide", desktop: "desktop" } as const;
+const shotCaption = (b: Bug) => (b.screenshotKind === "bug" ? `Picture of the bug (${VIEW[b.view ?? "desktop"]}), the problem outlined in red` : `The page where it was found (${VIEW[b.view ?? "desktop"]})`);
 
 export function BugsTab({ runId, hasProject }: { runId: string; hasProject: boolean }) {
   const [data, setData] = useState<BugsInfo | null>(null);
@@ -45,12 +47,7 @@ export function BugsTab({ runId, hasProject }: { runId: string; hasProject: bool
             {data.since ? (
               <span className="muted">
                 {" "}
-                Since the last test of this site: {data.since.new} new, {data.since.still} still open, {data.since.cameBack} came back, {data.since.fixed} fixed.
-              </span>
-            ) : data.diff ? (
-              <span className="muted">
-                {" "}
-                Since the last test: {data.diff.new} new, {data.diff.fixed} fixed, {data.diff.reopened} came back.
+                Since the last test of this site{data.lastTestAt ? ` (${new Date(data.lastTestAt).toLocaleDateString("en-IN", { dateStyle: "medium" })})` : ""}: {data.since.new} new, {data.since.still} still open, {data.since.cameBack} came back, {data.since.fixed} fixed (matched by bug ID).
               </span>
             ) : (
               <span className="muted"> First test of this site.</span>
@@ -91,7 +88,7 @@ export function BugsTab({ runId, hasProject }: { runId: string; hasProject: bool
           <ul>
             {data.fixed.slice(0, 30).map((f) => (
               <li key={f.ref}>
-                <span className="change-tag fixed">Fixed</span> {f.title} <span className="muted small">{f.ref}</span>
+                <span className="change-tag fixed">Fixed</span> {f.title} {f.ref && <span className="muted small">{f.ref}</span>}
               </li>
             ))}
           </ul>
@@ -101,7 +98,8 @@ export function BugsTab({ runId, hasProject }: { runId: string; hasProject: bool
       <div className="card small-box">
         <strong>What was not tested</strong>
         <div className="muted small">
-          {o.counts.passed} checks passed · {o.counts.failed} found bugs · {o.counts["could-not-test"]} could not test · {o.counts["not-applicable"]} not applicable to this site
+          {o.total} checks were switched on for this test (each counted once): {o.counts.passed} passed · {o.counts.failed} found bugs · {o.counts["could-not-test"]} could not test · {o.counts["not-connected"]} not connected (optional, never makes a score partial) ·{" "}
+          {o.counts["not-applicable"]} not applicable to this site
         </div>
         {o.notTested.length > 0 && (
           <ul>
@@ -112,6 +110,11 @@ export function BugsTab({ runId, hasProject }: { runId: string; hasProject: bool
             ))}
             {o.notTested.length > 12 && <li className="muted">and {o.notTested.length - 12} more</li>}
           </ul>
+        )}
+        {o.notConnected.length > 0 && (
+          <div className="muted small">
+            Not connected (optional): {o.notConnected.map((x) => x.name).join(", ")}. {o.notConnected[0].why}
+          </div>
         )}
         {o.notApplicable.length > 0 && (
           <div className="muted small">
@@ -154,9 +157,12 @@ function BugCard({ b, runId, canMark, onChange }: { b: Bug; runId: string; canMa
         <span className="bug-title">{b.title}</span>
         {b.change === "new" && <span className="change-tag new">New</span>}
         {b.change === "came-back" && <span className="change-tag back">Came back</span>}
+        {b.change === "still" && <span className="change-tag still">Still open</span>}
         {b.quickWin && <span className="change-tag quick">Quick win</span>}
+        {b.envDependent && <span className="change-tag env">Environment dependent</span>}
+        {b.underLoad && <span className="change-tag env">Measured under load</span>}
         <span className="muted small">
-          {plural(b.pages.length, "page")}
+          {plural(b.pages.length, "page")} · {b.id}
           {b.ref ? ` · ${b.ref}` : ""}
         </span>
       </button>
@@ -178,29 +184,51 @@ function BugCard({ b, runId, canMark, onChange }: { b: Bug; runId: string; canMa
               <li key={i}>{s}</li>
             ))}
           </ol>
-          {b.expected ? (
-            <div className="exp-act">
-              <div>
-                <div className="stat-label">Expected</div>
-                <div>{b.expected}</div>
-              </div>
-              <div>
-                <div className="stat-label">Actual</div>
-                <div className="bad">{b.actual}</div>
-              </div>
-            </div>
-          ) : (
+          <div className={`exp-act${b.measured ? " three" : ""}`}>
             <div>
-              <div className="stat-label">What the test found</div>
+              <div className="stat-label">Expected</div>
+              <div>{b.expected}</div>
+            </div>
+            <div>
+              <div className="stat-label">Actual</div>
               <div className="bad">{b.actual}</div>
             </div>
+            {b.measured && (
+              <div>
+                <div className="stat-label">Measured</div>
+                <div>{b.measured}</div>
+              </div>
+            )}
+          </div>
+          {b.parts && (
+            <table className="bug-parts">
+              <thead>
+                <tr>
+                  <th>What was checked</th>
+                  <th>Measured or found</th>
+                  <th>Should be</th>
+                  <th>Pages</th>
+                </tr>
+              </thead>
+              <tbody>
+                {b.parts.map((p) => (
+                  <tr key={p.name}>
+                    <td>{p.name}</td>
+                    <td>{p.value}</td>
+                    <td>{p.expected}</td>
+                    <td>{p.pages}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           )}
-          {b.found && b.found !== b.actual && <pre className="bug-found">{b.found}</pre>}
+          {b.found && !b.measured && !b.parts && !b.actual.includes(b.found.split("\n")[0]) && <pre className="bug-found">{b.found}</pre>}
           {b.template && <div className="muted small">One fix for all pages: the same element is on {b.pages.length} pages (it is part of the site template).</div>}
+          {b.envDependent && <div className="muted small">Environment dependent: measured on the test server, which has no graphics card, so a visitor's phone or computer may do better. Shown for information, not counted in the score.</div>}
           {b.screenshot && (
             <figure className="bug-figure">
-              <img className="bug-shot" src={api.artifact(runId, b.screenshot)} alt={b.screenshotKind === "bug" ? "Picture of the bug" : "The page where it was found"} loading="lazy" />
-              <figcaption className="muted small">{b.screenshotKind === "bug" ? "Picture of the bug" : "The page where it was found"}</figcaption>
+              <img className={`bug-shot${b.view === "phone" ? " phone" : ""}`} src={api.artifact(runId, b.screenshot)} alt={shotCaption(b)} loading="lazy" />
+              <figcaption className="muted small">{shotCaption(b)}</figcaption>
             </figure>
           )}
           <div className="bug-fix">

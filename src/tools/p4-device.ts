@@ -214,6 +214,9 @@ export const deviceMatrixTool: Tool = {
 // Games (HTML5 / canvas / WebGL)
 // ---------------------------------------------------------------------------
 
+/** Results that depend on the test machine more than on the site: shown as "environment dependent", never scored. */
+export const ENV_DEPENDENT = /^(game:low-fps|.+:low-fps|perf:fps.*)$/;
+
 /** Judges a measured frame rate. Pure, for tests. */
 export function fpsProblem(fps: number): { rule: string; severity: Severity; title: string; detail: string } | null {
   if (fps <= 0) return null;
@@ -295,7 +298,8 @@ export const gameTestTool: Tool = {
     } finally {
       await browser.close();
     }
-    const findings: ToolFinding[] = gameProblems(m).map((p) => ({ category: p.rule === "game:low-fps" ? "performance" : "functional", rule: p.rule, severity: p.severity, title: p.title, detail: p.detail, pageUrl: url, key: p.rule }));
+    // Frame rate depends on the machine that draws it: the test server has no graphics card (Lucky saw 16 fps, then 5 fps).
+    const findings: ToolFinding[] = gameProblems(m).map((p) => ({ category: p.rule === "game:low-fps" ? "performance" : "functional", rule: p.rule, severity: p.severity, title: p.title, detail: p.detail, pageUrl: url, key: p.rule, ...(ENV_DEPENDENT.test(p.rule) ? { envDependent: true, confidence: "low" as const } : {}) }));
     ctx.log(`Game: canvas=${m.hasCanvas}, ~${Math.round(m.fps)}fps, ${findings.length} issue(s)`);
     return { findings, summary: [m.hasCanvas ? `Canvas game, ~${Math.round(m.fps)} fps` : "No canvas found", `${m.jsErrors} JS error(s)`], tested: url };
   },

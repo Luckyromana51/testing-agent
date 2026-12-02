@@ -1,3 +1,4 @@
+import { classifyReason } from "./outcomes.js";
 import type { Finding, ProductType, ScanResult } from "./types.js";
 
 /**
@@ -27,7 +28,12 @@ export interface HandbookType {
   manual?: string;
 }
 
-export type HandbookStatus = "fails" | "passes" | "platform" | "not-run" | "manual";
+/**
+ * A testing type's result. "not-run": a check of the type should have run but could not;
+ * "not-connected": its checks need an optional connection or permission the project does not have;
+ * "off": none of its checks was part of this test (switched off or not chosen).
+ */
+export type HandbookStatus = "fails" | "passes" | "platform" | "not-run" | "not-connected" | "off" | "manual";
 
 export interface HandbookRow extends HandbookType {
   status: HandbookStatus;
@@ -491,6 +497,18 @@ export function moduleOf(product: ProductType): Module {
 
 const matches = (rule: string, pattern: string) => (pattern.endsWith("*") ? rule.startsWith(pattern.slice(0, -1)) : rule === pattern);
 
+/** Why a testing type has no result: a check could not run, an optional connection is missing, or none of its checks was in this test. */
+function whyNotRun(h: HandbookType, stats: NonNullable<ScanResult["agentStats"]>, tools: NonNullable<ScanResult["tools"]>): HandbookStatus {
+  const reasons = [
+    ...stats.filter((s) => (h.agents ?? []).includes(s.id)).map((s) => s.untested ?? s.skipped ?? ""),
+    ...tools.filter((t) => (h.tools ?? []).includes(t.id) && t.status === "untested").map((t) => t.untested ?? ""),
+  ].filter(Boolean);
+  if (!reasons.length) return "off";
+  const kinds = reasons.map(classifyReason);
+  if (kinds.includes("could-not-test")) return "not-run";
+  return kinds.includes("not-connected") ? "not-connected" : "off";
+}
+
 /** The handbook, type by type, for one test's result. */
 export function handbookReport(result: ScanResult, product: ProductType): HandbookReport {
   const mod = moduleOf(product);
@@ -506,12 +524,12 @@ export function handbookReport(result: ScanResult, product: ProductType): Handbo
     if (hits.length) status = "fails";
     else if (by.length) status = "passes";
     else if (h.platform && !h.agents?.length && !h.tools?.length) status = "platform";
-    else if (h.agents?.length || h.tools?.length) status = h.platform ? "platform" : h.manual ? "manual" : "not-run";
+    else if (h.agents?.length || h.tools?.length) status = h.platform ? "platform" : h.manual ? "manual" : whyNotRun(h, stats, result.tools ?? []);
     else if (h.platform) status = "platform";
     else status = "manual";
     return { ...h, status, findings: hits.reduce((n, f) => n + (f.count ?? 1), 0), problems: [...new Set(hits.map((f) => f.title))].slice(0, 4), cases, ranBy: [...new Set(by)] };
   });
-  const counts = { fails: 0, passes: 0, platform: 0, "not-run": 0, manual: 0 } as Record<HandbookStatus, number>;
+  const counts = { fails: 0, passes: 0, platform: 0, "not-run": 0, "not-connected": 0, off: 0, manual: 0 } as Record<HandbookStatus, number>;
   for (const r of rows) counts[r.status]++;
   const cases = stats.reduce((n, s) => n + (s.cases ?? 0), 0);
   const casesFailed = stats.reduce((n, s) => n + (s.casesFailed ?? 0), 0);

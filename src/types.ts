@@ -52,6 +52,16 @@ export interface Finding {
   reproduced?: { tries: number; failed: number };
   /** How soon to fix it (P1 first), set from severity, how many people it touches and confidence. */
   priority?: "P1" | "P2" | "P3" | "P4";
+  /** The screen size the check saw it at (set from the stage the check ran in). */
+  viewport?: "phone" | "tablet" | "desktop";
+  /** A speed number measured again alone, 3 times: the values, their median and the limit (in ms). */
+  measure?: { values: number[]; median: number; limit: number; alone: boolean };
+  /** A speed number measured while many pages loaded at once (no quieter measurement of this page). */
+  underLoad?: boolean;
+  /** The result depends on the test machine (frame rate on a server with no graphics card): shown, never scored. */
+  envDependent?: boolean;
+  /** Internal, while the page is open: the check marked the elements of this bug for a highlighted picture. */
+  marked?: string;
 }
 
 export interface Box {

@@ -1,6 +1,8 @@
 import { fixFor } from "./fixes.js";
 import { groupFindings, issueKey, SEVERITY_ORDER, type IssueGroup } from "./group.js";
-import { scoreFindings } from "./runner/score.js";
+import { bugId, compareHistory, snapOf, type BugChange, type HistoryCompare, type SiteSnapshot } from "./history.js";
+import { isEnvDependent, scoreFindings } from "./runner/score.js";
+import { classifyReason } from "./outcomes.js";
 import { priorityOf } from "./priority.js";
 import type { Category, Finding, Issue, PageResult, Run, Severity } from "./types.js";
 
@@ -10,37 +12,90 @@ import type { Category, Finding, Issue, PageResult, Run, Severity } from "./type
  * Bugs a person marked as a false alarm are left out.
  */
 
-export type BugChange = "new" | "came-back" | "still";
+export type { BugChange } from "./history.js";
 
-/** What should happen, for the common checks (shown only when known). */
+/** What should happen, for the common checks. Every bug gets one: see expectedOf. */
 const EXPECTED: [RegExp, string][] = [
   [/^perf:lcp$/, "The main content shows within 2.5 s."],
   [/^perf:ttfb$/, "The server starts answering within 0.8 s."],
   [/^perf:cls$/, "Nothing on the page jumps while it loads (CLS under 0.1)."],
   [/^heavy-page$/, "The page downloads less than 3 MB."],
   [/^slow-page$/, "The page finishes loading within 10 s."],
+  [/^family:slow-load$/, "Pages show their main content within 2.5 s and answer within 0.8 s."],
+  [/^family:email-dns$/, "The domain's email and DNS records are set to protect: DMARC p=reject or p=quarantine, MTA-STS enforce, DNSSEC on, a CAA record."],
   [/^(missing-alt|axe:image-alt)$/, "Every meaningful image has alternative text for screen readers."],
   [/^family:contrast$|contrast/, "Text has a contrast of at least 4.5:1 with its background (3:1 for large text)."],
   [/^family:small-targets$|target-size|tap-target/, "Buttons and links are at least 24 x 24 pixels (44 x 44 is better on phones)."],
-  [/^family:sideways$|overflow|sideways/, "The page fits the screen width; nothing scrolls sideways."],
+  [/^family:sideways$|overflow|sideways|off-canvas/, "The page fits the screen width; nothing sits off the side or scrolls sideways."],
   [/^family:text-overlap$|overlap/, "No text sits on top of other text."],
   [/^family:consent-agree$|consent-/, "The \"I agree\" button is visible and can be pressed on every screen size."],
-  [/^family:csp$|csp/, "Every page sends a strict Content-Security-Policy header."],
-  [/^family:caa$/, "The domain has a CAA record naming the certificate authority it uses."],
+  [/^family:csp$|csp-weak|no-csp/, "Every page sends a strict Content-Security-Policy header."],
+  [/csp-violation/, "The page loads nothing its own Content-Security-Policy blocks."],
   [/^family:weak-tls$|^testssl:/, "The server offers only TLS 1.2 and 1.3 with modern ciphers."],
   [/^family:lookalike$|^lookalike:/, "No one else owns domains that look like the site's."],
-  [/^missing-meta-description|meta-description/, "Every page has a meta description of 50 to 160 characters."],
+  [/^family:focus-visible$|focus/, "Every link, button and field shows a clear outline when it is reached with the keyboard."],
+  [/^family:small-text$|small-text|tiny-font/, "Body text is at least 16 px on a phone."],
+  [/^dns:dmarc-none$/, "DMARC is set to p=quarantine or p=reject, so forged email is stopped."],
+  [/^dns:no-dmarc$/, "The domain publishes a DMARC record."],
+  [/^dns:(no-)?spf/, "The domain has one SPF record that ends in -all or ~all."],
+  [/^dns:mta-sts-testing$/, "MTA-STS is in mode: enforce."],
+  [/^dns:no-mta-sts$/, "The domain publishes an MTA-STS policy in mode: enforce."],
+  [/^dns:no-dnssec$/, "The domain is signed with DNSSEC (a DS record at the registrar)."],
+  [/caa/i, "The domain has a CAA record naming the certificate authority it uses."],
+  [/^dns:dkim/, "Outgoing email is signed with a DKIM key of at least 2048 bits."],
+  [/^dns:no-tls-rpt$/, "The domain publishes a TLS-RPT record for email delivery reports."],
+  [/^dns:no-bimi$/, "The domain publishes a BIMI logo record."],
+  [/^missing-meta-description|meta-description/, "Every page has a meta description of 120 to 160 characters."],
   [/^(missing-title|seo:title)/, "Every page has its own title."],
   [/^broken-link$/, "Every link opens a working page."],
   [/^page-error-status$|^page-load-failed$/, "The page opens without an error."],
   [/^forms:unnamed-fields$/, "Every form field has a name, so what visitors type is sent."],
+  [/^form:accepts-bad-format$/, "Fields refuse values in the wrong format (an email without @, letters in a phone number)."],
+  [/spaces|blank-required|whitespace/, "A required field filled with only spaces is refused."],
   [/^js-exception$|console-error/, "No errors in the browser console."],
   [/^hack:hidden-links$/, "No hidden links to other sites."],
   [/^sec:no-https|^no-https|http-only/, "Every page is served over HTTPS."],
   [/^missing-header:|^header:/, "The page sends the recommended security header."],
+  [/^dark:(fake-timer|.*countdown)/, "A countdown shows the offer's real end time and keeps counting down when the page is opened again."],
+  [/^dpdp:.*english|language/, "The privacy notice is offered in English and in Hindi or the region's language, or says how to get it in one."],
+  [/^perf:no-cdn$/, "The site's files come from a CDN near each visitor."],
+  [/immutable/, "Only files whose names change with their content are cached forever."],
+  [/^game:low-fps$|fps/, "Animations run at 24 frames per second or more."],
+  [/^ui:text-cut-off$|cut-off/, "Every label shows all of its words on a phone."],
+  [/link.*colou?r|colou?r-only|link-in-text/, "Links in text are underlined or marked with something besides colour."],
+  [/staging|exposed-host|demo-host|open-host/, "Staging, test and admin hosts ask for a login or are not reachable from the internet."],
+  [/localbusiness/i, "The site has LocalBusiness structured data (name, address, phone, hours)."],
+  [/published|updated-date|freshness/, "Content pages show when they were published and last updated."],
+  [/^zap:10044$|redirect/, "Redirect answers carry no page content."],
+  [/^lighthouse:perf-tbt$/, "Total Blocking Time is under 200 ms on a phone."],
+  [/^lighthouse:perf-mainthread/, "The browser's main thread works less than 2 s to show the page on a phone."],
 ];
-export function expectedFor(key: string, rule: string): string | undefined {
-  return EXPECTED.find(([re]) => re.test(key) || re.test(rule))?.[1];
+
+/** "Privacy notice does not explain X" -> "The privacy notice explains X": the expected result from the bug's own words. */
+function positive(title: string): string | undefined {
+  const t = title.replace(/\s*\([^)]*\)\s*$/, "").trim();
+  const rules: [RegExp, (m: RegExpExecArray) => string][] = [
+    [/^(.*?)\bdoes not (have|has)\b(.*)$/i, (m) => `${m[1]}has${m[3]}`],
+    [/^(.*?)\bdoes not (\w+)\b(.*)$/i, (m) => `${m[1]}${m[2]}${/(s|sh|ch|x|o)$/.test(m[2]) ? "es" : "s"}${m[3]}`],
+    [/^(.*?)\bdo not (\w+)\b(.*)$/i, (m) => `${m[1]}${m[2]}${m[3]}`],
+    [/^(.*?)\bcannot be (\w+)\b(.*)$/i, (m) => `${m[1]}can be ${m[2]}${m[3]}`],
+    [/^(.*?)\bcannot (\w+)\b(.*)$/i, (m) => `${m[1]}can ${m[2]}${m[3]}`],
+    [/^(.*?)\b(is|are) not\b(.*)$/i, (m) => `${m[1]}${m[2]}${m[3]}`],
+    [/^(.*?)\b(is|are) missing\b(.*)$/i, (m) => `${m[1]}${m[2]} there${m[3]}`],
+    [/^No (.+)$/i, (m) => `${m[1].charAt(0).toUpperCase()}${m[1].slice(1)} is in place`],
+  ];
+  for (const [re, make] of rules) {
+    const m = re.exec(t);
+    if (m) {
+      const out = make(m).replace(/\s{2,}/g, " ").trim();
+      return `${out.charAt(0).toUpperCase()}${out.slice(1)}.`;
+    }
+  }
+  return undefined;
+}
+
+export function expectedFor(key: string, rule: string, title = ""): string | undefined {
+  return EXPECTED.find(([re]) => re.test(key) || re.test(rule))?.[1] ?? (title ? positive(title) : undefined);
 }
 
 /** Root-cause fixes for joined bugs (one fix for all the checks that saw it). */
@@ -48,28 +103,77 @@ const FAMILY_FIX: Record<string, string> = {
   "family:consent-agree": "Make the \"I agree\" button part of the page flow, not hidden under fixed menus or below a scroll box: give the policy text a max height, keep the button below it with enough bottom padding (at least the height of any fixed bottom menu), and test on a phone.",
   "family:text-overlap": "Remove fixed heights and absolute positions from the text boxes that collide, and let them grow with their content; check at phone, tablet and desktop widths.",
   "family:lookalike": "Check who owns each lookalike domain (whois). Report ones used for fraud to the registrar's abuse contact and CERT-In, warn customers, buy the most likely typos, and set DMARC to p=reject on your own domain.",
-  "family:caa": "Add a CAA record in the DNS for the domain, naming only the certificate authority you use (for example: 0 issue \"letsencrypt.org\").",
   "family:csp": "Send one Content-Security-Policy header from the web server or CDN: start with Content-Security-Policy-Report-Only, list the scripts and styles the site really uses, remove 'unsafe-inline' and 'unsafe-eval', then switch it to enforcing.",
   "family:weak-tls": "Set the web server or CDN to Mozilla's \"intermediate\" TLS profile (ssl-config.mozilla.org): TLS 1.2 and 1.3 only, forward-secret AEAD ciphers, no CBC, session tickets rotated or off. This one change fixes all the HTTPS lines found.",
+  "family:slow-load": "Start with the largest element in the first screen (usually the hero image): serve it as WebP or AVIF at the size it is shown, preload it and do not lazy-load it. Turn on full-page caching (LiteSpeed Cache on Hostinger) and put the site behind a CDN (Cloudflare's free plan or Hostinger's CDN), then defer or remove scripts that keep the browser busy (Total Blocking Time). Re-test: each line below should pass.",
+  "family:email-dns": "Work through the lines below in the domain's DNS (Hostinger: Domains > DNS / Nameservers; Cloudflare: DNS): move DMARC from p=none to p=quarantine and then p=reject once reports show only your real senders, switch MTA-STS to mode: enforce, turn on DNSSEC and add the DS record at the registrar, and add a CAA record naming your certificate authority (for example 0 issue \"letsencrypt.org\").",
 };
 
-const NUM_UNIT = /(\d+(?:\.\d+)?)\s?(ms|s|KB|MB|fps|px)\b/;
-const fmt = (n: number, unit: string) => `${unit === "s" || unit === "MB" ? n.toFixed(1) : Math.round(n)} ${unit}`;
+/** One line of a joined bug: the measured part, what it should be. */
+const PARTS: [RegExp, string, string][] = [
+  [/^(perf:lcp|lighthouse:perf-lcp)$/, "Main content (LCP)", "under 2.5 s"],
+  [/^(perf:ttfb|lighthouse:perf-server-response-time)$/, "Server answer (TTFB)", "under 0.8 s"],
+  [/^slow-page$/, "Full page load", "under 10 s"],
+  [/^lighthouse:perf-tbt$/, "Total Blocking Time (simulated phone)", "under 200 ms"],
+  [/^lighthouse:perf-fcp$/, "First content (FCP, simulated phone)", "under 1.8 s"],
+  [/^lighthouse:perf-si$/, "Speed Index (simulated phone)", "under 3.4 s"],
+  [/^lighthouse:perf-mainthread-work-breakdown$/, "Main-thread work (simulated phone)", "under 2 s"],
+  [/^lighthouse:perf-bootup-time$/, "JavaScript run time (simulated phone)", "under 2 s"],
+  [/^lighthouse:perf-render-blocking/, "Files that block the first paint", "none"],
+  [/^heavy-page$/, "Page weight", "under 3 MB"],
+  [/^perf:no-cdn$/, "CDN", "files served from a CDN"],
+  [/^perf:no-http2$/, "HTTP/2", "on"],
+];
+
+const NUM_UNIT = /(\d[\d,]*(?:\.\d+)?)\s?(ms|s|KB|MB|fps|px)\b/;
+const toNum = (s: string) => Number(s.replace(/,/g, ""));
+const fmt = (n: number, unit: string) => `${unit === "s" || unit === "MB" ? n.toFixed(1) : Math.round(n).toLocaleString("en-IN")} ${unit}`;
+const secs = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 
 /** "typical 4.0 s, worst 14.7 s" when the same bug has different numbers on different pages. */
-function spreadTitle(g: IssueGroup): string | null {
-  const vals = g.items.map((f) => NUM_UNIT.exec(f.title)).filter((m): m is RegExpExecArray => Boolean(m));
+function spread(items: Finding[]): { typical: string; worst: string } | null {
+  const vals = items.map((f) => NUM_UNIT.exec(f.title)).filter((m): m is RegExpExecArray => Boolean(m));
   if (vals.length < 2) return null;
   const unit = vals[0][2];
-  const nums = vals.filter((m) => m[2] === unit).map((m) => Number(m[1])).sort((a, b) => a - b);
+  const nums = vals.filter((m) => m[2] === unit).map((m) => toNum(m[1])).sort((a, b) => a - b);
   if (nums[0] === nums[nums.length - 1]) return null;
-  const typical = nums[Math.floor(nums.length / 2)];
-  const worst = unit === "fps" ? nums[0] : nums[nums.length - 1];
-  return g.first.title.replace(NUM_UNIT, `typical ${fmt(typical, unit)}, worst ${fmt(worst, unit)}`);
+  return { typical: fmt(nums[Math.floor(nums.length / 2)], unit), worst: fmt(unit === "fps" ? nums[0] : nums[nums.length - 1], unit) };
+}
+
+/**
+ * The speed of one part, the way Lucky asked (December 2026): the median of 3 runs measured alone
+ * when the test has it, and the numbers from the main test marked "measured under load".
+ */
+function speedOf(items: Finding[]): { headline?: string; value: string; alone: boolean } | null {
+  const alone = items.filter((f) => f.measure?.alone);
+  const loaded = items.filter((f) => !f.measure?.alone);
+  const sp = spread(loaded);
+  const under = loaded.some((f) => f.underLoad);
+  if (alone.length) {
+    const m = median(alone.map((f) => f.measure!.median));
+    const runs = alone.slice(0, 3).map((f) => `${where(f.pageUrl)}: ${f.measure!.values.map(secs).join(", ")}`).join("; ");
+    const extra = loaded.length ? ` During the main test ${under ? "(many pages loading at once, measured under load) " : ""}the other ${loaded.length} page${loaded.length === 1 ? "" : "s"} took ${sp ? `typical ${sp.typical}, worst ${sp.worst}` : NUM_UNIT.exec(loaded[0].title)?.[0] ?? "longer"}.` : "";
+    return { headline: secs(m), value: `${secs(m)} (the median of 3 runs, one page at a time: ${runs}).${extra}`, alone: true };
+  }
+  if (sp) return { headline: `typical ${sp.typical}, worst ${sp.worst}`, value: `typical ${sp.typical}, worst ${sp.worst} on ${items.length} pages${under ? " (measured under load: many pages were loading at once)" : ""}.`, alone: false };
+  const one = NUM_UNIT.exec(items[0].title)?.[0];
+  return one ? { headline: one, value: `${one}${under ? " (measured under load)" : ""}.`, alone: false } : null;
+}
+
+export interface BugPart {
+  /** What was measured or found ("Main content (LCP)", "DMARC only watches (p=none)"). */
+  name: string;
+  /** The measured value or record. */
+  value: string;
+  expected?: string;
+  pages: number;
 }
 
 export interface Bug {
-  /** The issue key used to match the same bug across tests (also the false-alarm key). */
+  /** The stable bug ID (B-1A2B3C): a fingerprint of the rule, page template and element. */
+  id: string;
+  /** The grouping key of this version (also the false-alarm key). */
   key: string;
   /** The project's issue number (GLV-12), when the issue board has it. */
   ref?: string;
@@ -83,10 +187,14 @@ export interface Bug {
   /** Why it matters, in plain words. */
   why: string;
   steps: string[];
-  /** Only when the test knows what should happen (never a generic sentence). */
-  expected?: string;
-  /** What the test saw, with the real values. */
+  /** What should happen. */
+  expected: string;
+  /** What the test saw. */
   actual: string;
+  /** The measured value (numbers, the record, the elements), when there is one. */
+  measured?: string;
+  /** The parts of a joined bug (each speed number, each DNS record), with its value. */
+  parts?: BugPart[];
   /** The real values or elements found, plain (first lines of the evidence). */
   found?: string;
   /** The same element on most pages: part of the site template, so one fix fixes every page. */
@@ -94,11 +202,17 @@ export interface Bug {
   screenshot?: string;
   /** "bug" when the picture shows the bug itself, "page" when it shows the page it was found on. */
   screenshotKind?: "bug" | "page";
+  /** The size of the picture's screen. */
+  view?: "phone" | "tablet" | "desktop";
   fix: string;
   effort: "minutes" | "hours" | "days";
   /** Under 30 minutes to fix. */
   quickWin: boolean;
   confidence?: "high" | "medium" | "low";
+  /** The result depends on the test machine: shown, but not counted in the score. */
+  envDependent?: boolean;
+  /** Speed measured while many pages loaded at once, with no quieter measurement. */
+  underLoad?: boolean;
   /** Compared with the last test. */
   change?: BugChange;
 }
@@ -113,18 +227,31 @@ export const CATEGORY_NAME: Record<Category, string> = {
 };
 
 /**
- * Plain words only: tool names in brackets, internal ids (<hostCert#1>), long codes and
- * Set-Cookie strings stay in the technical evidence, not in the client's report.
+ * Plain words only: tool names in brackets, internal ids (<hostCert#1>), long codes, links,
+ * "Learn more" lines, the tools' own "How to fix:" and rule numbers, and Set-Cookie strings stay
+ * in the technical evidence, not in the client's report.
  */
 export function plainText(s: string): string {
   return s
     .replace(/\s*<[^<>]*#\d+>/g, "")
+    .replace(/\s*\[?Learn (more|how)[^.()\]]*\]?\s*\(https?:\/\/[^)\s]+\)\.?/gi, "")
+    .replace(/\s*\(https?:\/\/[^)\s]+\)/g, "")
+    .replace(/\s*https?:\/\/\S{40,}/g, "")
+    .replace(/\s*\((CWE-\d+, )?OWASP ZAP rule \d+\)/gi, "")
+    .replace(/\s*\(CWE-\d+(\/CWE-\d+)*\)/g, "")
     .replace(/\s*\((testssl\.sh|nuclei|zap|axe|lighthouse|semgrep|trivy|nmap|wapiti|nikto)\)/gi, "")
     .replace(/^(testssl\.sh|nuclei|zap|nikto):\s*/i, "")
     .replace(/\b[\w-]+=[^;\s]{12,};(\s*(path|domain|expires|max-age|samesite|secure|httponly)[^;]*;?)+/gi, "(cookie details in the appendix)")
-    .replace(/\b[A-Za-z0-9+/_-]{48,}={0,2}/g, "…")
+    .replace(/(^|[\s(])(?![a-z]+:\/\/)[A-Za-z0-9+_-]{48,}={0,2}/g, "$1…")
     .replace(/\s{2,}/g, " ")
     .trim();
+}
+
+/** A tool's description and its "How to fix:" part, apart: the fix goes in the fix box, never inside the description. */
+export function splitFix(detail: string): { about: string; fix?: string } {
+  const m = /\s*\bHow to fix:\s*/i.exec(detail);
+  if (!m) return { about: plainText(detail) };
+  return { about: plainText(detail.slice(0, m.index)), fix: plainText(detail.slice(m.index + m[0].length)) || undefined };
 }
 
 const firstSentence = (s: string) => {
@@ -135,38 +262,85 @@ const firstSentence = (s: string) => {
 const where = (url: string) => {
   try {
     const u = new URL(url);
-    return u.pathname === "/" ? "the home page" : u.pathname;
+    return u.pathname === "/" ? "the home page" : u.pathname + u.search;
   } catch {
     return url;
   }
 };
 
-const view = (f: Finding) => (/phone|mobile|tap|small screen|390/i.test(`${f.title} ${f.rule}`) ? "phone" : /tablet/i.test(`${f.title} ${f.rule}`) ? "tablet" : "desktop");
-
-/** The steps to see the bug: the tester's own when it has them, else open the page and check the element found. */
-function stepsOf(g: IssueGroup, found: string | undefined): string[] {
-  if (g.first.steps?.length) return g.first.steps;
-  const v = view(g.first);
-  const open = `Open ${g.pages[0]}${v === "phone" ? " on a phone (or Chrome DevTools at 390 pixels wide)" : v === "tablet" ? " on a tablet (or 820 pixels wide)" : ""}`;
-  const first = found?.split("\n")[0];
-  if (first) return [open, `Check ${first.length > 160 ? `${first.slice(0, 157)}...` : first}`];
-  return [open, `Check the page for: ${plainText(g.first.title).replace(/\.$/, "")}`];
+const VIEWS = ["phone", "tablet", "desktop"] as const;
+/** The screen a bug was seen on: the check's own size first, else its words. */
+function viewOf(g: IssueGroup): (typeof VIEWS)[number] {
+  for (const v of VIEWS) if (g.items.some((f) => f.viewport === v) && !g.items.some((f) => f.viewport && VIEWS.indexOf(f.viewport) < VIEWS.indexOf(v))) return v;
+  const text = g.items.map((f) => `${f.title} ${f.rule}`).join(" ");
+  return /phone|mobile|tap|small screen|390/i.test(text) ? "phone" : /tablet/i.test(text) ? "tablet" : "desktop";
 }
 
-/** The picture for the bug: its own screenshot, else the page where it was found at the right size. */
-function pictureOf(g: IssueGroup, pages: PageResult[] = []): { file?: string; kind?: "bug" | "page" } {
-  const own = g.items.find((f) => f.screenshot)?.screenshot;
+/** The finding that stands for the bug in the card: re-measured, then with its own steps, then the worst. */
+function representative(g: IssueGroup): Finding {
+  // The finding itself, with its own words (a joined bug's first finding carries the family's title).
+  const worst = g.items.find((f) => f.id === g.first.id && f.severity === g.severity) ?? g.items.find((f) => f.severity === g.severity) ?? g.first;
+  return g.items.find((f) => f.measure?.alone) ?? g.items.find((f) => f.steps?.length && f.severity === g.severity) ?? worst;
+}
+
+/** Real steps by kind of check, when the check gave none of its own. */
+function stepsFor(rule: string, url: string, v: (typeof VIEWS)[number], found?: string): string[] | undefined {
+  const host = (() => {
+    try {
+      return new URL(url).hostname;
+    } catch {
+      return url;
+    }
+  })();
+  if (/^dark:(fake-timer|.*countdown)/.test(rule)) return [`Open ${url}`, "Write down the time left on the countdown", "Reload the page a few seconds later", "The countdown shows the same time again instead of less"];
+  if (/^dns:|caa/i.test(rule)) return [`Look up the DNS records of ${host.replace(/^www\./, "")} (for example dig TXT _dmarc.${host.replace(/^www\./, "")}, or any online DNS lookup)`, found ? `The record says: ${found.split("\n")[0].slice(0, 160)}` : "Compare the records with the expected result below"];
+  if (/^(testssl:|family:weak-tls)/.test(rule)) return [`Test ${host} at ssllabs.com/ssltest (or with testssl.sh)`, "Look at the protocols and cipher suites the server offers"];
+  if (/^lighthouse:/.test(rule)) return [`Open pagespeed.web.dev and test ${url} on Mobile`, "Look at the number in the Diagnose performance section"];
+  if (/^lookalike:/.test(rule)) return [`Look up the lookalike domain${found ? ` (${found.split(":")[0].slice(0, 60)})` : ""} in a whois and DNS lookup`, "It is registered by someone else and has a website or mail servers"];
+  if (/^zap:/.test(rule)) return [`Open ${url} with the browser's developer tools on the Network tab`, found ? `Look at the request for ${found.split("\n")[0].slice(0, 120)}` : "Look at the server's answer"];
+  if (/^dpdp:|^privacy:/.test(rule)) return [`Open ${url}`, "Read the privacy notice from top to bottom", "The item named in the title is not there"];
+  const open = `Open ${url}${v === "phone" ? " on a phone (or Chrome DevTools at 390 pixels wide)" : v === "tablet" ? " on a tablet (or 820 pixels wide)" : ""}`;
+  const first = found?.split("\n")[0];
+  if (first && /covered by|overlaps|\(cut at/.test(first)) {
+    const [a, b] = first.split(/ is covered by |\s+overlaps\s+|\s+\(cut at/).map((x) => x.trim().slice(0, 120));
+    const last = /covered by/.test(first)
+      ? `Try to tap it: ${b?.slice(0, 100) ?? "another element"} is on top, so the tap lands there`
+      : /overlaps/.test(first)
+        ? `${a} and ${b} are drawn on top of each other, so neither can be read`
+        : `Its words do not fit its box and are cut off ${/side/.test(first) ? "at the side" : "at the bottom"}, with no "…"`;
+    return [open, `Scroll to ${a}`, last];
+  }
+  if (/^(page-error-status|page-load-failed|broken-link)$/.test(rule)) return [`Open ${url}`, "The server answers with an error page instead of the page"];
+  return undefined;
+}
+
+/** The steps to see the bug: the check's own, else real steps for its kind, else open the page and look at what was found. */
+function stepsOf(g: IssueGroup, rep: Finding, found: string | undefined, v: (typeof VIEWS)[number]): string[] {
+  if (rep.steps?.length) return rep.steps;
+  const rule = g.key === "family:email-dns" ? "dns:" : g.key === "family:weak-tls" ? g.key : rep.rule;
+  const known = stepsFor(rule, rep.pageUrl, v, g.key === "family:email-dns" ? undefined : found);
+  if (known) return known;
+  const open = `Open ${rep.pageUrl}${v === "phone" ? " on a phone (or Chrome DevTools at 390 pixels wide)" : v === "tablet" ? " on a tablet (or 820 pixels wide)" : ""}`;
+  const first = found?.split("\n")[0];
+  if (first) return [open, `Look at ${first.length > 160 ? `${first.slice(0, 157)}...` : first}`];
+  return [open, `Look at the page: ${plainText(rep.title).replace(/\.$/, "")}`];
+}
+
+/** The picture for the bug: its own (highlighted) screenshot, else the page where it was found at the size it was seen. */
+function pictureOf(g: IssueGroup, v: (typeof VIEWS)[number], pages: PageResult[] = []): { file?: string; kind?: "bug" | "page" } {
+  const own = g.items.find((f) => f.screenshot && (!f.viewport || f.viewport === v))?.screenshot ?? g.items.find((f) => f.screenshot)?.screenshot;
   if (own) return { file: own, kind: "bug" };
   const p = pages.find((x) => x.url === g.pages[0]) ?? pages.find((x) => g.pages.includes(x.url));
   if (!p) return {};
-  const v = view(g.first);
   const file = (v === "phone" ? p.mobileScreenshot : v === "tablet" ? p.tabletScreenshot : undefined) ?? p.screenshot;
   return file ? { file, kind: "page" } : {};
 }
 
-/** Same evidence on most pages: one element in the site template, not a bug per page. */
+const TIMING = /^(perf:(lcp|ttfb|cls|fcp)|slow-page|heavy-page|lighthouse:|game:|family:slow-load)/;
+
+/** The same element on most pages: one element in the site template, not a bug per page. Never for speed numbers. */
 function isTemplate(g: IssueGroup): boolean {
-  if (g.pages.length < 5) return false;
+  if (g.pages.length < 5 || TIMING.test(g.key) || TIMING.test(g.first.rule)) return false;
   const counts = new Map<string, number>();
   for (const f of g.items) {
     const k = (f.evidence ?? f.title).split("\n")[0].replace(/\d+/g, "#");
@@ -175,22 +349,82 @@ function isTemplate(g: IssueGroup): boolean {
   return Math.max(...counts.values()) >= g.items.length * 0.8;
 }
 
-export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: PageResult[], change?: BugChange): Bug {
-  const f: Finding = g.first;
-  const fix = fixFor(f);
-  const detail = plainText(f.detail);
-  const found = f.evidence ? plainText(f.evidence).split("\n").slice(0, 4).join("\n") : undefined;
-  const template = isTemplate(g);
-  const pic = pictureOf(g, pages);
-  let ch = change;
-  if (!ch && issue && runId) {
-    if (issue.history.some((h) => h.runId === runId && h.type === "regression")) ch = "came-back";
-    else if (issue.firstSeenRunId === runId) ch = "new";
-    else ch = "still";
+/** The parts of a joined bug: one line per thing measured or found, with its value and what it should be. */
+function partsOf(g: IssueGroup): BugPart[] {
+  if (!g.key.startsWith("family:")) return [];
+  const byPart = new Map<string, Finding[]>();
+  for (const f of g.items) {
+    const meta = PARTS.find(([re]) => re.test(f.rule));
+    const name = meta ? meta[1] : plainText(f.title).replace(/\s*\([\w.-]+\.[a-z]{2,}\)$/i, "");
+    byPart.set(name, [...(byPart.get(name) ?? []), f]);
   }
-  const title = plainText(spreadTitle(g) ?? f.title);
-  const where = g.pages.length > 1 ? ` Seen on ${g.pages.length} pages${template ? " (the same element each time: it is in the site template, so one fix fixes them all)" : ""}.` : "";
+  if (byPart.size < 2) return [];
+  const parts = [...byPart.entries()].map(([name, items]) => {
+    const meta = PARTS.find(([re]) => re.test(items[0].rule));
+    const speed = meta ? speedOf(items) : null;
+    const ev = items[0].evidence ? plainText(items[0].evidence).split("\n")[0].slice(0, 160) : "";
+    const value = speed?.value ?? (ev || plainText(items[0].title));
+    const expected = meta ? meta[2] : expectedFor(issueKey(items[0]), items[0].rule, items[0].title);
+    return { name, value, ...(expected ? { expected } : {}), pages: new Set(items.map((i) => i.pageUrl)).size };
+  });
+  // The same thing seen at two screen sizes is one line, not two.
+  const unique = parts.filter((p, i) => parts.findIndex((q) => q.value === p.value) === i);
+  return unique.length < 2 ? [] : unique;
+}
+
+export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: PageResult[], change?: BugChange): Bug {
+  const rep = representative(g);
+  const f: Finding = g.first;
+  const split = splitFix(rep.detail);
+  const fix = fixFor(rep);
+  const found = rep.evidence ? plainText(rep.evidence).split("\n").slice(0, 4).join("\n") : undefined;
+  const template = isTemplate(g);
+  const v = viewOf(g);
+  const pic = pictureOf(g, v, pages);
+  const parts = partsOf(g);
+  const fam = g.key.startsWith("family:");
+  const ch = change;
+  // Speed: the median of 3 runs alone leads; numbers from the main test are marked "measured under load".
+  const speedItems = g.items.filter((x) => /^(perf:(lcp|ttfb)|slow-page)$/.test(x.rule));
+  const lcp = g.items.filter((x) => x.rule === "perf:lcp");
+  const speed = speedItems.length ? speedOf(lcp.length ? lcp : speedItems) : null;
+  let title: string;
+  const loadNote = speed && !speed.alone && g.items.some((x) => x.underLoad) ? " (measured under load)" : "";
+  if (g.key === "family:slow-load") title = speed?.headline ? `Pages load slowly: main content takes ${speed.headline} to appear${loadNote}` : f.title;
+  else if (speed?.headline && !fam) title = rep.title.replace(NUM_UNIT, speed.headline) + loadNote;
+  else if (fam) title = f.title;
+  else {
+    const sp = spread(g.items);
+    title = sp ? rep.title.replace(NUM_UNIT, `typical ${sp.typical}, worst ${sp.worst}`) : rep.title;
+  }
+  title = plainText(title);
+  const seenOn = g.pages.length > 1 ? ` Seen on ${g.pages.length} pages${template ? " (the same element each time: it is in the site template, so one fix fixes them all)" : ""}.` : "";
+  // A joined bug with one part (only the LCP of the speed family) reads like a single bug.
+  const useSpeed = Boolean(speed) && (!fam || !parts.length);
+  const foundLines = found?.split("\n").slice(0, 2).join("; ");
+  const measured = parts.length
+    ? undefined
+    : useSpeed
+      ? speed!.value
+      : foundLines && /(^|[\s(:=,])\d/.test(foundLines)
+        ? foundLines
+        : NUM_UNIT.exec(rep.title)?.[0];
+  const expected =
+    rep.expected ??
+    (parts.length && !EXPECTED.some(([re]) => re.test(g.key)) ? parts.filter((p) => p.expected).map((p) => `${p.name}: ${p.expected}`).join("; ") : undefined) ??
+    expectedFor(fam && !parts.length ? "" : g.key, rep.rule, rep.title) ??
+    `This does not happen: ${plainText(rep.title).replace(/\.$/, "")}.`;
+  const actual =
+    rep.actual && !useSpeed
+      ? rep.actual
+      : parts.length
+        ? parts.map((p) => `${p.name}: ${p.value.replace(/\.$/, "")}`).join("; ") + "."
+        : useSpeed
+          ? `${(lcp.length ? "Main content appeared after " : "")}${speed!.value}${seenOn}`
+          : `${plainText(rep.title).replace(/\.$/, "")}${foundLines && foundLines !== plainText(rep.title) && !measured ? `: ${foundLines}` : ""}${g.pages.length === 1 ? ` (on ${where(rep.pageUrl)})` : ""}.${seenOn}`;
+  const fixText = FAMILY_FIX[g.key] ?? (fix.steps === rep.detail ? split.fix ?? split.about : plainText(fix.steps));
   return {
+    id: bugId(g),
     key: g.key,
     ref: issue?.key,
     issueId: issue?.id,
@@ -199,38 +433,39 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
     priority: priorityOf(g),
     category: f.category,
     pages: g.pages,
-    why: firstSentence(detail),
-    steps: stepsOf(g, found),
-    expected: f.expected ?? expectedFor(g.key, f.rule),
-    actual: f.actual ?? `${found ? found.split("\n")[0] : firstSentence(detail)}${where}`,
+    why: firstSentence(fam ? plainText(f.detail) : split.about),
+    steps: stepsOf(g, rep, found, v),
+    expected,
+    actual,
+    ...(measured ? { measured } : {}),
+    ...(parts.length ? { parts } : {}),
     found,
     template,
     screenshot: pic.file,
     screenshotKind: pic.kind,
-    fix: FAMILY_FIX[g.key] ?? plainText(fix.steps),
+    view: v,
+    fix: fixText,
     effort: fix.effort,
     quickWin: fix.effort === "minutes",
-    confidence: f.confidence,
+    confidence: rep.confidence,
+    ...(g.items.every(isEnvDependent) ? { envDependent: true } : {}),
+    ...(speed && !speed.alone && g.items.some((x) => x.underLoad) ? { underLoad: true } : {}),
     change: ch,
   };
 }
 
+/** The bugs of a test as history snapshots (with today's grouping). */
+const snapsOf = (r: Pick<Run, "result">) => groupFindings((r.result?.findings ?? []).filter((f) => f.severity !== "info" && f.rule !== "check-error")).map(snapOf);
+
 /**
- * New, still open or came back, by matching each bug's key against earlier tests of the same site
- * (whatever project they ran in), and the bugs fixed since the last one.
+ * New, still open, came back and fixed, by matching each bug's stable ID (and, across versions,
+ * its rules and templates) against earlier tests of the same site, whatever project they ran in
+ * and even when that project was deleted. Earlier tests are runs or kept snapshots, newest first.
  */
-export function compareRuns(current: Pick<Run, "result">, earlier: Pick<Run, "result">[]): { change: Map<string, BugChange>; fixed: { key: string; title: string }[]; counts: { new: number; still: number; cameBack: number; fixed: number } } | null {
+export function compareRuns(current: Pick<Run, "result">, earlier: (Pick<Run, "result"> | SiteSnapshot)[], hidden: Set<string> = new Set()): HistoryCompare | null {
   if (!earlier.length || !current.result) return null;
-  const keysOf = (r: Pick<Run, "result">) => new Map(groupFindings((r.result?.findings ?? []).filter((f) => f.severity !== "info")).map((g) => [g.key, g.first.title] as const));
-  const now = keysOf(current);
-  const last = keysOf(earlier[0]);
-  const older = new Set(earlier.slice(1).flatMap((r) => [...keysOf(r).keys()]));
-  const change = new Map<string, BugChange>();
-  for (const k of now.keys()) change.set(k, last.has(k) ? "still" : older.has(k) ? "came-back" : "new");
-  const fixed = [...last.entries()].filter(([k]) => !now.has(k)).map(([key, title]) => ({ key, title: plainText(title) }));
-  const counts = { new: 0, still: 0, cameBack: 0, fixed: fixed.length };
-  for (const c of change.values()) c === "new" ? counts.new++ : c === "still" ? counts.still++ : counts.cameBack++;
-  return { change, fixed, counts };
+  const snaps: SiteSnapshot[] = earlier.map((e, i) => ("bugs" in e ? e : { runId: `earlier-${i}`, at: "", host: "", product: "", bugs: snapsOf(e) }));
+  return compareHistory(snapsOf(current), snaps, hidden);
 }
 
 /** The keys a person marked as a false alarm in this project. */
@@ -238,11 +473,11 @@ export function falseAlarms(issues: Issue[]): Set<string> {
   return new Set(issues.filter((i) => i.status === "false_alarm").map((i) => i.fingerprint));
 }
 
-/** Every bug of a test, worst first, without false alarms and info notes. */
-export function bugList(run: Pick<Run, "id" | "result">, issues: Issue[] = [], earlier: Pick<Run, "result">[] = []): Bug[] {
+/** Every bug of a test, worst first, without false alarms and info notes. Earlier tests of the site give New / Came back. */
+export function bugList(run: Pick<Run, "id" | "result">, issues: Issue[] = [], earlier: (Pick<Run, "result"> | SiteSnapshot)[] = []): Bug[] {
   const hidden = falseAlarms(issues);
   const byKey = new Map(issues.map((i) => [i.fingerprint, i]));
-  const cmp = compareRuns(run, earlier);
+  const cmp = compareRuns(run, earlier, hidden);
   const groups = groupFindings((run.result?.findings ?? []).filter((f) => f.severity !== "info")).filter((g) => !hidden.has(g.key));
   return groups
     .map((g) => bugOf(g, byKey.get(g.key), run.id, run.result?.pages, cmp?.change.get(g.key)))
@@ -269,20 +504,22 @@ const csvCell = (v: unknown) => {
  * Labels. The description holds the steps, expected and actual, the pages and the fix.
  */
 export function bugsCsv(bugs: Bug[]): string {
-  const head = ["Summary", "Description", "Priority", "Severity", "Labels", "Pages", "Steps to reproduce", "Expected", "Actual", "How to fix", "Quick win", "Change since last test", "Key"];
+  const head = ["Summary", "Description", "Priority", "Severity", "Labels", "Pages", "Steps to reproduce", "Expected", "Actual", "Measured", "How to fix", "Quick win", "Change since last test", "Bug ID", "Key"];
   const rows = bugs.map((b) => [
     b.title,
-    [`Severity: ${SEV_WORD[b.severity]} (${b.priority})`, b.why, "", "Steps:", ...b.steps.map((s, i) => `${i + 1}. ${s}`), "", ...(b.expected ? [`Expected: ${b.expected}`] : []), `Actual: ${b.actual}`, ...(b.found ? [`Found: ${b.found}`] : []), "", `Pages: ${b.pages.join(" ")}`, "", `How to fix: ${b.fix}`].join("\n"),
+    [`Bug ID: ${b.id} · Severity: ${SEV_WORD[b.severity]} (${b.priority})${b.envDependent ? " · Environment dependent" : ""}`, b.why, "", "Steps:", ...b.steps.map((s, i) => `${i + 1}. ${s}`), "", `Expected: ${b.expected}`, `Actual: ${b.actual}`, ...(b.measured ? [`Measured: ${b.measured}`] : []), ...(b.parts ? ["", "What was found:", ...b.parts.map((p) => `- ${p.name}: ${p.value}${p.expected ? ` (should be ${p.expected})` : ""}`)] : []), "", `Pages: ${b.pages.join(" ")}`, "", `How to fix: ${b.fix}`].join("\n"),
     PRIORITY_JIRA[b.priority],
     SEV_WORD[b.severity],
     [CATEGORY_NAME[b.category].toLowerCase(), "glv-test", ...(b.quickWin ? ["quick-win"] : [])].join(" "),
     b.pages.join(" "),
     b.steps.join(" / "),
-    b.expected ?? "",
+    b.expected,
     b.actual,
+    b.measured ?? "",
     b.fix,
     b.quickWin ? "yes" : "",
     b.change ?? "",
+    b.id,
     b.key,
   ]);
   return [head, ...rows].map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
@@ -302,5 +539,6 @@ export function effectiveScore(run: Pick<Run, "result">, issues: Issue[] = []): 
 
 /** Areas scored while some of their checks could not run: the score is "partial". */
 export function partialAreas(r: Pick<NonNullable<Run["result"]>, "agentStats" | "tools">): Set<Category> {
-  return new Set((r.agentStats ?? []).filter((x) => x.untested && x.category).map((x) => x.category as Category));
+  // Only checks that should have run: optional connections and permissions, and checks that do not fit the site, never make a score partial.
+  return new Set((r.agentStats ?? []).filter((x) => x.untested && x.category && classifyReason(x.untested) === "could-not-test").map((x) => x.category as Category));
 }

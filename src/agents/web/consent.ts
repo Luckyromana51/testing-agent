@@ -3,6 +3,7 @@ import { WEB_PRODUCTS } from "../../products.js";
 import type { Finding } from "../../types.js";
 import type { PageAgent } from "../types.js";
 import { DESCRIBE_JS } from "./guard.js";
+import { MARK_JS } from "./shot.js";
 
 /**
  * Screens that block the app until the user accepts a policy or terms ("Read and accept the
@@ -23,6 +24,7 @@ export interface ConsentGate {
 
 export const CONSENT_JS = `(function () {
   var describe = ${DESCRIBE_JS};
+  var MARK = ${MARK_JS};
   var text = (document.body && document.body.innerText) || "";
   var ASK = /[^.\\n]{0,80}\\b(accept|agree to|acknowledge)\\b[^.\\n]{0,80}\\b(policy|policies|terms|conditions|rules|code of conduct|guidelines)\\b[^.\\n]{0,80}/i;
   var m = ASK.exec(text);
@@ -52,7 +54,12 @@ export const CONSENT_JS = `(function () {
     else {
       var top = document.elementFromPoint(x, y);
       var target = el.type === "checkbox" && el.labels && el.labels[0] ? el.labels[0] : el;
-      if (top && top !== el && !el.contains(top) && !top.contains(el) && !(target !== el && (target === top || target.contains(top)))) item.covered = describe(top);
+      if (top && top !== el && !el.contains(top) && !top.contains(el) && !(target !== el && (target === top || target.contains(top)))) {
+        item.covered = describe(top);
+        // For the picture: the button (or its label) first, then what covers it.
+        MARK(target, "consent");
+        MARK(top, "consent");
+      }
     }
     buttons.push(item);
   }
@@ -102,6 +109,11 @@ export const consentGateAgent: PageAgent = {
             "On a phone the accept button sits under a bar that stays on screen, so a tap lands on the bar and people cannot accept the policy. Give the page room at the bottom (padding-bottom as tall as the bar), or put the button in the bar's place while the policy is open.",
           pageUrl: url,
           evidence: covered.map((b) => `"${b.label}" is covered by ${b.covered}`).join("\n") + `\nAsks: "${g.ask}"`,
+          steps: [`Open ${url} on a phone (or Chrome DevTools at 390 pixels wide)`, `Scroll down to "${covered[0].label}"`, `Try to tap it: ${covered[0].covered} sits on top of it, so the tap lands there and the policy cannot be accepted`],
+          expected: `"${covered[0].label}" is fully visible and can be tapped on a phone.`,
+          actual: `"${covered[0].label}" is under ${covered[0].covered}: a tap lands on that instead.`,
+          viewport: "phone",
+          marked: "consent",
         }),
       );
     }

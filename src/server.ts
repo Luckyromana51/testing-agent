@@ -50,8 +50,8 @@ import { MAX_PAGES, WEB_PRODUCTS } from "./products.js";
 import { flakyIssues, trendPoints } from "./trends.js";
 import { cleanWatch, watchUrl, Watcher } from "./watch.js";
 import { appendixHtml, reportHtml, reportPdf } from "./report-html.js";
-import { bugList, bugsCsv, compareRuns, effectiveScore, fixedSince, partialAreas } from "./bugs.js";
-import { checkOutcomes } from "./outcomes.js";
+import { bugList, bugsCsv, compareRuns, effectiveScore, falseAlarms, partialAreas, plainText } from "./bugs.js";
+import { checkOutcomes, notConnectedWhy } from "./outcomes.js";
 import { validateTarget } from "./runner/urls.js";
 
 export { validateTarget } from "./runner/urls.js";
@@ -811,7 +811,13 @@ export async function createApp(opts: AppOptions) {
     const run = stores.runs.get(req.params.id);
     if (!run) return reply.code(404).send({ error: "Run not found" });
     // Master control: what this test changed, in words, and which live switches it answers to.
-    return { ...run, controlSummary: describeControl(run.control), liveActions: liveActionsFor(run.product ?? "website") };
+    // Bugs compared with earlier tests of the same site by bug ID (kept even when a project was deleted).
+    let siteSince: { new: number; still: number; cameBack: number; fixed: number; runs: number } | null = null;
+    if (run.status === "done" && run.result) {
+      const cmp = compareRuns(run, stores.runs.siteHistory(run), falseAlarms(run.projectId ? stores.issues.list(run.projectId) : []));
+      siteSince = cmp ? { ...cmp.counts, runs: cmp.runs } : null;
+    }
+    return { ...run, siteSince, controlSummary: describeControl(run.control), liveActions: liveActionsFor(run.product ?? "website") };
   });
 
   /**
@@ -947,7 +953,7 @@ export async function createApp(opts: AppOptions) {
     if (!run) throw new HttpError(404, "Run not found");
     if (!run.result) throw new HttpError(409, "This test has no result yet.");
     const issues = run.projectId ? stores.issues.list(run.projectId) : [];
-    return { html: reportHtml(run, stores.projects.get(run.projectId ?? "")?.name ?? run.url, undefined, { issues, artifactsDir: queue.artifactsDir(run.id), earlier: stores.runs.earlierOfSite(run) }), name: exportOf(id).name };
+    return { html: reportHtml(run, stores.projects.get(run.projectId ?? "")?.name ?? run.url, undefined, { issues, artifactsDir: queue.artifactsDir(run.id), earlier: stores.runs.siteHistory(run) }), name: exportOf(id).name };
   };
   const runWithResult = (id: string) => {
     const run = stores.runs.get(id);
@@ -971,22 +977,28 @@ export async function createApp(opts: AppOptions) {
   const bugsOf = (id: string) => {
     const run = runWithResult(id);
     const issues = run.projectId ? stores.issues.list(run.projectId) : [];
-    const earlier = stores.runs.earlierOfSite(run);
+    const earlier = stores.runs.siteHistory(run);
     return { run, issues, earlier, bugs: bugList(run, issues, earlier) };
   };
   app.get<{ Params: { id: string } }>("/api/runs/:id/bugs", async (req) => {
     const { run, issues, earlier, bugs } = bugsOf(req.params.id);
     const outcomes = checkOutcomes(run.result!);
-    const cmp = compareRuns(run, earlier);
+    const cmp = compareRuns(run, earlier, falseAlarms(issues));
     const score = effectiveScore(run, issues);
     return {
       bugs,
       score: { ...score, partial: [...partialAreas(run.result!)] },
       since: cmp ? { ...cmp.counts, runs: earlier.length } : null,
-      fixed: cmp ? cmp.fixed.map((f) => ({ ref: "", title: f.title })) : fixedSince(run.id, issues),
+      fixed: cmp ? cmp.fixed.map((f) => ({ ref: f.id, title: plainText(f.title) })) : [],
       falseAlarms: issues.filter((i) => i.status === "false_alarm").map((i) => ({ key: i.fingerprint, ref: i.key, title: i.title, issueId: i.id })),
-      outcomes: { counts: outcomes.counts, notTested: outcomes.list.filter((o) => o.outcome === "could-not-test"), notApplicable: outcomes.list.filter((o) => o.outcome === "not-applicable") },
-      diff: run.diff ?? null,
+      outcomes: {
+        total: outcomes.list.length,
+        counts: outcomes.counts,
+        notTested: outcomes.list.filter((o) => o.outcome === "could-not-test"),
+        notConnected: outcomes.list.filter((o) => o.outcome === "not-connected").map((o) => ({ ...o, why: notConnectedWhy(o.why ?? "") })),
+        notApplicable: outcomes.list.filter((o) => o.outcome === "not-applicable"),
+      },
+      lastTestAt: earlier[0]?.at ?? null,
     };
   });
   app.get<{ Params: { id: string } }>("/api/runs/:id/bugs.csv", async (req, reply) => {

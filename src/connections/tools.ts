@@ -17,8 +17,8 @@ const MCP_PRODUCTS: ProductType[] = ["website", "ecommerce", "webapp", "saas", "
 const need = (ctx: ToolContext, kind: ConnectionKind) => {
   const c = ctx.connections?.find((x) => x.kind === kind && x.checks);
   if (!c) {
-    const what = { ssh: "an SSH connection", hostinger: "a Hostinger connection", mcp: "an MCP connection" }[kind];
-    throw new Error(`This project has no ${what} with checks on. Add one on the project's Connections tab.`);
+    const what = { ssh: "SSH", hostinger: "Hostinger", mcp: "MCP" }[kind];
+    throw new Error(`Not connected (optional): this project has no ${what} connection with checks on. Add one on the project's Connections tab.`);
   }
   return c;
 };

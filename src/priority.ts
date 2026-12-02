@@ -1,6 +1,7 @@
 import type { IssueGroup } from "./group.js";
 import type { Finding, ScanResult, Severity } from "./types.js";
 import { groupFindings } from "./group.js";
+import { isEnvDependent } from "./runner/score.js";
 
 /*
  * "What do I fix first?" A score of 69 means little on its own, so the report leads with the five
@@ -55,7 +56,7 @@ const firstSentence = (s: string) => {
 /** The fixes to do first, best first. Info-level notes never make the list. */
 export function topFixes(groups: IssueGroup[], n = 5): TopFix[] {
   return groups
-    .filter((g) => g.severity !== "info")
+    .filter((g) => g.severity !== "info" && !g.items.every(isEnvDependent))
     .map((g) => ({ g, r: rankOf(g) }))
     .sort((a, b) => b.r - a.r)
     .slice(0, n)

@@ -14,7 +14,7 @@ import type { Tool, ToolContext, ToolFinding, ToolOutput } from "./types.js";
 
 const need = (ctx: ToolContext, kind: "ssh") => {
   const c = ctx.connections?.find((x) => x.kind === kind && x.checks);
-  if (!c) throw new Error("This project has no SSH connection with checks on. Add one on the project's Connections tab.");
+  if (!c) throw new Error("Not connected (optional): this project has no SSH connection with checks on. Add one on the project's Connections tab.");
   return c;
 };
 

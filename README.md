@@ -686,7 +686,20 @@ npm test          # unit tests + full tests of the demo site, demo API, demo cod
 npm run typecheck
 npm run demo-site # start the demo site on :4100 to try the dashboard
 npx tsx test/fixtures/demo-api.ts  # demo API on :4200 (spec at /openapi.json)
+npm run benchmark # the known-bug test site: found / missed / false alarms, with history
 ```
+
+### Known-bug test site (benchmark)
+
+`src/benchmark/site.ts` is a small site with bugs planted on purpose (a covered "I agree" box on a
+phone, overlapping text, a cut-off label, no alt text, low contrast, a broken link, a JavaScript
+error, unnamed form fields, hidden spam links, a slow main picture, a fake countdown) and trap pages
+that must raise no bug (an article quoting "hacked by", hidden dropdown links, a real countdown, a
+"…" cut on purpose, a strict CSP, a honeypot field, text under a fixed bar). `test/known-bugs.test.ts`
+runs it on every push (GitHub checks): every planted bug must be found and no trap may fire.
+`npm run benchmark` (inside Docker: `docker compose exec testing-agent node dist/benchmark/cli.js`)
+prints the scorecard and what changed since the last run, and keeps the history in
+`data/benchmark-history.jsonl`.
 
 ## Not built yet (next steps from the plan)
 

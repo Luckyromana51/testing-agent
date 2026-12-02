@@ -244,19 +244,22 @@ export function Report({ id }: { id: string }) {
       {header}
       <ControlCard run={run} />
 
-      {run.diff && (
+      {run.siteSince ? (
         <div className="diff-banner">
-          <span className="diff-label">Compared with the last test</span>
-          <span className="diff-new">{run.diff.new - (run.diff.firstChecked ?? 0)} new</span>
-          {(run.diff.firstChecked ?? 0) > 0 && (
-            <span className="muted" title="Found by a check that could not run or finish in the test before, so they are new to the board, not new on the site">
-              {run.diff.firstChecked} checked for the first time
-            </span>
-          )}
-          <span className="diff-fixed">{run.diff.fixed} fixed and verified</span>
-          <span className="diff-reopened">{run.diff.reopened} came back</span>
-          <a href={`#/issues?project=${run.projectId}`}>{plural(run.diff.open, "open issue")} on the board →</a>
+          <span className="diff-label">Compared with the last test of this site (by bug ID)</span>
+          <span className="diff-new">{run.siteSince.new} new</span>
+          <span className="muted">{run.siteSince.still} still open</span>
+          <span className="diff-reopened">{run.siteSince.cameBack} came back</span>
+          <span className="diff-fixed">{run.siteSince.fixed} fixed</span>
+          {run.diff && <a href={`#/issues?project=${run.projectId}`}>{plural(run.diff.open, "open issue")} on the board →</a>}
         </div>
+      ) : (
+        run.status === "done" && (
+          <div className="diff-banner">
+            <span className="diff-label">First test of this site</span>
+            {run.diff && <a href={`#/issues?project=${run.projectId}`}>{plural(run.diff.open, "open issue")} on the board →</a>}
+          </div>
+        )
       )}
 
       {result.incomplete && result.incomplete.length > 0 && (
@@ -1043,8 +1046,8 @@ function WcagTab({ run }: { run: Run }) {
   );
 }
 
-const TYPE_TEXT: Record<HandbookStatus, string> = { fails: "Problems found", passes: "Tested, no problems", platform: "Done by the platform", "not-run": "Not run this time", manual: "Needs a person" };
-const TYPE_CLASS: Record<HandbookStatus, string> = { fails: "fails", passes: "passes", platform: "passes", "not-run": "not-tested", manual: "manual" };
+const TYPE_TEXT: Record<HandbookStatus, string> = { fails: "Problems found", passes: "Tested, no problems", platform: "Done by the platform", "not-run": "Could not test this time", "not-connected": "Not connected (optional)", off: "Not part of this test", manual: "Needs a person" };
+const TYPE_CLASS: Record<HandbookStatus, string> = { fails: "fails", passes: "passes", platform: "passes", "not-run": "not-tested", "not-connected": "manual", off: "manual", manual: "manual" };
 
 /** Every testing type of the testing handbook for this product, with what this test did for it. */
 function TypesTab({ run }: { run: Run }) {
@@ -1057,7 +1060,7 @@ function TypesTab({ run }: { run: Run }) {
   return (
     <div>
       <div className="wcag-summary">
-        {(["fails", "passes", "platform", "not-run", "manual"] as HandbookStatus[]).map((st) => (
+        {(["fails", "passes", "platform", "not-run", "not-connected", "off", "manual"] as HandbookStatus[]).map((st) => (
           <button key={st} className={`card wcag-tile st-${TYPE_CLASS[st]}${show === st ? " active" : ""}`} onClick={() => setShow(show === st ? "all" : st)}>
             <b>{report.counts[st]}</b>
             <span>{TYPE_TEXT[st]}</span>
