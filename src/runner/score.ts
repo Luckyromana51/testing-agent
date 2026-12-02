@@ -1,4 +1,5 @@
 import { groupFindings } from "../group.js";
+import { classifyReason } from "../outcomes.js";
 import { CATEGORIES, type AgentStat, type Category, type Finding, type Severity } from "../types.js";
 
 const PENALTY: Record<Severity, number> = {
@@ -12,6 +13,8 @@ const PENALTY: Record<Severity, number> = {
 /**
  * Which categories had no check that could run, and which checks could not run at all.
  * A category is only "not tested" when every agent assigned to it was left out or could not run.
+ * A check that does not fit the site ("Not applicable": no game on a website) or needs an optional
+ * connection is not "incomplete": it never makes the score partial (Lucky, December 2026).
  */
 export function coverage(stats: AgentStat[], categories: Category[]) {
   const notTested: Partial<Record<Category, string>> = {};
@@ -20,7 +23,7 @@ export function coverage(stats: AgentStat[], categories: Category[]) {
     if (!own.length || own.some((s) => !s.untested && !s.skipped)) continue;
     notTested[cat] = own.find((s) => s.untested)?.untested ?? own[0].skipped ?? "No check could run.";
   }
-  const incomplete = stats.filter((s) => s.untested).map((s) => `${s.name}: ${s.untested}`);
+  const incomplete = stats.filter((s) => s.untested && classifyReason(s.untested) === "could-not-test").map((s) => `${s.name}: ${s.untested}`);
   return { notTested, incomplete };
 }
 

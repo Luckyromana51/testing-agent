@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Bug } from "../../../src/bugs.ts";
+import { ranLine } from "../../../src/outcomes.ts";
 import { api, type BugsInfo } from "../api.ts";
 import { plural } from "../lib.ts";
 
@@ -97,6 +98,9 @@ export function BugsTab({ runId, hasProject }: { runId: string; hasProject: bool
 
       <div className="card small-box">
         <strong>What was not tested</strong>
+        <div className="ranline">
+          <b>{ranLine(o.counts)}.</b> A check that does not fit this site says "Not applicable": it is not a bug and does not count in the score.
+        </div>
         <div className="muted small">
           {o.total} checks were switched on for this test (each counted once): {o.counts.passed} passed · {o.counts.failed} found bugs · {o.counts["could-not-test"]} could not test · {o.counts["not-connected"]} not connected (optional, never makes a score partial) ·{" "}
           {o.counts["not-applicable"]} not applicable to this site

@@ -16,6 +16,7 @@ import { is17802Clause, is17802Report, wcagReport, type CriterionStatus } from "
 import { handbookReport, type HandbookStatus } from "../../../src/handbook.ts";
 import { setView, useSimple } from "../view.ts";
 import { plainSummary, topFixes } from "../../../src/priority.ts";
+import { checkOutcomes, classifyReason, ranLine } from "../../../src/outcomes.ts";
 import { BugsTab } from "./BugsTab.tsx";
 import { HumanTab } from "./HumanTab.tsx";
 
@@ -236,6 +237,8 @@ export function Report({ id }: { id: string }) {
   const major = groups.filter((g) => isMajor(g.severity));
   const unit = unitOf(run);
   const notTested = result.notTested ?? {};
+  // Older tests listed checks that do not fit the site here too; only real "could not test" ones make a test incomplete.
+  const incomplete = (result.incomplete ?? []).filter((n) => classifyReason(n) === "could-not-test");
   const categories = (Object.keys(CATEGORY_LABEL) as Category[]).filter((c) => result.scores[c] !== undefined || c in notTested);
   const hasHuman = (result.tools ?? []).some((t) => t.id === "ai-tester" && t.status === "done");
   const untestedIn = (c: Category) => (result.agentStats ?? []).filter((s) => s.category === c && s.untested).length;
@@ -262,11 +265,11 @@ export function Report({ id }: { id: string }) {
         )
       )}
 
-      {result.incomplete && result.incomplete.length > 0 && (
+      {incomplete.length > 0 && (
         <section className="card incomplete-card">
-          <div className="incomplete-title">Incomplete test: {plural(result.incomplete.length, "check")} could not run</div>
+          <div className="incomplete-title">Incomplete test: {plural(incomplete.length, "check")} could not run</div>
           <ul>
-            {result.incomplete.map((n, i) => (
+            {incomplete.map((n, i) => (
               <li key={i}>{n}</li>
             ))}
           </ul>
@@ -281,7 +284,8 @@ export function Report({ id }: { id: string }) {
       <section className="scores">
         <div className={`overall ${scoreTone(result.overallScore)}`}>
           <div className="overall-num">{result.overallScore}</div>
-          <div className="overall-label">{result.incomplete?.length ? "Overall score (partial)" : "Overall score"}</div>
+          <div className="overall-label">{incomplete.length ? "Overall score (partial)" : "Overall score"}</div>
+          <div className="overall-ran small">{ranLine(checkOutcomes(result).counts)}</div>
           {result.cap && (
             <div className="overall-cap small">
               Score {result.cap.score}, capped to {result.overallScore} because of {result.cap.by.length} verified Critical bug{result.cap.by.length === 1 ? "" : "s"}

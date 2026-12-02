@@ -479,9 +479,19 @@ function ProjectTools({
   const [busy, setBusy] = useState(false);
   const before = JSON.stringify(toolChoices(meta, toolDraft(meta, project.type, project.tools)));
   const changed = JSON.stringify(toolChoices(meta, draft)) !== before;
+  const defaults = toolDraft(meta, project.type);
+  const isDefault = JSON.stringify(toolChoices(meta, draft)) === JSON.stringify(toolChoices(meta, defaults));
   return (
     <div className="card form">
       <ToolTabs meta={meta} type={project.type} agents={agents} draft={draft} onChange={setDraft} permissions={project.permissions ?? []} projectId={project.id} />
+      {!isDefault && (
+        <p className="muted small">
+          This project keeps the tools that were saved for it.{" "}
+          <button type="button" className="btn ghost small" onClick={() => setDraft(defaults)}>
+            Use the default tools for this kind of project
+          </button>
+        </p>
+      )}
       {changed && (
         <div className="form-actions">
           <button

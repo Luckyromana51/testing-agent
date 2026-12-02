@@ -195,7 +195,7 @@ export const drDrillTool: Tool = {
   products: ["website", "ecommerce", "webapp", "saas", "crm", "api"],
   category: "security",
   safety: "safe",
-  manual: true,
+  // Read-only: runs by itself when the project has an SSH connection (Lucky, December 2026).
   takes: "under a minute",
   licence: "GLV's own",
   homepage: "https://glvinfotechsolutions.com",

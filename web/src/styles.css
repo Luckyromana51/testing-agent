@@ -482,6 +482,11 @@ button {
   margin-top: 6px;
   font-size: 13px;
 }
+.overall-ran {
+  color: var(--muted);
+  margin-top: 4px;
+  max-width: 220px;
+}
 .score-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
@@ -2076,6 +2081,13 @@ a.brand {
   border-radius: 8px;
   padding: 8px 10px;
   font-size: 13px;
+}
+.tool-hint {
+  background: color-mix(in srgb, var(--accent, #3b82f6) 10%, transparent);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }
 .tool-foot {
   display: flex;
@@ -6717,6 +6729,7 @@ code {
 .false-alarm { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .false-alarm input { flex: 1 1 240px; }
 .small-box { border-style: dashed; }
+.ranline { margin: 4px 0 6px; }
 .small-box ul, .fixed-box ul { margin: 6px 0 0 18px; padding: 0; }
 @media (max-width: 860px) {
   .bugs-sevs { grid-template-columns: repeat(2, 1fr); }

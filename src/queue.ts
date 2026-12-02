@@ -6,11 +6,10 @@ import { aiEnabled, reusableSummary, summariseWithClaude, summaryKey } from "./a
 import { syncIssues } from "./issues.js";
 import { runEngine } from "./engines/index.js";
 import { LiveHub, liveFeed } from "./live.js";
-import { defaultChoices, runTools, toolById } from "./tools/index.js";
+import { defaultChoices, fitChoices, runTools, toolById } from "./tools/index.js";
 import { secretsOf } from "./vault.js";
 import { connectionSecrets } from "./connections/store.js";
 import { openTunnel, sshSession, type SshSession, type Tunnel } from "./connections/ssh.js";
-import { toolForKind } from "./connections/tools.js";
 import type { ResolvedConnection } from "./connections/types.js";
 import { writeConsent } from "./permission.js";
 import type { Stores } from "./store.js";
@@ -329,16 +328,14 @@ export class ScanQueue {
         ]);
         // Then the outside tools the project uses (Lighthouse, ZAP...), merged into the same report.
         // Master control may choose other tools for this test; permissions are checked again before each one runs.
-        let choices = (control.tools ?? project.tools ?? (await defaultChoices(project.type))).filter((c) => toolById(c.id)?.products.includes(project.type));
+        // Only the tools that fit the project type; a connection check only with its connection, and then by itself.
+        const fit = fitChoices(project.type, control.tools ?? project.tools ?? (await defaultChoices(project.type, connections.map((c) => c.kind))), connections);
+        let choices = fit.choices;
+        if (fit.dropped.length) log(`Left out (they do not fit this project, or need a connection it does not have): ${fit.dropped.join(", ")}`);
         // Load and attack tests run only when someone starts the test, never on the schedule.
         if (run.trigger === "schedule" && choices.some((c) => toolById(c.id)?.safety === "permission")) {
           choices = choices.filter((c) => toolById(c.id)?.safety !== "permission");
           log("Load and attack tools are left out of scheduled tests: start a test by hand to run them");
-        }
-        // Each connection with its checks on adds its own read-only check tool.
-        for (const c of connections) {
-          const id = toolForKind[c.kind];
-          if (c.checks && toolById(id)?.products.includes(project.type) && !choices.some((x) => x.id === id)) choices.push({ id });
         }
         if (tunnel) {
           // The outside tools cannot use the tunnel: on this server the client's localhost is our own.

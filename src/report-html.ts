@@ -3,7 +3,7 @@ import path from "node:path";
 import { chromium } from "playwright";
 import { bugList, CATEGORY_NAME, compareRuns, effectiveScore, falseAlarms, partialAreas, plainText, type Bug } from "./bugs.js";
 import { handbookReport } from "./handbook.js";
-import { checkOutcomes, notConnectedWhy, OUTCOME_LABEL, type Outcome } from "./outcomes.js";
+import { checkOutcomes, notConnectedWhy, OUTCOME_LABEL, ranLine, type Outcome } from "./outcomes.js";
 import { plainSummary, topFixes } from "./priority.js";
 import { groupFindings } from "./group.js";
 import type { SiteSnapshot } from "./history.js";
@@ -74,7 +74,7 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e3e7ed;
 .shot{max-width:100%;max-height:180px;border:1px solid #e3e7ed;border-radius:4px;margin-top:6px}.shot.phone{max-height:300px;max-width:150px}
 .partlist{margin:4px 0 4px 16px;padding:0;font-size:11.5px}.raw{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:10.5px;white-space:pre-wrap;word-break:break-all;background:#f6f8fa;border-radius:4px;padding:6px 8px;margin:4px 0}
 .trend{display:flex;align-items:center;gap:8px;font-size:11.5px;color:#3c4654;margin:4px 0}.minor td{padding:4px 6px}.minor .one{font-size:11.5px;color:#3c4654}
-.small-box{border:1px dashed #cbd2db;border-radius:8px;padding:8px 12px;font-size:11.5px;color:#3c4654}.small-box ul{margin:4px 0 0 16px;padding:0}
+.small-box{border:1px dashed #cbd2db;border-radius:8px;padding:8px 12px;font-size:11.5px;color:#3c4654}.ranline{margin:0 0 4px;font-size:12.5px;color:#1f2733}.small-box ul{margin:4px 0 0 16px;padding:0}
 .st.fails{color:#dc2626;font-weight:700}.st.passes{color:#16a34a}.st.manual{color:#5f6b7a}.st.not-tested{color:#ca8a04}
 .page{page-break-before:always}tr{page-break-inside:avoid}footer{margin-top:30px;color:#5f6b7a;font-size:11px;border-top:1px solid #e3e7ed;padding-top:8px}
 @media (max-width:640px){body{padding:16px}.sevs{grid-template-columns:repeat(2,1fr)}.ea,.ea.three{grid-template-columns:1fr}header{flex-direction:column;align-items:flex-start;gap:8px}}
@@ -143,7 +143,7 @@ export function notTestedBox(r: NonNullable<Run["result"]>): string {
     const why = notConnectedWhy(o.why ?? "");
     optionalKinds.set(why, [...(optionalKinds.get(why) ?? []), o.name]);
   }
-  return `<div class="small-box"><b>${outcomes.list.length} checks</b> were switched on for this test (a check is one of the tool's own tests or outside tools; each is counted once): <b>${outcomes.counts.passed} passed</b> (ran, found nothing) · <b>${outcomes.counts.failed} found bugs</b> (the bugs above) · <b>${notTested.length} could not test</b> (should have run but could not; reasons below) · <b>${optional.length} not connected</b> (optional: they need a connection or permission the project does not have, so they never make a score partial) · <b>${notApplicable.length} not applicable</b> (do not fit this site).
+  return `<div class="small-box"><p class="ranline"><b>${esc(ranLine(outcomes.counts))}.</b> A check that does not fit this site says "Not applicable": it is not a bug and does not count in the score.</p><b>${outcomes.list.length} checks</b> were switched on for this test (a check is one of the tool's own tests or outside tools; each is counted once): <b>${outcomes.counts.passed} passed</b> (ran, found nothing) · <b>${outcomes.counts.failed} found bugs</b> (the bugs above) · <b>${notTested.length} could not test</b> (should have run but could not; reasons below) · <b>${optional.length} not connected</b> (optional: they need a connection or permission the project does not have, so they never make a score partial) · <b>${notApplicable.length} not applicable</b> (do not fit this site).
 ${notTested.length ? `<div><b>Could not test (${notTested.length})</b><ul>${reasons(notTested)}</ul></div>` : ""}
 ${optional.length ? `<div><b>Not connected, optional (${optional.length})</b><ul>${[...optionalKinds.entries()].map(([why, names]) => `<li><b>${esc(names.slice(0, 4).join(", "))}${names.length > 4 ? ` and ${names.length - 4} more` : ""}</b>: ${esc(why)}</li>`).join("")}</ul></div>` : ""}
 ${notApplicable.length ? `<div class="muted">Not applicable (${notApplicable.length}): ${esc(notApplicable.slice(0, 12).map((o) => o.name).join(", "))}${notApplicable.length > 12 ? ` and ${notApplicable.length - 12} more` : ""}.</div>` : ""}
@@ -232,7 +232,7 @@ ${capLine}
 <p class="muted"><b>How the score works:</b> each area starts at 100. Every distinct bug takes points off once, whatever the number of pages it is on: Critical 25, High 10, Medium 4, Low 1, from half for one page up to the full amount when it is on every page. The overall score is the average of the areas that could be tested, and a verified Critical bug (re-tested, high confidence) caps it at 69. Results that depend on the test machine are shown but not counted.${partial.size ? ` "Partial" means some checks of that area should have run but could not (see "What was not tested"); optional connections never make a score partial.` : ""}</p>
 <h2>Bugs found</h2>
 <div class="sevs">${(["critical", "high", "medium", "low"] as const).map((s) => `<div class="sevbox ${s}"><b>${count[s]}</b>${SEV_WORD[s]}</div>`).join("")}</div>
-<p>${r.pages.length} ${isWeb ? "pages" : "items"} tested · <b>${bugs.length} bug${bugs.length === 1 ? "" : "s"}</b>, each counted once with the pages it is on${since}.</p>
+<p>${r.pages.length} ${isWeb ? "pages" : "items"} tested · ${esc(ranLine(outcomes.counts))} · <b>${bugs.length} bug${bugs.length === 1 ? "" : "s"}</b>, each counted once with the pages it is on${since}.</p>
 <h2>In short</h2><p>${esc(run.ai?.summary ?? plainSummary(r, isWeb ? "page" : "item", notTested.length))}</p>
 ${top ? `<h2>Fix these 5 first</h2><ol class="top">${top}</ol>` : ""}
 ${fixed.length ? `<p class="muted"><b>Fixed since the last test (${fixed.length}):</b> ${fixed.slice(0, 10).map((f) => `${esc(plainText(f.title))} (${esc(f.id)})`).join("; ")}${fixed.length > 10 ? ` and ${fixed.length - 10} more` : ""}</p>` : ""}

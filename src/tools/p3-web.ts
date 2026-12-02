@@ -190,7 +190,9 @@ export const webrtcTool: Tool = {
     } finally {
       await browser.close().catch(() => {});
     }
-    return { findings, summary: [mediaPages ? `${mediaPages} page(s) with media, ${findings.length} issue(s)` : "No audio/video found on sampled pages"], tested: `${checked.length} pages`, checked };
+    // No audio, video or live call on the pages: the check does not apply (never a pass that proves nothing).
+    if (!mediaPages && checked.length) throw new Error(`Not applicable: no audio, video or live call was found on the ${checked.length} page${checked.length === 1 ? "" : "s"} checked.`);
+    return { findings, summary: [`${mediaPages} page(s) with media, ${findings.length} issue(s)`], tested: `${checked.length} pages`, checked };
   },
 };
 

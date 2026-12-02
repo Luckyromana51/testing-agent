@@ -6,6 +6,8 @@ import { checkProof, hasPermission, permitFor, PERMISSION_KINDS, type Permission
 import { moduleOn, MODULES } from "../modules.js";
 import { finding } from "../runner/finding.js";
 import { scoreFindings } from "../runner/score.js";
+import type { ConnectionKind } from "../connections/types.js";
+import { onByDefault } from "./defaults.js";
 import type { AgentStat, AppJourney, Category, Finding, Login, ProductType, ProjectTarget, ScanResult } from "../types.js";
 import { redact } from "../vault.js";
 import { byoTool } from "./byo.js";
@@ -278,12 +280,35 @@ export function cleanChoices(product: ProductType, input: unknown, permissions?:
  * The tools a test runs when the tester did not choose: every safe tool for the product that is
  * installed. DEFAULT_TOOLS=none in .env turns this off (the tool tabs still work).
  */
-export async function defaultChoices(product: ProductType): Promise<ToolChoice[]> {
+export async function defaultChoices(product: ProductType, connections: ConnectionKind[] = []): Promise<ToolChoice[]> {
   if (process.env.DEFAULT_TOOLS === "none") return [];
   const status = await toolStatus();
   return toolsFor(product)
-    .filter((t) => t.safety === "safe" && !t.needsMac && !t.needsDevice && !t.needsConnection && status[t.id] === null && !t.manual && !(t.options ?? []).some((o) => o.required))
+    .filter((t) => onByDefault(t, product, { ready: status[t.id] === null, connections }))
     .map((t) => ({ id: t.id }));
+}
+
+/**
+ * The tools a test really runs (Lucky, December 2026): only those for the project's type; a check
+ * that reads a client system only when the project has that connection, and then by itself, even
+ * when the saved list does not name it (its connection's "checks" switch turns it off).
+ */
+export function fitChoices(product: ProductType, choices: ToolChoice[], connections: { kind: ConnectionKind; checks: boolean }[]): { choices: ToolChoice[]; dropped: string[] } {
+  const kinds = connections.map((c) => c.kind);
+  const dropped: string[] = [];
+  const out: ToolChoice[] = [];
+  for (const c of choices) {
+    const t = toolById(c.id);
+    if (!t) continue;
+    if (!t.products.includes(product) || (t.needsConnection && !kinds.includes(t.needsConnection))) dropped.push(t.name);
+    else out.push(c);
+  }
+  for (const c of connections.filter((x) => x.checks)) {
+    for (const t of TOOLS.filter((x) => x.needsConnection === c.kind && onByDefault(x, product, { ready: true, connections: [c.kind] }))) {
+      if (!out.some((x) => x.id === t.id)) out.push({ id: t.id });
+    }
+  }
+  return { choices: out, dropped };
 }
 
 export interface ToolRunInput {

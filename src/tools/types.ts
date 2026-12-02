@@ -44,6 +44,11 @@ export interface ToolInfo {
   /** What it adds to the platform's own checks, as short lines. */
   checks: string[];
   products: ProductType[];
+  /**
+   * The project types it is switched on for by default (Lucky, December 2026). Not set: every type in
+   * products, unless it is manual. For the other types in products it can still be switched on by hand.
+   */
+  defaultFor?: ProductType[];
   /** The score category its findings count towards. */
   category: Category;
   safety: ToolSafety;

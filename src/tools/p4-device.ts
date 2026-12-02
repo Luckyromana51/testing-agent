@@ -166,6 +166,7 @@ export const deviceMatrixTool: Tool = {
     "Runs the site through watch, Android TV, Android Auto, kiosk/POS and IoT-panel screen profiles in bundled Chromium — no paid device farm. Checks the layout fits each screen, controls are big enough, and (on TV/Auto, which use a remote) that focus is visible. For native Wear/TV apps, stand up the free Android SDK emulators and use the Appium tool; this covers the web/webview side on our own servers.",
   checks: ["Fits watch/TV/Auto/kiosk/IoT screen sizes", "Tap/focus targets large enough", "Visible focus for remote/D-pad navigation (TV, Auto)"],
   products: ["website", "ecommerce", "webapp", "saas", "crm"],
+  defaultFor: ["ecommerce"],
   options: [
     {
       id: "devices",
@@ -182,7 +183,6 @@ export const deviceMatrixTool: Tool = {
   ],
   category: "mobile",
   safety: "safe",
-  manual: true,
   takes: "a few minutes",
   licence: "GLV's own",
   homepage: "https://playwright.dev/docs/emulation",
@@ -263,12 +263,27 @@ export interface GameMetrics {
 /** Judges a game's runtime metrics. Pure, for tests. */
 export function gameProblems(m: GameMetrics): { rule: string; severity: Severity; title: string; detail: string }[] {
   const out: { rule: string; severity: Severity; title: string; detail: string }[] = [];
-  if (!m.hasCanvas) out.push({ rule: "game:no-canvas", severity: "low", title: "No game canvas found", detail: "No <canvas> was detected on the page, so this does not look like a canvas/WebGL game. If the game loads later, point the tool at the page after it starts." });
   const fp = fpsProblem(m.fps);
   if (fp) out.push(fp);
   if (m.webglLost) out.push({ rule: "game:webgl-lost", severity: "high", title: "WebGL context was lost", detail: "The WebGL context was reported lost, which blanks or freezes the game. Handle the webglcontextlost/restored events and recreate GPU resources, and reduce memory pressure." });
   if (m.jsErrors > 0) out.push({ rule: "game:js-errors", severity: "medium", title: `${m.jsErrors} JavaScript error(s) during play`, detail: `${m.jsErrors} error(s) were thrown while the game ran, which can break input or rendering. Open the console and fix the first error.` });
   return out;
+}
+
+/** What the page holds that could be a game: a known game engine, and its canvases. */
+export interface CanvasSignals {
+  engine: string | null;
+  canvases: { width: number; height: number; chart: boolean }[];
+}
+
+/**
+ * Whether the page holds a game (Lucky, December 2026: "No game canvas found" was reported on a
+ * normal website): a known game engine, or a large canvas that is not a chart. A small decorative
+ * canvas or a chart is not a game, so the check does not apply. Pure, for tests.
+ */
+export function findGame(s: CanvasSignals): boolean {
+  if (s.engine) return true;
+  return s.canvases.some((c) => !c.chart && c.width >= 300 && c.height >= 200);
 }
 
 export const gameTestTool: Tool = {
@@ -279,9 +294,10 @@ export const gameTestTool: Tool = {
     "Loads an HTML5 / canvas / WebGL game in bundled Chromium and measures how it actually runs: frame rate over a few seconds, whether the WebGL context stays healthy, and whether it throws errors while a few keypresses are sent. For browser-based games — a free, in-house smoke test, not a full game-QA suite.",
   checks: ["Measures canvas frame rate", "Checks WebGL context health", "Catches JavaScript errors during play"],
   products: ["website", "webapp"],
+  // A company website is not a game: off by default there, and it skips itself when no <canvas> game is found.
+  defaultFor: ["webapp"],
   category: "performance",
   safety: "safe",
-  manual: true,
   takes: "about a minute",
   licence: "GLV's own",
   homepage: "https://developer.mozilla.org/docs/Games",
@@ -300,6 +316,35 @@ export const gameTestTool: Tool = {
       let jsErrors = 0;
       page.on("pageerror", () => jsErrors++);
       await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
+      // Games often draw their canvas once the page has loaded: wait for that, then look before playing.
+      await page.waitForLoadState("load", { timeout: 10_000 }).catch(() => {});
+      const signals = (await page.evaluate(() => {
+        const w = window as unknown as Record<string, unknown>;
+        const engines: [string, unknown][] = [
+          ["Phaser", w.Phaser],
+          ["PixiJS", w.PIXI],
+          ["Unity", w.createUnityInstance ?? w.unityInstance ?? w.UnityLoader],
+          ["Godot", w.Godot ?? (w.Engine && (w.Engine as { prototype?: { startGame?: unknown } }).prototype?.startGame)],
+          ["Cocos", w.cc && (w.cc as { game?: unknown }).game],
+          ["Babylon.js", w.BABYLON],
+          ["PlayCanvas", w.pc && (w.pc as { Application?: unknown }).Application],
+          ["Construct", w.cr_getC3Runtime ?? w.c2_runtime],
+          ["Kaboom", w.kaboom],
+        ];
+        const engine = engines.find(([, v]) => Boolean(v))?.[0] ?? null;
+        const chartLib = Boolean(w.Chart || w.echarts || w.ApexCharts || w.Highcharts);
+        const canvases = Array.from(document.querySelectorAll("canvas")).map((c) => {
+          const r = c.getBoundingClientRect();
+          const chart = chartLib || Boolean(c.closest("[class*=chart i],[id*=chart i],[class*=graph i]"));
+          return { width: r.width, height: r.height, chart };
+        });
+        return { engine, canvases };
+      })) as CanvasSignals;
+      if (!findGame(signals)) {
+        await context.close();
+        const why = signals.canvases.length ? "the page has only a small or chart canvas, not a game" : "no <canvas> game was found on the page";
+        throw new Error(`Not applicable: ${why}, so the game check did not run.`);
+      }
       await page.keyboard.press("ArrowRight").catch(() => {});
       await page.keyboard.press("Space").catch(() => {});
       const measured = (await page.evaluate(async () => {
@@ -327,6 +372,8 @@ export const gameTestTool: Tool = {
     } finally {
       await browser.close();
     }
+    // The game removed its canvas while it ran: still nothing to judge, never a bug.
+    if (!m.hasCanvas) throw new Error("Not applicable: no <canvas> game was found on the page, so the game check did not run.");
     // Frame rate depends on the machine that draws it: the test server has no graphics card (Lucky saw 16 fps, then 5 fps).
     const findings: ToolFinding[] = gameProblems(m).map((p) => ({ category: p.rule === "game:low-fps" ? "performance" : "functional", rule: p.rule, severity: p.severity, title: p.title, detail: p.detail, pageUrl: url, key: p.rule, ...(ENV_DEPENDENT.test(p.rule) ? { envDependent: true, confidence: "low" as const } : {}) }));
     ctx.log(`Game: canvas=${m.hasCanvas}, ~${Math.round(m.fps)}fps, ${findings.length} issue(s)`);

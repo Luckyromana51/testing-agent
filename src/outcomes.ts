@@ -59,6 +59,19 @@ export function checkOutcomes(result: Pick<ScanResult, "agentStats" | "tools" | 
   return { list: unique, counts };
 }
 
+/**
+ * The one-line count for the report (Lucky, December 2026): "X checks ran, Y skipped (not
+ * applicable)", then any that could not test or need an optional connection.
+ */
+export function ranLine(counts: Record<Outcome, number>): string {
+  const ran = counts.passed + counts.failed;
+  const extra = [
+    counts["could-not-test"] ? `${counts["could-not-test"]} could not test` : "",
+    counts["not-connected"] ? `${counts["not-connected"]} not connected (optional)` : "",
+  ].filter(Boolean);
+  return `${ran} check${ran === 1 ? "" : "s"} ran, ${counts["not-applicable"]} skipped (not applicable)${extra.length ? `, ${extra.join(", ")}` : ""}`;
+}
+
 export const OUTCOME_LABEL: Record<Outcome, string> = { passed: "Passed", failed: "Failed", "could-not-test": "Could not test", "not-connected": "Not connected (optional)", "not-applicable": "Not applicable" };
 
 /** The reason for an optional check, said plainly: what to connect, not an error. */
