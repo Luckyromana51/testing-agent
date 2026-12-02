@@ -83,7 +83,28 @@ export const COMPONENTS_JS = `(function () {
   var banners = document.querySelectorAll("[id*=cookie i], [class*=cookie i], [id*=consent i], [class*=consent i], [aria-label*=cookie i], #onetrust-banner-sdk, #CybotCookiebotDialog, .cky-consent-container");
   for (var m = 0; m < banners.length; m++) { if (shown(banners[m]) && /accept|agree|allow|reject|decline|got it|ok/i.test(banners[m].innerText || "")) { add("cookie-banner", banners[m], "Cookie banner"); break; } }
   var chat = document.querySelector("iframe[src*=tawk], iframe[title*=chat i], #tidio-chat, #crisp-chatbox, .intercom-launcher, #hubspot-messages-iframe-container, [id*=chat-widget i], [class*=chat-widget i], a[href*='wa.me/'], a[href*='api.whatsapp.com']");
-  if (chat) add("chat-widget", chat, chat.tagName === "A" ? "WhatsApp chat button" : "Chat widget", chat.tagName === "A" ? { href: chat.getAttribute("href") || "" } : {});
+  if (!chat) {
+    // The site's own chat button ("Chat with us", a ?contact=chat link).
+    for (var ch = 0; ch < clickable.length; ch++) {
+      var cb = clickable[ch];
+      if (!shown(cb)) continue;
+      var cl = (txt(cb) + " " + (cb.getAttribute("aria-label") || "")).toLowerCase();
+      if (/\\b(chat with us|live chat|start (a )?chat|chat now|open chat|chat)\\b/.test(cl) && cl.length < 40 || /[?&]contact=chat\\b/.test(cb.getAttribute("href") || "")) { chat = cb; break; }
+    }
+  }
+  if (chat) add("chat-widget", chat, chat.tagName === "A" && /wa\\.me|whatsapp/.test(chat.getAttribute("href") || "") ? "WhatsApp chat button" : "Chat widget", chat.tagName === "A" ? { href: chat.getAttribute("href") || "" } : {});
+
+  // Booking a meeting, a call or a demo (Calendly, Cal.com, HubSpot meetings or the site's own page).
+  for (var bk = 0; bk < clickable.length; bk++) {
+    var bb = clickable[bk];
+    if (!shown(bb)) continue;
+    var bt = txt(bb).toLowerCase();
+    var bh = bb.getAttribute("href") || "";
+    if ((/\\b(book|schedule)\\b.{0,20}\\b(meeting|call|demo|consultation|appointment|session|slot)\\b|\\bbook now\\b/.test(bt) && bt.length < 60) || /calendly\\.com|cal\\.com\\/|hubspot\\.com\\/meetings|youcanbook\\.me|tidycal\\.com|zcal\\.co|calendar\\.app\\.google/.test(bh)) {
+      add("booking", bb, "Booking: " + (txt(bb) || bh), { href: bh });
+      break;
+    }
+  }
 
   // Media and embeds.
   var vids = document.querySelectorAll("video"); for (var v = 0; v < vids.length && v < 3; v++) add("video", vids[v], "Video");
@@ -114,7 +135,17 @@ export const COMPONENTS_JS = `(function () {
   }
   if (best) add("main-cta", best, "Main button: " + txt(best), { top: Math.round(best.getBoundingClientRect().top) });
   var nav = document.querySelector("header nav, nav, [role=navigation]");
-  if (nav) add("nav", nav, "Menu with " + nav.querySelectorAll("a").length + " link(s)", { links: nav.querySelectorAll("a").length });
+  if (nav) {
+    // The menu's own links that a visitor can see and click (same site, not "#"), for the menu task.
+    var items = [], navLinks = nav.querySelectorAll("a[href]");
+    for (var ni = 0; ni < navLinks.length && items.length < 6; ni++) {
+      var na = navLinks[ni], nh = na.getAttribute("href") || "";
+      if (!shown(na) || !txt(na) || /^(#|javascript:|mailto:|tel:)/i.test(nh)) continue;
+      try { if (new URL(na.href).origin !== location.origin || new URL(na.href).pathname === location.pathname) continue; } catch (e) { continue; }
+      items.push(txt(na).replace(/[|\\n]/g, " ") + "|" + nh);
+    }
+    add("nav", nav, "Menu with " + navLinks.length + " link(s)", { links: navLinks.length, items: items.join("\\n") });
+  }
 
   var h1 = document.querySelector("h1");
   return { components: out, heading: txt(h1) || document.title, excerpt: body.replace(/\\s+/g, " ").slice(0, 600), links: Array.from(document.querySelectorAll("a[href]")).map(function (l) { return l.href; }).filter(function (u) { return u.indexOf(location.origin) === 0; }).slice(0, 300) };

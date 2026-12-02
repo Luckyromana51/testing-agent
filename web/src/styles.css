@@ -6731,10 +6731,8 @@ code {
 .change-tag.still { border-color: var(--border-strong); color: var(--muted); }
 .change-tag.env { border-color: #7c3aed; color: #7c3aed; }
 .bug-shot.phone { max-height: 520px; max-width: 260px; }
-.bug-parts { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-.bug-parts th, .bug-parts td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
-.bug-parts th { color: var(--muted); font-size: 11px; text-transform: uppercase; }
+.bug-parts { margin: 6px 0 6px 18px; padding: 0; font-size: 12.5px; overflow-wrap: anywhere; }
+.bug-parts li { margin: 2px 0; }
 @media (max-width: 860px) {
   .exp-act.three { grid-template-columns: 1fr; }
-  .bug-parts { display: block; overflow-x: auto; }
 }

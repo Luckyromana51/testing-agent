@@ -45,6 +45,8 @@ export const FAMILIES: { key: string; title: string; rules: RegExp; titles?: Reg
   { key: "contrast", title: "Some text has too little contrast to read easily", rules: /^(low-contrast|axe:color-contrast|device:low-contrast)$/ },
   { key: "focus-visible", title: "Keyboard users cannot see which item is selected", rules: /^(a11y:focus-not-visible|screen:no-focus)$/ },
   { key: "small-text", title: "Text is too small to read on a phone", rules: /^(mobile-small-text|a11y2:tiny-font)$/ },
+  // Round 4 (Lucky, 2 December 2026): the missing items of one privacy notice are one bug, not six.
+  { key: "privacy-notice", title: "The privacy notice is missing items India's DPDP Act asks for", rules: /^dpdp:(notice-no-.+|notice-gdpr-only|notice-too-long|english-only)$/ },
 ];
 
 /** The family a finding belongs to, if any. AI-review titles join a family by their wording. */

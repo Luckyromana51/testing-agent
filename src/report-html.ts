@@ -20,6 +20,11 @@ import { wcagReport } from "./wcag.js";
 const esc = (s: unknown) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
+const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
+const firstOf = (s: string) => {
+  const m = /^(.{20,260}?[.!?])(\s|$)/.exec(s);
+  return m ? m[1] : s;
+};
 const LABEL: Record<Category, string> = CATEGORY_NAME;
 const tone = (s: number) => (s >= 90 ? "#16a34a" : s >= 70 ? "#ca8a04" : "#dc2626");
 const SEV_WORD = { critical: "Critical", high: "High", medium: "Medium", low: "Low" } as const;
@@ -66,7 +71,9 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e3e7ed;
 .mini-ea{font-size:11.5px;margin:3px 0}.mini-ea span{display:block}.parts{margin:6px 0;font-size:11.5px}.parts th{font-size:10px}
 .tag.still{border-color:#64748b;color:#475569}.tag.env{border-color:#7c3aed;color:#6d28d9}
 .capline{background:#fff7ed;border:1px solid #fdba74;border-radius:6px;padding:6px 10px}
-.shot{max-width:100%;max-height:260px;border:1px solid #e3e7ed;border-radius:4px;margin-top:6px}.shot.phone{max-height:420px;max-width:240px}
+.shot{max-width:100%;max-height:180px;border:1px solid #e3e7ed;border-radius:4px;margin-top:6px}.shot.phone{max-height:300px;max-width:150px}
+.partlist{margin:4px 0 4px 16px;padding:0;font-size:11.5px}.raw{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:10.5px;white-space:pre-wrap;word-break:break-all;background:#f6f8fa;border-radius:4px;padding:6px 8px;margin:4px 0}
+.trend{display:flex;align-items:center;gap:8px;font-size:11.5px;color:#3c4654;margin:4px 0}.minor td{padding:4px 6px}.minor .one{font-size:11.5px;color:#3c4654}
 .small-box{border:1px dashed #cbd2db;border-radius:8px;padding:8px 12px;font-size:11.5px;color:#3c4654}.small-box ul{margin:4px 0 0 16px;padding:0}
 .st.fails{color:#dc2626;font-weight:700}.st.passes{color:#16a34a}.st.manual{color:#5f6b7a}.st.not-tested{color:#ca8a04}
 .page{page-break-before:always}tr{page-break-inside:avoid}footer{margin-top:30px;color:#5f6b7a;font-size:11px;border-top:1px solid #e3e7ed;padding-top:8px}
@@ -83,19 +90,22 @@ function eaBoxes(b: Bug): string {
   return `<div class="ea${b.measured ? " three" : ""}"><div><b>Expected</b><br>${esc(b.expected)}</div><div class="act"><b>Actual</b><br>${esc(b.actual)}</div>${b.measured ? `<div class="meas"><b>Measured</b><br>${esc(b.measured)}</div>` : ""}</div>`;
 }
 
+/** The parts of a joined bug, one line each. The bug's one "Should be" is in its Expected box; a part adds only its own short target. */
 const partsTable = (b: Bug) =>
   b.parts?.length
-    ? `<table class="parts"><tr><th>What was checked</th><th>Measured or found</th><th>Should be</th><th>Pages</th></tr>${b.parts.map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.value)}</td><td>${esc(p.expected ?? "")}</td><td>${p.pages}</td></tr>`).join("")}</table>`
+    ? `<ul class="partlist">${b.parts
+        .map((p) => `<li><b>${esc(p.name)}</b>: ${esc(cut(p.value.replace(/\.$/, ""), 140))}${p.expected && p.expected.length <= 40 && !b.expected.includes(p.expected) ? ` <span class="muted">(should be ${esc(p.expected)})</span>` : ""}${p.pages > 1 ? ` <span class="muted">· ${p.pages} pages</span>` : ""}</li>`)
+        .join("")}</ul>`
     : "";
 
 const tags = (b: Bug) =>
-  `${b.change && b.change !== "still" ? `<span class="tag ${b.change === "new" ? "new" : "back"}">${CHANGE_WORD[b.change]}</span>` : b.change === "still" ? '<span class="tag still">Still open</span>' : ""}${b.quickWin ? '<span class="tag">Quick win</span>' : ""}${b.envDependent ? '<span class="tag env">Environment dependent</span>' : ""}${b.underLoad ? '<span class="tag env">Measured under load</span>' : ""}`;
+  `${b.change && b.change !== "still" ? `<span class="tag ${b.change === "new" ? "new" : "back"}">${CHANGE_WORD[b.change]}</span>` : b.change === "still" ? '<span class="tag still">Still open</span>' : ""}${b.quickWin ? '<span class="tag">Quick win</span>' : ""}${b.envDependent ? '<span class="tag env">Environment dependent</span>' : ""}${b.underLoad ? '<span class="tag env">Measured under load</span>' : ""}${b.openRuns ? `<span class="tag still">Open for ${b.openRuns} runs</span>` : ""}`;
 
-function bugBlock(b: Bug, dir?: string): string {
-  const pic = inline(dir, b.screenshot);
+function bugBlock(b: Bug, dir?: string, picture = true): string {
+  const pic = picture ? inline(dir, b.screenshot) : null;
   const caption = b.screenshotKind === "bug" ? `Picture of the bug (${VIEW_WORD[b.view ?? "desktop"]}), the problem outlined in red` : `The page where it was found (${VIEW_WORD[b.view ?? "desktop"]})`;
   const showFound = b.found && !b.measured && !b.parts && !b.actual.includes(b.found.split("\n")[0]);
-  return `<div class="bug ${b.severity}"><div><span class="sev ${b.severity}">${SEV_WORD[b.severity]}</span> <b>${esc(b.title)}</b>${tags(b)} <span class="muted">${esc(b.id)}${b.ref ? ` · ${esc(b.ref)}` : ""}</span></div>
+  return `<div class="bug ${b.severity}"><div><span class="sev ${b.severity}">${SEV_WORD[b.severity]}</span> <b>${esc(b.title)}</b>${tags(b)} <span class="muted">${esc(b.id)}</span></div>
 <p class="muted"><b>Where:</b> ${pageLinks(b.pages)}</p>
 <p>${esc(b.why)}</p>
 <b>Steps to see it</b><ol>${b.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>
@@ -140,6 +150,25 @@ ${notApplicable.length ? `<div class="muted">Not applicable (${notApplicable.len
 </div>`;
 }
 
+
+/** The score over the last tests of the site, oldest first, as a small line and numbers. */
+export function scoreTrend(earlier: (Run | SiteSnapshot)[], now: number): string {
+  const past = earlier
+    .map((e) => ("bugs" in e ? e.score : e.result?.overallScore))
+    .filter((x): x is number => typeof x === "number")
+    .slice(0, 7)
+    .reverse();
+  if (!past.length) return "";
+  const all = [...past, now];
+  const w = 120;
+  const h = 26;
+  const lo = Math.min(...all) - 2;
+  const hi = Math.max(...all) + 2;
+  const pts = all.map((v, i) => `${((i / (all.length - 1)) * (w - 6) + 3).toFixed(1)},${(h - 3 - ((v - lo) / (hi - lo || 1)) * (h - 6)).toFixed(1)}`).join(" ");
+  const diff = now - past[past.length - 1];
+  return `<div class="trend"><svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Score trend"><polyline fill="none" stroke="#2563eb" stroke-width="2" points="${pts}"/></svg><span><b>Score trend</b> over the last ${all.length} tests: ${all.join(" → ")} (${diff > 0 ? `up ${diff}` : diff < 0 ? `down ${-diff}` : "no change"} since the last test).</span></div>`;
+}
+
 export function reportHtml(run: Run, projectName: string, brand = process.env.REPORT_BRAND || "GLV Infotech Solutions", opts: ReportOptions = {}): string {
   const r = run.result!;
   const issues = opts.issues ?? [];
@@ -164,7 +193,7 @@ export function reportHtml(run: Run, projectName: string, brand = process.env.RE
     .join("");
   const capping = bugs.filter((b) => b.severity === "critical" && (b.confidence ?? "high") === "high");
   const capLine = shown.cap
-    ? `<p class="capline"><b>Score ${shown.cap.score}, capped to ${shown.overall}</b> because of ${capping.length || shown.cap.by.length} verified Critical bug${(capping.length || shown.cap.by.length) === 1 ? "" : "s"} (${esc((capping.length ? capping.map((b) => `${b.ref ?? b.id}: ${b.title}`) : shown.cap.by).slice(0, 3).join("; "))}). Fix ${(capping.length || shown.cap.by.length) === 1 ? "it" : "them"}, or mark ${(capping.length || shown.cap.by.length) === 1 ? "it" : "them"} as a false alarm, and the score goes back to ${shown.cap.score}.</p>`
+    ? `<p class="capline"><b>Score ${shown.cap.score}, capped to ${shown.overall}</b> because of ${capping.length || shown.cap.by.length} verified Critical bug${(capping.length || shown.cap.by.length) === 1 ? "" : "s"} (${esc((capping.length ? capping.map((b) => `${b.id}: ${b.title}`) : shown.cap.by).slice(0, 3).join("; "))}). Fix ${(capping.length || shown.cap.by.length) === 1 ? "it" : "them"}, or mark ${(capping.length || shown.cap.by.length) === 1 ? "it" : "them"} as a false alarm, and the score goes back to ${shown.cap.score}.</p>`
     : "";
   const lastDate = earlier[0] ? new Date("at" in earlier[0] ? earlier[0].at : earlier[0].createdAt).toLocaleDateString("en-IN", { dateStyle: "medium" }) : "";
   const since = cmp
@@ -176,17 +205,29 @@ export function reportHtml(run: Run, projectName: string, brand = process.env.RE
       return `<li><b>${esc(b?.title ?? t.group.first.title)}</b> <span class="sev ${t.group.severity}">${t.group.severity}</span>${b?.quickWin ? ' <span class="muted">quick win</span>' : ""}<div class="muted">${esc(b?.why ?? t.why)} · ${t.group.pages.length} page${t.group.pages.length === 1 ? "" : "s"}</div></li>`;
     })
     .join("");
+  // Medium and Low: one compact row each (what is wrong, what it should be, the first step of the fix).
+  // Their full cards, with steps, are in the appendix.
   const minorRows = minor
     .map(
       (b) =>
-        `<tr><td><span class="sev ${b.severity}">${SEV_WORD[b.severity]}</span></td><td><b>${esc(b.title)}</b>${tags(b)} <span class="muted">${esc(b.id)}</span><div class="muted"><b>Steps:</b> ${b.steps.map((s, i) => `${i + 1}. ${esc(s)}`).join(" ")}</div><div class="mini-ea"><span><b>Expected:</b> ${esc(b.expected)}</span> <span><b>Actual:</b> ${esc(b.actual)}</span>${b.measured ? ` <span><b>Measured:</b> ${esc(b.measured)}</span>` : ""}</div>${partsTable(b)}${b.envDependent ? `<div class="muted">${ENV_NOTE}</div>` : ""}<div class="muted"><b>How to fix:</b> ${esc(b.fix)}</div></td><td>${b.pages.length}</td><td>${b.effort === "minutes" ? "under 30 min" : b.effort === "hours" ? "a few hours" : "days"}</td></tr>`,
+        `<tr><td><span class="sev ${b.severity}">${SEV_WORD[b.severity]}</span></td><td><b>${esc(b.title)}</b>${tags(b)} <span class="muted">${esc(b.id)}</span><div class="one"><b>Should be:</b> ${esc(cut(b.expected, 160))}${b.measured ? ` <b>Measured:</b> ${esc(cut(b.measured, 90))}` : ""}</div><div class="one"><b>Fix:</b> ${esc(cut(firstOf(b.fix), 200))}</div></td><td>${b.pages.length}</td><td>${b.effort === "minutes" ? "under 30 min" : b.effort === "hours" ? "a few hours" : "days"}</td></tr>`,
     )
     .join("");
+  const tester = (r.tools ?? []).find((t) => t.id === "ai-tester");
+  const tasks = (tester?.tasks ?? []).filter((t) => t.status !== "skipped");
+  const TASK_WORD = { passed: "✓ Passed", failed: "✗ Failed", blocked: "Could not test", skipped: "Skipped" } as const;
+  const taskRows = tasks
+    .slice(0, 12)
+    .map((t) => `<tr><td>${esc(t.title)}</td><td class="st ${t.status === "failed" ? "fails" : t.status === "passed" ? "passes" : "not-tested"}">${TASK_WORD[t.status]}</td><td>${t.steps}</td><td>${esc(cut(t.checked, 180))}</td></tr>`)
+    .join("");
+  const trend = scoreTrend(earlier, shown.overall);
+  const loaded = r.findings.filter((f) => f.underLoad && f.severity === "info").length;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(projectName)} test report</title>
 <style>${STYLE}</style></head><body>
 <header><div><div class="brand">${esc(brand)}</div><h1>${esc(projectName)}</h1><div class="muted">${esc(r.startUrl)} · tested ${esc(date)}</div></div>
 <div class="overall"><div><div class="big" style="color:${tone(shown.overall)}">${shown.overall}</div><div class="muted">overall score out of 100${partial.size ? " (partial)" : ""}</div></div></div></header>
 <div class="scores">${scoreCards}</div>
+${trend}
 ${capLine}
 <p class="muted"><b>How the score works:</b> each area starts at 100. Every distinct bug takes points off once, whatever the number of pages it is on: Critical 25, High 10, Medium 4, Low 1, from half for one page up to the full amount when it is on every page. The overall score is the average of the areas that could be tested, and a verified Critical bug (re-tested, high confidence) caps it at 69. Results that depend on the test machine are shown but not counted.${partial.size ? ` "Partial" means some checks of that area should have run but could not (see "What was not tested"); optional connections never make a score partial.` : ""}</p>
 <h2>Bugs found</h2>
@@ -197,22 +238,52 @@ ${top ? `<h2>Fix these 5 first</h2><ol class="top">${top}</ol>` : ""}
 ${fixed.length ? `<p class="muted"><b>Fixed since the last test (${fixed.length}):</b> ${fixed.slice(0, 10).map((f) => `${esc(plainText(f.title))} (${esc(f.id)})`).join("; ")}${fixed.length > 10 ? ` and ${fixed.length - 10} more` : ""}</p>` : ""}
 <h2>What was not tested</h2>
 ${notTestedBox(r)}
-<section class="page"><h2>Critical and High bugs</h2>${major.length ? major.map((b) => bugBlock(b, opts.artifactsDir)).join("") : "<p>No Critical or High bugs. 🎉</p>"}</section>
-<section class="page"><h2>Medium and Low bugs</h2>${minorRows ? `<p class="muted">"Quick win" means it usually takes under 30 minutes to fix. Each bug has its steps, what was expected, what the test saw and the measured value.</p><table><tr><th>Severity</th><th>Bug, how to see it and how to fix it</th><th>Pages</th><th>Effort</th></tr>${minorRows}</table>` : "<p>No Medium or Low bugs.</p>"}</section>
-<footer>Made by ${esc(brand)}. The full tables (testing types, WCAG 2.2, cookies, user journeys, picture changes) are in the appendix. Test run ${esc(run.id)}.</footer>
+${loaded ? `<p class="muted">${loaded} speed reading${loaded === 1 ? " was" : "s were"} taken while many pages loaded at once. ${loaded === 1 ? "It is" : "They are"} in the appendix for information only: the score and the severities use the pages measured on their own (3 runs each, the middle value).</p>` : ""}
+${taskRows ? `<h2>Tested like a human: the AI tester's tasks</h2><p class="muted">What the AI tester did on the site, like a visitor would. Each step has a picture in the appendix and in the online report.</p><table><tr><th>Task</th><th>Result</th><th>Steps</th><th>What was checked</th></tr>${taskRows}</table>${tasks.length > 12 ? `<p class="muted">And ${tasks.length - 12} more tasks in the online report.</p>` : ""}` : ""}
+<section><h2>Critical and High bugs</h2>${major.length ? major.map((b) => bugBlock(b, opts.artifactsDir)).join("") : "<p>No Critical or High bugs. 🎉</p>"}</section>
+<h2>Medium and Low bugs</h2>${minorRows ? `<p class="muted">"Quick win" means it usually takes under 30 minutes to fix. The full card of each bug (steps to see it, expected and actual, the raw tool output) is in the appendix.</p><table class="minor"><tr><th>Severity</th><th>Bug, what it should be and how to fix it</th><th>Pages</th><th>Effort</th></tr>${minorRows}</table>` : "<p>No Medium or Low bugs.</p>"}
+<footer>Made by ${esc(brand)}. The full bug cards, the raw tool output and the long tables (testing types, WCAG 2.2, cookies, user journeys, picture changes) are in the appendix. Test run ${esc(run.id)}.</footer>
 </body></html>`;
 }
 
 /** The appendix: the long tables that would make the short report hard to read. */
-export function appendixHtml(run: Run, projectName: string, brand = process.env.REPORT_BRAND || "GLV Infotech Solutions"): string {
+export function appendixHtml(run: Run, projectName: string, brand = process.env.REPORT_BRAND || "GLV Infotech Solutions", opts: ReportOptions = {}): string {
   const r = run.result!;
+  const issues = opts.issues ?? [];
+  const bugs = bugList(run, issues, opts.earlier ?? []);
+  const hidden = falseAlarms(issues);
+  const groups = new Map(groupFindings(r.findings.filter((f) => f.severity !== "info")).filter((g) => !hidden.has(g.key)).map((g) => [g.key, g] as const));
+  // Every bug's full card (the main report shows Medium and Low as one row each), and the raw tool output behind it.
+  const fullCards = bugs.filter((b) => b.severity === "medium" || b.severity === "low").map((b) => bugBlock(b, opts.artifactsDir, false)).join("");
+  const rawOf = (key: string) => {
+    const lines: string[] = [];
+    for (const f of groups.get(key)?.items ?? []) for (const l of (f.evidence ?? "").split("\n")) if (l.trim() && !lines.includes(l.trim())) lines.push(l.trim());
+    return lines;
+  };
+  const raw = bugs
+    .map((b) => ({ b, lines: rawOf(b.key) }))
+    .filter((x) => x.lines.length)
+    .map(({ b, lines }) => `<div><b>${esc(b.id)}</b> ${esc(b.title)}<div class="raw">${esc(lines.slice(0, 25).map((l) => (l.length > 300 ? `${l.slice(0, 299)}…` : l)).join("\n"))}${lines.length > 25 ? `\n… and ${lines.length - 25} more lines` : ""}</div></div>`)
+    .join("");
+  const loaded = r.findings
+    .filter((f) => f.underLoad && f.severity === "info")
+    .map((f) => `<tr><td>${esc(f.pageUrl)}</td><td>${esc(plainText(f.title))}</td></tr>`)
+    .join("");
+  const tester = (r.tools ?? []).find((t) => t.id === "ai-tester");
+  const TASK_WORD = { passed: "✓ Passed", failed: "✗ Failed", blocked: "Could not test", skipped: "Skipped" } as const;
+  const taskRows = (tester?.tasks ?? [])
+    .map((t) => {
+      const pic = inline(opts.artifactsDir, t.screenshot);
+      return `<tr><td>${esc(t.title)}</td><td class="st ${t.status === "failed" ? "fails" : t.status === "passed" ? "passes" : "not-tested"}">${TASK_WORD[t.status]}</td><td>${t.steps}</td><td>${esc(t.checked)}${pic ? `<br><img class="shot" src="${pic}" alt="Last step of ${esc(t.title)}">` : ""}</td></tr>`;
+    })
+    .join("");
   const isWeb = r.pages.length > 0 && /^https?:/.test(r.pages[0].url);
   const wcag = isWeb ? wcagReport(r) : null;
   const types = handbookReport(r, run.product ?? "website");
   const outcomes = checkOutcomes(r);
-  const TYPE_TEXT = { fails: "Failed", passes: "Passed", platform: "Passed (done by the platform)", "not-run": "Could not test", "not-connected": "Not connected (optional)", off: "Not part of this test", manual: "Needs a person" } as const;
+  const TYPE_TEXT = { fails: "Failed", passes: "Passed", platform: "Passed (done by the platform)", "not-run": "Could not test", "not-connected": "Not connected (optional)", "not-applicable": "Not applicable", off: "Not part of this test", manual: "Needs a person" } as const;
   const typeRows = types.rows
-    .map((t) => `<tr><td>${esc(t.section)}</td><td><b>${esc(t.name)}</b></td><td class="st ${t.status === "fails" ? "fails" : t.status === "passes" || t.status === "platform" ? "passes" : t.status === "manual" ? "manual" : "not-tested"}">${TYPE_TEXT[t.status]}${t.findings ? ` (${t.findings})` : ""}</td><td>${t.problems.map(esc).join("<br>") || esc(t.ranBy.join(", ") || t.platform || t.manual || "")}</td></tr>`)
+    .map((t) => `<tr><td>${esc(t.section)}</td><td><b>${esc(t.name)}</b></td><td class="st ${t.status === "fails" ? "fails" : t.status === "passes" || t.status === "platform" ? "passes" : t.status === "manual" || t.status === "not-applicable" ? "manual" : "not-tested"}">${TYPE_TEXT[t.status]}${t.findings ? ` (${t.findings})` : ""}</td><td>${t.problems.map(esc).join("<br>") || esc(t.proof ?? (t.ranBy.join(", ") || t.platform || t.manual || ""))}${t.problems.length && t.proof ? `<br><span class="muted">${esc(t.proof)}</span>` : ""}</td></tr>`)
     .join("");
   const wcagRows = wcag
     ? wcag.results
@@ -241,7 +312,7 @@ export function appendixHtml(run: Run, projectName: string, brand = process.env.
 <header><div><div class="brand">${esc(brand)}</div><h1>${esc(projectName)}: appendix</h1><div class="muted">${esc(r.startUrl)} · test run ${esc(run.id)}</div></div></header>
 <p>The detailed tables behind the short report.</p>
 <h2>Testing types</h2><p>These numbers count <b>testing types</b> (${types.rows.length} rows of the testing handbook), not checks: one check can cover several testing types, and one testing type can need several checks, so they differ from the ${outcomes.list.length} checks in the short report.</p>
-<p><b>${types.counts.fails}</b> testing types failed · <b>${types.counts.passes + types.counts.platform}</b> passed · <b>${types.counts["not-run"]}</b> could not test this time (a check they need should have run but could not) · <b>${types.counts["not-connected"]}</b> not connected (optional: they need a connection the project does not have) · <b>${types.counts.off}</b> not part of this test (their checks were switched off or not chosen) · <b>${types.counts.manual}</b> need a person.${types.cases ? ` ${types.cases.toLocaleString("en-IN")} test cases counted, ${types.casesFailed.toLocaleString("en-IN")} failed.` : ""}</p>
+<p><b>${types.counts.fails}</b> testing types failed · <b>${types.counts.passes + types.counts.platform}</b> passed · <b>${types.counts["not-run"]}</b> could not test this time (a check they need should have run but could not) · <b>${types.counts["not-connected"]}</b> not connected (optional: they need a connection the project does not have) · <b>${types.counts["not-applicable"]}</b> not applicable (the site has nothing for them) · <b>${types.counts.off}</b> not part of this test (their checks were switched off or not chosen) · <b>${types.counts.manual}</b> need a person.${types.cases ? ` ${types.cases.toLocaleString("en-IN")} test cases counted, ${types.casesFailed.toLocaleString("en-IN")} failed.` : ""}</p>
 <table><tr><th>Group</th><th>Testing type</th><th>Result</th><th>Details</th></tr>${typeRows}</table>
 ${
   wcag
@@ -249,6 +320,10 @@ ${
 <table><tr><th>Criterion</th><th>Name</th><th>Level</th><th>Result</th><th>Problems found</th></tr>${wcagRows}</table>`
     : ""
 }
+${taskRows ? `<h2>Tested like a human: every task of the AI tester</h2><p>Each task with the number of steps it took, what was checked and the picture of its last step.</p><table><tr><th>Task</th><th>Result</th><th>Steps</th><th>What was checked</th></tr>${taskRows}</table>` : ""}
+${fullCards ? `<h2 class="page">Medium and Low bugs in full</h2><p>The full card of each Medium and Low bug: steps to see it, what was expected and what the test saw.</p>${fullCards}` : ""}
+${raw ? `<h2 class="page">Raw tool output by bug</h2><p>The tool lines behind each bug, as the tools wrote them (the cards above say the same in plain words).</p>${raw}` : ""}
+${loaded ? `<h2>Speed measured during the main test (information only)</h2><p>These readings were taken while many pages loaded at once, so the test server itself was busy. They are not counted: the score and the severities use the pages measured on their own (3 runs each, the middle value).</p><table><tr><th>Page</th><th>Reading</th></tr>${loaded}</table>` : ""}
 ${journeys ? `<h2>User journeys</h2><table>${journeys}</table>` : ""}
 ${visual ? `<h2>Pages that look different from their approved picture</h2><table><tr><th>Page</th><th>Desktop changed</th><th>Phone changed</th></tr>${visual}</table>` : ""}
 ${cookies ? `<h2>Cookies the site sets</h2><table><tr><th>Name</th><th>Set by</th><th>Secure</th><th>HttpOnly</th><th>SameSite</th><th>Ends</th></tr>${cookies}</table>` : ""}

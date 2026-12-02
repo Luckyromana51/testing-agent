@@ -33,7 +33,7 @@ export interface HandbookType {
  * "not-connected": its checks need an optional connection or permission the project does not have;
  * "off": none of its checks was part of this test (switched off or not chosen).
  */
-export type HandbookStatus = "fails" | "passes" | "platform" | "not-run" | "not-connected" | "off" | "manual";
+export type HandbookStatus = "fails" | "passes" | "platform" | "not-run" | "not-connected" | "not-applicable" | "off" | "manual";
 
 export interface HandbookRow extends HandbookType {
   status: HandbookStatus;
@@ -44,6 +44,10 @@ export interface HandbookRow extends HandbookType {
   cases: number;
   /** Names of the agents and tools that ran it. */
   ranBy: string[];
+  /** What was really done for it (tasks, steps, what was checked), when a tool keeps a log. */
+  proof?: string;
+  /** Pictures that back the proof. */
+  shots?: string[];
 }
 
 export interface HandbookReport {
@@ -516,6 +520,8 @@ export function handbookReport(result: ScanResult, product: ProductType): Handbo
   const ran = new Map(stats.filter((s) => !s.untested && !s.skipped && (s.runs ?? 1) > 0).map((s) => [s.id, s]));
   const tools = new Map((result.tools ?? []).filter((x) => x.status === "done").map((x) => [x.id, x]));
   const live = result.findings.filter((f) => f.severity !== "info");
+  // Rows a tool proves with a log of its own (the AI tester's "Tested like a human" rows).
+  const proofs = new Map([...tools.values()].flatMap((t) => (t.types ?? []).map((p) => [p.type, p] as const)));
   const rows: HandbookRow[] = HANDBOOK.filter((h) => h.modules.includes(mod)).map((h) => {
     const hits: Finding[] = live.filter((f) => (h.rules ?? []).some((r) => matches(f.rule, r)) || (h.agents ?? []).includes(f.agent ?? ""));
     const by = [...(h.agents ?? []).filter((a) => ran.has(a)).map((a) => ran.get(a)!.name), ...(h.tools ?? []).filter((x) => tools.has(x)).map((x) => tools.get(x)!.name)];
@@ -527,9 +533,19 @@ export function handbookReport(result: ScanResult, product: ProductType): Handbo
     else if (h.agents?.length || h.tools?.length) status = h.platform ? "platform" : h.manual ? "manual" : whyNotRun(h, stats, result.tools ?? []);
     else if (h.platform) status = "platform";
     else status = "manual";
-    return { ...h, status, findings: hits.reduce((n, f) => n + (f.count ?? 1), 0), problems: [...new Set(hits.map((f) => f.title))].slice(0, 4), cases, ranBy: [...new Set(by)] };
+    const p = proofs.get(h.name);
+    if (p && !hits.length) status = p.status === "fails" ? "passes" : p.status;
+    return {
+      ...h,
+      status,
+      findings: hits.reduce((n, f) => n + (f.count ?? 1), 0),
+      problems: [...new Set(hits.map((f) => f.title))].slice(0, 4),
+      cases,
+      ranBy: [...new Set(by)],
+      ...(p ? { proof: p.proof, ...(p.shots?.length ? { shots: p.shots } : {}) } : {}),
+    };
   });
-  const counts = { fails: 0, passes: 0, platform: 0, "not-run": 0, "not-connected": 0, off: 0, manual: 0 } as Record<HandbookStatus, number>;
+  const counts = { fails: 0, passes: 0, platform: 0, "not-run": 0, "not-connected": 0, "not-applicable": 0, off: 0, manual: 0 } as Record<HandbookStatus, number>;
   for (const r of rows) counts[r.status]++;
   const cases = stats.reduce((n, s) => n + (s.cases ?? 0), 0);
   const casesFailed = stats.reduce((n, s) => n + (s.casesFailed ?? 0), 0);

@@ -1046,8 +1046,8 @@ function WcagTab({ run }: { run: Run }) {
   );
 }
 
-const TYPE_TEXT: Record<HandbookStatus, string> = { fails: "Problems found", passes: "Tested, no problems", platform: "Done by the platform", "not-run": "Could not test this time", "not-connected": "Not connected (optional)", off: "Not part of this test", manual: "Needs a person" };
-const TYPE_CLASS: Record<HandbookStatus, string> = { fails: "fails", passes: "passes", platform: "passes", "not-run": "not-tested", "not-connected": "manual", off: "manual", manual: "manual" };
+const TYPE_TEXT: Record<HandbookStatus, string> = { fails: "Problems found", passes: "Tested, no problems", platform: "Done by the platform", "not-run": "Could not test this time", "not-connected": "Not connected (optional)", "not-applicable": "Not applicable", off: "Not part of this test", manual: "Needs a person" };
+const TYPE_CLASS: Record<HandbookStatus, string> = { fails: "fails", passes: "passes", platform: "passes", "not-run": "not-tested", "not-connected": "manual", "not-applicable": "manual", off: "manual", manual: "manual" };
 
 /** Every testing type of the testing handbook for this product, with what this test did for it. */
 function TypesTab({ run }: { run: Run }) {
@@ -1060,7 +1060,7 @@ function TypesTab({ run }: { run: Run }) {
   return (
     <div>
       <div className="wcag-summary">
-        {(["fails", "passes", "platform", "not-run", "not-connected", "off", "manual"] as HandbookStatus[]).map((st) => (
+        {(["fails", "passes", "platform", "not-run", "not-connected", "not-applicable", "off", "manual"] as HandbookStatus[]).map((st) => (
           <button key={st} className={`card wcag-tile st-${TYPE_CLASS[st]}${show === st ? " active" : ""}`} onClick={() => setShow(show === st ? "all" : st)}>
             <b>{report.counts[st]}</b>
             <span>{TYPE_TEXT[st]}</span>
@@ -1104,8 +1104,9 @@ function TypesTab({ run }: { run: Run }) {
                     </td>
                     <td className="small">
                       {r.problems.length > 0 && <div>{r.problems.join(" · ")}</div>}
+                      {r.proof && <div>{r.proof}</div>}
                       {r.ranBy.length > 0 && <div className="muted">Checked by: {r.ranBy.join(", ")}</div>}
-                      {r.status !== "fails" && r.status !== "passes" && <div className="muted">{r.platform ?? r.manual ?? "Its checks are turned off for this test."}</div>}
+                      {!r.proof && r.status !== "fails" && r.status !== "passes" && <div className="muted">{r.platform ?? r.manual ?? "Its checks are turned off for this test."}</div>}
                     </td>
                   </tr>
                 ))}

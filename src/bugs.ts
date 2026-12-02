@@ -16,6 +16,7 @@ export type { BugChange } from "./history.js";
 
 /** What should happen, for the common checks. Every bug gets one: see expectedOf. */
 const EXPECTED: [RegExp, string][] = [
+  [/^family:privacy-notice$/, "The privacy notice says, in plain words, what data is collected and why, how to withdraw consent and how to complain (the grievance officer and the Data Protection Board), in the languages its users read."],
   [/^perf:lcp$/, "The main content shows within 2.5 s."],
   [/^perf:ttfb$/, "The server starts answering within 0.8 s."],
   [/^perf:cls$/, "Nothing on the page jumps while it loads (CLS under 0.1)."],
@@ -71,35 +72,77 @@ const EXPECTED: [RegExp, string][] = [
   [/^lighthouse:perf-mainthread/, "The browser's main thread works less than 2 s to show the page on a phone."],
 ];
 
+/** Verbs a bug title uses in the present tense ("The API accepts...", "Trackers fire..."). */
+const VERB =
+  "accept|add|allow|answer|appear|ask|become|blink|block|break|carr(?:y|ie)|cause|change|charge|check|collect|come|contain|cost|count|cover|crash|cut|depend|describe|download|downgrade|drop|duplicate|echo|emit|expose|fail|find|fire|flash|flicker|freeze|get|give|go|hand|hang|hide|ignore|include|jump|keep|lack|land|lead|leak|let|link|list|load|lock|log|look|lose|make|miss|mix|move|need|offer|open|overflow|overlap|paste|play|point|print|put|reach|read|redirect|refresh|reload|repeat|request|reset|return|reveal|run|save|say|scroll|seem|sell|send|set|share|ship|show|sign|sit|skip|slow|spell|spill|start|stay|stop|store|take|tell|track|treat|trust|turn|upload|use|wait|work|wrap|write";
+const ADVERB = "(?:(only|also|often|always|sometimes|already|still)\\s)?";
+const SINGULAR = new RegExp(`^(.+?)\\s${ADVERB}(${VERB})(e?s)\\b(.*)$`, "i");
+const PLURAL = new RegExp(`^(.+?s)\\s${ADVERB}(${VERB})\\b(.*)$`, "i");
+/** A title with a verb in it ("Pages load slowly"), not just a name ("Spelling mistakes on the page"). */
+const HAS_VERB = new RegExp(`\\b(is|are|was|were|has|have|can|cannot|may|does|do|${VERB})(e?s|ed)?\\b`, "i");
+
 /** "Privacy notice does not explain X" -> "The privacy notice explains X": the expected result from the bug's own words. */
 function positive(title: string): string | undefined {
-  const t = title.replace(/\s*\([^)]*\)\s*$/, "").trim();
+  // Counts and brackets are about this test, not the expected result: "40 tap target(s) are small" -> "Tap targets are not small".
+  let t = title
+    .replace(/\s*\([^)]*\)\s*$/, "")
+    .replace(/\(s\)/g, "s")
+    .replace(/^(\d[\d,]*|one|two|three|some|several|many)( of \d[\d,]*)?\s+/i, "")
+    .trim();
+  // "Open to anyone: /debug" -> the part before the colon carries the meaning.
+  if (/:\s/.test(t) && t.indexOf(":") > 8) t = t.slice(0, t.indexOf(":")).trim();
   const rules: [RegExp, (m: RegExpExecArray) => string][] = [
     [/^(.*?)\bdoes not (have|has)\b(.*)$/i, (m) => `${m[1]}has${m[3]}`],
     [/^(.*?)\bdoes not (\w+)\b(.*)$/i, (m) => `${m[1]}${m[2]}${/(s|sh|ch|x|o)$/.test(m[2]) ? "es" : "s"}${m[3]}`],
     [/^(.*?)\bdo not (\w+)\b(.*)$/i, (m) => `${m[1]}${m[2]}${m[3]}`],
+    [/^(.*?)\bcould not be (\w+)\b(.*)$/i, (m) => `${m[1]}can be ${m[2]}${m[3]}`],
+    [/^could not (\w+)\b(.*)$/i, (m) => `The test can ${m[1]}${m[2]}`],
+    [/^(.*?)\bcould not (\w+)\b(.*)$/i, (m) => `${m[1]}can ${m[2]}${m[3]}`],
+    [/^(.*?)\bdid not (\w+)\b(.*)$/i, (m) => `${m[1]}${m[2]}${/(s|sh|ch|x|o)$/.test(m[2]) ? "es" : "s"}${m[3]}`],
+    [/^(.*?)\bfailed to (\w+)\b(.*)$/i, (m) => `${m[1]}${m[2]}${/(s|sh|ch|x|o)$/.test(m[2]) ? "es" : "s"}${m[3]}`],
+    [/^(.+?)\s(failed|crashed)\b.*$/i, (m) => `${m[1]} ${m[2] === "crashed" ? "keeps running" : "passes"}`],
     [/^(.*?)\bcannot be (\w+)\b(.*)$/i, (m) => `${m[1]}can be ${m[2]}${m[3]}`],
     [/^(.*?)\bcannot (\w+)\b(.*)$/i, (m) => `${m[1]}can ${m[2]}${m[3]}`],
     [/^(.*?)\b(is|are) not\b(.*)$/i, (m) => `${m[1]}${m[2]}${m[3]}`],
     [/^(.*?)\b(is|are) missing\b(.*)$/i, (m) => `${m[1]}${m[2]} there${m[3]}`],
+    [/^Missing (.+)$/i, (m) => `The ${m[1]} is there`],
     [/^No (.+)$/i, (m) => `${m[1].charAt(0).toUpperCase()}${m[1].slice(1)} is in place`],
+    [/^(.+?)\s(without|with no)\s(.+)$/i, (m) => `${m[1]} with ${m[3]}`],
+    [/^(.*?)\b(has|have) no\s(\w+)(.*)$/i, (m) => (HAS_VERB.test(m[1]) ? "" : `${m[1]}${m[2]} ${/s$|^(text|data|content|information|access|support|alt)$/i.test(m[3]) ? "" : /^[aeiou]/i.test(m[3]) ? "an " : "a "}${m[3]}${m[4]}`)],
+    [/^(.*?)\b(is|are|was|were)\s(.*)$/i, (m) => (HAS_VERB.test(m[1]) ? "" : `${m[1]}${m[2]} not ${m[3]}`)],
+    [/^(.*?)\bcan\s(.*)$/i, (m) => `${m[1]}cannot ${m[2]}`],
+    [/^(.*?)\bmay\s(\w+)\b(.*)$/i, (m) => `${m[1]}does not ${m[2]}${m[3]}`],
+    [/^(.*?)\b(has|have)\s(.*)$/i, (m) => `${m[1]}${m[2] === "has" ? "does" : "do"} not have ${m[3]}`],
+    [PLURAL, (m) => (/^(the|a|an|this|it)\s/i.test(m[1]) && !/s$/i.test(m[1].split(" ").pop() ?? "") ? "" : `${m[1]} do not ${m[2] && m[2] !== "still" ? `${m[2]} ` : ""}${m[3]}${m[4]}`)],
+    [SINGULAR, (m) => `${m[1]} does not ${m[2] && m[2] !== "still" ? `${m[2]} ` : ""}${m[3]}${/^carr$/i.test(m[3]) ? "y" : ""}${m[5]}`],
+    [new RegExp(`^(${VERB})(e?s)\\b(.*)$`, "i"), (m) => `It does not ${m[1].toLowerCase()}${m[3]}`],
+    // A name, not a sentence ("Spelling mistakes on the page"): the page has none of it.
+    [/^(?!.*\b(?:is|are|has|have|can|may|does|do)\b)(.+)$/i, (m) => (HAS_VERB.test(m[1]) ? "" : `No ${m[1].charAt(0).toLowerCase()}${m[1].slice(1)}`)],
   ];
   for (const [re, make] of rules) {
     const m = re.exec(t);
     if (m) {
-      const out = make(m).replace(/\s{2,}/g, " ").trim();
-      return `${out.charAt(0).toUpperCase()}${out.slice(1)}.`;
+      const out = make(m).replace(/\s{2,}/g, " ").replace(/\s+([,.])/g, "$1").trim();
+      if (!out) continue;
+      return `${out.charAt(0).toUpperCase()}${out.slice(1)}${/[.!?]$/.test(out) ? "" : "."}`;
     }
   }
   return undefined;
 }
 
-export function expectedFor(key: string, rule: string, title = ""): string | undefined {
-  return EXPECTED.find(([re]) => re.test(key) || re.test(rule))?.[1] ?? (title ? positive(title) : undefined);
+/** A "should" sentence from the check's own explanation ("LCP should be under 2.5 s"), as the expected result. */
+function shouldOf(detail: string): string | undefined {
+  const m = /(^|[.!?]\s)([A-Z][^.!?]{8,180}\b(should|must|needs? to|has to)\b[^.!?]{3,160}[.!?])/.exec(plainText(detail));
+  return m ? m[2].trim() : undefined;
+}
+
+export function expectedFor(key: string, rule: string, title = "", detail = ""): string | undefined {
+  return EXPECTED.find(([re]) => re.test(key) || re.test(rule))?.[1] ?? (title ? positive(title) : undefined) ?? (detail ? shouldOf(detail) : undefined);
 }
 
 /** Root-cause fixes for joined bugs (one fix for all the checks that saw it). */
 const FAMILY_FIX: Record<string, string> = {
+  "family:privacy-notice": "Add the missing sections listed below to the privacy notice, each in a few plain sentences: what is collected and why, how to withdraw consent (as easy as giving it), the grievance officer's name and contact, the right to complain to the Data Protection Board of India, and a Hindi (or regional language) version. Put a one-screen summary at the top.",
   "family:consent-agree": "Make the \"I agree\" button part of the page flow, not hidden under fixed menus or below a scroll box: give the policy text a max height, keep the button below it with enough bottom padding (at least the height of any fixed bottom menu), and test on a phone.",
   "family:text-overlap": "Remove fixed heights and absolute positions from the text boxes that collide, and let them grow with their content; check at phone, tablet and desktop widths.",
   "family:lookalike": "Check who owns each lookalike domain (whois). Report ones used for fraud to the registrar's abuse contact and CERT-In, warn customers, buy the most likely typos, and set DMARC to p=reject on your own domain.",
@@ -215,6 +258,8 @@ export interface Bug {
   underLoad?: boolean;
   /** Compared with the last test. */
   change?: BugChange;
+  /** How many tests in a row (this one included) the bug has been open, when more than one. */
+  openRuns?: number;
 }
 
 export const CATEGORY_NAME: Record<Category, string> = {
@@ -242,9 +287,37 @@ export function plainText(s: string): string {
     .replace(/\s*\((testssl\.sh|nuclei|zap|axe|lighthouse|semgrep|trivy|nmap|wapiti|nikto)\)/gi, "")
     .replace(/^(testssl\.sh|nuclei|zap|nikto):\s*/i, "")
     .replace(/\b[\w-]+=[^;\s]{12,};(\s*(path|domain|expires|max-age|samesite|secure|httponly)[^;]*;?)+/gi, "(cookie details in the appendix)")
+    .replace(/'?(sha(256|384|512)|nonce)-[A-Za-z0-9+/=]{4,}[.…]*'?/g, "(a script hash)")
     .replace(/(^|[\s(])(?![a-z]+:\/\/)[A-Za-z0-9+_-]{48,}={0,2}/g, "$1…")
     .replace(/\s{2,}/g, " ")
     .trim();
+}
+
+/**
+ * Raw tool output ("cipherlist_OBSOLETED: offered", "FS_TLS12_sig_algs: ECDSA+SHA256", "DNS_CAArecord: --",
+ * a 'sha256-…' hash, a list of 20 links): kept in the appendix, never shown in a card (Lucky, December 2026).
+ */
+export function isRawTool(s: string): boolean {
+  return (
+    /\b[A-Za-z0-9]+_[A-Za-z0-9_]+\s*:/.test(s) ||
+    /'?(sha(256|384|512)|nonce)-[A-Za-z0-9+/=]{4,}/.test(s) ||
+    (s.match(/https?:\/\//g) ?? []).length > 3 ||
+    /:\s*--\s*$/.test(s)
+  );
+}
+
+/** The plain lines of a finding's evidence for a card: no raw tool lines, at most 3 links on a line. */
+export function plainLines(evidence: string | undefined, max = 4): string[] {
+  if (!evidence) return [];
+  return plainText(evidence)
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l && !isRawTool(l))
+    .slice(0, max)
+    .map((l) => {
+      const links = l.match(/https?:\/\/\S+/g) ?? [];
+      return links.length > 3 ? `${links.slice(0, 3).join(", ")} and ${links.length - 3} more (all in the appendix)` : l;
+    });
 }
 
 /** A tool's description and its "How to fix:" part, apart: the fix goes in the fix box, never inside the description. */
@@ -297,8 +370,11 @@ function stepsFor(rule: string, url: string, v: (typeof VIEWS)[number], found?: 
   if (/^(testssl:|family:weak-tls)/.test(rule)) return [`Test ${host} at ssllabs.com/ssltest (or with testssl.sh)`, "Look at the protocols and cipher suites the server offers"];
   if (/^lighthouse:/.test(rule)) return [`Open pagespeed.web.dev and test ${url} on Mobile`, "Look at the number in the Diagnose performance section"];
   if (/^lookalike:/.test(rule)) return [`Look up the lookalike domain${found ? ` (${found.split(":")[0].slice(0, 60)})` : ""} in a whois and DNS lookup`, "It is registered by someone else and has a website or mail servers"];
+  if (/^sec:(hsts|csp|nosniff|referrer|clickjacking|version)/.test(rule))
+    return [`Open ${url} in Chrome with the developer tools on the Network tab`, "Click the first request (the page itself) and look at its Response Headers", found ? `See: ${found.split("\n")[0].slice(0, 140)}` : "The header named in the title is not there or is too weak"];
   if (/^zap:/.test(rule)) return [`Open ${url} with the browser's developer tools on the Network tab`, found ? `Look at the request for ${found.split("\n")[0].slice(0, 120)}` : "Look at the server's answer"];
-  if (/^dpdp:|^privacy:/.test(rule)) return [`Open ${url}`, "Read the privacy notice from top to bottom", "The item named in the title is not there"];
+  if (rule === "family:privacy-notice") return [`Open the privacy notice: ${url}`, "Read it from top to bottom, looking for each item listed below", found ? `These are not there: ${found.split("\n").slice(0, 3).join("; ").slice(0, 200)}` : "The items listed below are not there"];
+  if (/^dpdp:|^privacy:/.test(rule)) return undefined; // the check gives its own steps (or the generic ones below say what to look for)
   const open = `Open ${url}${v === "phone" ? " on a phone (or Chrome DevTools at 390 pixels wide)" : v === "tablet" ? " on a tablet (or 820 pixels wide)" : ""}`;
   const first = found?.split("\n")[0];
   if (first && /covered by|overlaps|\(cut at/.test(first)) {
@@ -315,21 +391,40 @@ function stepsFor(rule: string, url: string, v: (typeof VIEWS)[number], found?: 
 }
 
 /** The steps to see the bug: the check's own, else real steps for its kind, else open the page and look at what was found. */
-function stepsOf(g: IssueGroup, rep: Finding, found: string | undefined, v: (typeof VIEWS)[number]): string[] {
-  if (rep.steps?.length) return rep.steps;
-  const rule = g.key === "family:email-dns" ? "dns:" : g.key === "family:weak-tls" ? g.key : rep.rule;
+function stepsOf(g: IssueGroup, rep: Finding, found: string | undefined, v: (typeof VIEWS)[number], expected?: string, joined = false): string[] {
+  // A joined bug with several parts: one finding's own steps would show only one part.
+  if (rep.steps?.length && !joined) return rep.steps;
+  const rule = g.key === "family:email-dns" ? "dns:" : g.key === "family:weak-tls" || g.key === "family:privacy-notice" ? g.key : rep.rule;
   const known = stepsFor(rule, rep.pageUrl, v, g.key === "family:email-dns" ? undefined : found);
   if (known) return known;
   const open = `Open ${rep.pageUrl}${v === "phone" ? " on a phone (or Chrome DevTools at 390 pixels wide)" : v === "tablet" ? " on a tablet (or 820 pixels wide)" : ""}`;
+  // Open the page, check what should be true, and what is seen instead.
   const first = found?.split("\n")[0];
-  if (first) return [open, `Look at ${first.length > 160 ? `${first.slice(0, 157)}...` : first}`];
-  return [open, `Look at the page: ${plainText(rep.title).replace(/\.$/, "")}`];
+  const should = expected ? `${expected.charAt(0).toLowerCase()}${expected.slice(1).replace(/\.$/, "")}` : undefined;
+  const seen = plainText(rep.title).replace(/\.$/, "");
+  // An element, a selector or an address can be found on the page; other text is quoted in the last step.
+  const element = first && first.length <= 160 && /^([a-z][\w-]*([#.[ >:(]|$)|<|https?:\/\/|\/)/i.test(first) ? first : undefined;
+  const quote = first && !element && !similar(first, seen) ? ` (${first.length > 140 ? `${first.slice(0, 137)}…` : first})` : "";
+  if (element) return [open, `Find ${element} on the page`, should ? `Check that ${should}: it is not so (${seen})` : `It is not so: ${seen}`];
+  return [open, should ? `Check that ${should}` : `Look for: ${seen}`, `It is not so: ${seen}${quote}`];
 }
+
+/** Two texts that say the same thing ("40 tap targets are small" and "40 tap targets are small: …"). */
+function similar(a: string, b: string): boolean {
+  const n = (x: string) => x.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().slice(0, 24);
+  return n(a) === n(b) || n(a).startsWith(n(b)) || n(b).startsWith(n(a));
+}
+
+/** Bugs that cannot be seen on the page (headers, DNS, TLS, tags in the source): no page picture. */
+const NO_PICTURE =
+  /^(dns:|testssl:|tls:|lookalike:|zap:|nuclei:|dpdp:|privacy:|robots|sitemap|sec:(clickjacking|cookie-flags|csp|hsts|nosniff|referrer|version|no-https)|seo:(canonical|description|lang|noindex|og|title|viewport)|perf:ttfb|family:(weak-tls|email-dns|lookalike|csp))/;
 
 /** The picture for the bug: its own (highlighted) screenshot, else the page where it was found at the size it was seen. */
 function pictureOf(g: IssueGroup, v: (typeof VIEWS)[number], pages: PageResult[] = []): { file?: string; kind?: "bug" | "page" } {
   const own = g.items.find((f) => f.screenshot && (!f.viewport || f.viewport === v))?.screenshot ?? g.items.find((f) => f.screenshot)?.screenshot;
   if (own) return { file: own, kind: "bug" };
+  // A server setting, a DNS record or a tag in the page source: a plain picture of the page shows nothing of it.
+  if (NO_PICTURE.test(g.key) || g.items.every((f) => NO_PICTURE.test(f.rule))) return {};
   const p = pages.find((x) => x.url === g.pages[0]) ?? pages.find((x) => g.pages.includes(x.url));
   if (!p) return {};
   const file = (v === "phone" ? p.mobileScreenshot : v === "tablet" ? p.tabletScreenshot : undefined) ?? p.screenshot;
@@ -362,22 +457,24 @@ function partsOf(g: IssueGroup): BugPart[] {
   const parts = [...byPart.entries()].map(([name, items]) => {
     const meta = PARTS.find(([re]) => re.test(items[0].rule));
     const speed = meta ? speedOf(items) : null;
-    const ev = items[0].evidence ? plainText(items[0].evidence).split("\n")[0].slice(0, 160) : "";
-    const value = speed?.value ?? (ev || plainText(items[0].title));
-    const expected = meta ? meta[2] : expectedFor(issueKey(items[0]), items[0].rule, items[0].title);
+    const ev = plainLines(items[0].evidence, 1)[0]?.slice(0, 160) ?? "";
+    const num = NUM_UNIT.exec(items[0].title)?.[0];
+    const value = speed?.value ?? (ev && !similar(ev, name) ? ev : num ?? (/\b(does not|doesn't|no|not|missing|only)\b/i.test(name) ? "missing" : "found"));
+    const expected = meta ? meta[2] : undefined;
     return { name, value, ...(expected ? { expected } : {}), pages: new Set(items.map((i) => i.pageUrl)).size };
   });
   // The same thing seen at two screen sizes is one line, not two.
-  const unique = parts.filter((p, i) => parts.findIndex((q) => q.value === p.value) === i);
+  const unique = parts.filter((p, i) => /^(found|missing)$/.test(p.value) || parts.findIndex((q) => q.value === p.value) === i);
   return unique.length < 2 ? [] : unique;
 }
 
-export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: PageResult[], change?: BugChange): Bug {
+export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: PageResult[], change?: BugChange, age?: number): Bug {
   const rep = representative(g);
   const f: Finding = g.first;
   const split = splitFix(rep.detail);
   const fix = fixFor(rep);
-  const found = rep.evidence ? plainText(rep.evidence).split("\n").slice(0, 4).join("\n") : undefined;
+  const foundList = plainLines(rep.evidence, 4);
+  const found = foundList.length ? foundList.join("\n") : undefined;
   const template = isTemplate(g);
   const v = viewOf(g);
   const pic = pictureOf(g, v, pages);
@@ -409,19 +506,25 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
       : foundLines && /(^|[\s(:=,])\d/.test(foundLines)
         ? foundLines
         : NUM_UNIT.exec(rep.title)?.[0];
+  // One "Should be" per bug: the family's or the rule's, never one per part.
+  const joined = fam && parts.length > 0;
   const expected =
-    rep.expected ??
-    (parts.length && !EXPECTED.some(([re]) => re.test(g.key)) ? parts.filter((p) => p.expected).map((p) => `${p.name}: ${p.expected}`).join("; ") : undefined) ??
-    expectedFor(fam && !parts.length ? "" : g.key, rep.rule, rep.title) ??
-    `This does not happen: ${plainText(rep.title).replace(/\.$/, "")}.`;
+    (joined ? undefined : rep.expected) ??
+    expectedFor(fam && !parts.length ? "" : g.key, rep.rule, rep.title, rep.detail) ??
+    (parts.length ? `Each line below passes: ${parts.filter((p) => p.expected).map((p) => `${p.name.replace(/\s*\(.*\)$/, "")} ${p.expected}`).slice(0, 3).join(", ")}.` : undefined) ??
+    `The page passes the "${plainText(rep.title).replace(/\.$/, "").slice(0, 80)}" check: nothing is reported for it.`;
   const actual =
-    rep.actual && !useSpeed
+    rep.actual && !useSpeed && !joined
       ? rep.actual
       : parts.length
-        ? parts.map((p) => `${p.name}: ${p.value.replace(/\.$/, "")}`).join("; ") + "."
+        ? // The parts are listed one per line under the boxes: the Actual box only names them, short.
+          `${parts.length} things to fix, listed below: ${parts
+            .slice(0, 4)
+            .map((p) => `${p.name.replace(/\s*\(.*\)$/, "")}${/^(found|missing)$/.test(p.value) ? "" : ` ${p.value.split(/\s\(|;/)[0].replace(/\.$/, "").slice(0, 40)}`}`)
+            .join("; ")}${parts.length > 4 ? "; and more" : ""}.${seenOn}`
         : useSpeed
           ? `${(lcp.length ? "Main content appeared after " : "")}${speed!.value}${seenOn}`
-          : `${plainText(rep.title).replace(/\.$/, "")}${foundLines && foundLines !== plainText(rep.title) && !measured ? `: ${foundLines}` : ""}${g.pages.length === 1 ? ` (on ${where(rep.pageUrl)})` : ""}.${seenOn}`;
+          : `${plainText(rep.title).replace(/\.$/, "")}${foundLines && !similar(foundLines, plainText(rep.title)) && !measured ? `: ${foundLines}` : ""}${g.pages.length === 1 ? ` (on ${where(rep.pageUrl)})` : ""}.${seenOn}`;
   const fixText = FAMILY_FIX[g.key] ?? (fix.steps === rep.detail ? split.fix ?? split.about : plainText(fix.steps));
   return {
     id: bugId(g),
@@ -434,7 +537,8 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
     category: f.category,
     pages: g.pages,
     why: firstSentence(fam ? plainText(f.detail) : split.about),
-    steps: stepsOf(g, rep, found, v),
+    // The speed family keeps the re-measured page's own steps (they time the page 3 times).
+    steps: stepsOf(g, rep, found, v, expected, joined && g.key !== "family:slow-load"),
     expected,
     actual,
     ...(measured ? { measured } : {}),
@@ -451,6 +555,7 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
     ...(g.items.every(isEnvDependent) ? { envDependent: true } : {}),
     ...(speed && !speed.alone && g.items.some((x) => x.underLoad) ? { underLoad: true } : {}),
     change: ch,
+    ...(age && age > 1 ? { openRuns: age } : {}),
   };
 }
 
@@ -480,7 +585,7 @@ export function bugList(run: Pick<Run, "id" | "result">, issues: Issue[] = [], e
   const cmp = compareRuns(run, earlier, hidden);
   const groups = groupFindings((run.result?.findings ?? []).filter((f) => f.severity !== "info")).filter((g) => !hidden.has(g.key));
   return groups
-    .map((g) => bugOf(g, byKey.get(g.key), run.id, run.result?.pages, cmp?.change.get(g.key)))
+    .map((g) => bugOf(g, byKey.get(g.key), run.id, run.result?.pages, cmp?.change.get(g.key), cmp?.age.get(g.key)))
     .sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity) || a.priority.localeCompare(b.priority) || b.pages.length - a.pages.length);
 }
 

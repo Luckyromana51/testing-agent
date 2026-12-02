@@ -53,6 +53,9 @@ export const TRAPS: Trap[] = [
   { page: "/strict-csp", name: "The tool's own checks cause no CSP violations", forbid: /csp-violation/ },
   { page: "/sticky-bar", name: "Page text scrolling under a fixed bar is not overlapping text", forbid: /^ui:text-overlap/ },
   { page: "/honeypot", name: "A honeypot and a disabled field are not unnamed fields", forbid: /^forms:unnamed-fields$/ },
+  { page: "/contact-chat", name: "An \"I agree\" box behind a chat panel that opens on purpose is not covered", forbid: /^ui:consent-(button-covered|no-button)$/ },
+  { page: "/insights/hiring-guide", name: "Article text that mentions accepting a policy is not a consent screen", forbid: /^ui:consent-/ },
+  { page: "/outside", name: "A link that sends the browser to another site (a sign-in page) is not tested", forbid: /./ },
 ];
 
 /** The checks the benchmark runs: the ones its planted bugs and traps are about. */

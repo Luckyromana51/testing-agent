@@ -19,7 +19,7 @@ const TASK = /^(ai-tester:(upload-convert|login|cart-checkout|contact-submit|sea
  * Blockers: things that stop a visitor or break the law for every visitor, however few pages they
  * are on (the terms "I agree" button, a fake countdown, a missing grievance officer, a hacked page).
  */
-const BLOCKER = /^(family:consent-agree|ui:consent-|dark:fake-timer|dark:.*countdown|dpdp:|privacy:|hack:|sec:no-https|sec:form-over-http|ai-tester:|journey:|page-load-failed|page-error-status|monkey:(frozen|crash)|track:ga4-silent|infra:domain-expiring)/;
+const BLOCKER = /^(family:consent-agree|ui:consent-(no-button|button-covered)|dark:fake-timer|dark:.*countdown|dpdp:|privacy:|hack:|sec:no-https|sec:form-over-http|ai-tester:|journey:|page-load-failed|page-error-status|monkey:(frozen|crash)|track:ga4-silent|infra:domain-expiring)/;
 
 /**
  * How much a bug hurts visitors: severity first, then whether it blocks a task, then how sure the
@@ -56,7 +56,8 @@ const firstSentence = (s: string) => {
 /** The fixes to do first, best first. Info-level notes never make the list. */
 export function topFixes(groups: IssueGroup[], n = 5): TopFix[] {
   return groups
-    .filter((g) => g.severity !== "info" && !g.items.every(isEnvDependent))
+    // Not environment-dependent readings, and not speed numbers taken while many pages loaded at once.
+    .filter((g) => g.severity !== "info" && !g.items.every(isEnvDependent) && !g.items.every((f) => f.underLoad))
     .map((g) => ({ g, r: rankOf(g) }))
     .sort((a, b) => b.r - a.r)
     .slice(0, n)

@@ -127,6 +127,18 @@ export function deviceProfiles(): DeviceProfile[] {
   ];
 }
 
+/**
+ * The profiles a project needs (Lucky, December 2026: a company website showed watch, TV, car and
+ * IoT tap-target bugs). By project type: a shop gets the kiosk / POS screen, other types none,
+ * unless the tester picks "All device profiles" in the tool's options. Pure, for tests.
+ */
+export function profilesFor(product: string, choice = "by-type"): DeviceProfile[] {
+  const all = deviceProfiles();
+  if (choice === "all") return all;
+  const keys = choice !== "by-type" ? choice.split(",") : product === "ecommerce" ? ["kiosk"] : [];
+  return all.filter((p) => keys.includes(p.key));
+}
+
 export interface DeviceMetrics {
   scrollWidth: number;
   viewportWidth: number;
@@ -154,6 +166,20 @@ export const deviceMatrixTool: Tool = {
     "Runs the site through watch, Android TV, Android Auto, kiosk/POS and IoT-panel screen profiles in bundled Chromium — no paid device farm. Checks the layout fits each screen, controls are big enough, and (on TV/Auto, which use a remote) that focus is visible. For native Wear/TV apps, stand up the free Android SDK emulators and use the Appium tool; this covers the web/webview side on our own servers.",
   checks: ["Fits watch/TV/Auto/kiosk/IoT screen sizes", "Tap/focus targets large enough", "Visible focus for remote/D-pad navigation (TV, Auto)"],
   products: ["website", "ecommerce", "webapp", "saas", "crm"],
+  options: [
+    {
+      id: "devices",
+      label: "Devices",
+      choices: [
+        { value: "by-type", label: "Only what the project type needs (a shop: kiosk / POS)" },
+        { value: "all", label: "All device profiles (watch, TV, car, kiosk, IoT)" },
+        { value: "wear,androidtv,auto", label: "Watch, TV and car" },
+        { value: "kiosk,iot", label: "Kiosk and IoT panel" },
+      ],
+      default: "by-type",
+      hint: "A company website is not made for watches, TVs or cars, so by default it is not tested on them.",
+    },
+  ],
   category: "mobile",
   safety: "safe",
   manual: true,
@@ -167,11 +193,14 @@ export const deviceMatrixTool: Tool = {
   async run(ctx: ToolContext): Promise<ToolOutput> {
     const url = ctx.startUrl || ctx.urls[0];
     if (!url) throw new Error("No page to test.");
+    const profiles = profilesFor(ctx.product, ctx.options.devices || "by-type");
+    if (!profiles.length)
+      throw new Error(`Not applicable: a ${ctx.product === "website" ? "company website" : ctx.product} is not made for watches, TVs, cars, kiosks or IoT panels. To test them anyway, pick the devices in this tool's options.`);
     const browser = await chromium.launch();
     const findings: ToolFinding[] = [];
     const rows: string[][] = [];
     try {
-      for (const p of deviceProfiles()) {
+      for (const p of profiles) {
         const context = await browser.newContext({ viewport: { width: p.width, height: p.height }, userAgent: p.ua, ...(ctx.cookie ? { extraHTTPHeaders: { cookie: ctx.cookie } } : {}) });
         const page = await context.newPage();
         try {

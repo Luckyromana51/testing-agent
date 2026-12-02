@@ -1,7 +1,7 @@
 import type { Severity } from "../types.js";
 import type { RunData } from "./runner.js";
 import type { FileSet } from "./testfiles.js";
-import type { CaseKind, Component, OutputExpectation, PageInfo, SiteMap, TestCase } from "./types.js";
+import type { Action, CaseKind, Component, OutputExpectation, PageInfo, SiteMap, TestCase } from "./types.js";
 
 /*
  * Plan (rules): the test cases a human tester would write from what the explorer found. A page
@@ -205,11 +205,14 @@ export function planCases(input: PlanInput): TestCase[] {
         severity: "medium",
         by: "rules",
       });
+      const test = !input.sendForms;
       out.push({
         id: id("contact-submit"),
         kind: "contact-submit",
-        title: "Contact form: send a real-looking enquiry",
-        why: "Leads are the reason the form exists. After sending, the visitor should see a thank-you message.",
+        title: test ? "Contact form: fill it in and send it (test mode, nothing reaches the site)" : "Contact form: send a real-looking enquiry",
+        why: test
+          ? "Leads are the reason the form exists. In test mode the form is filled with real-looking details and sent, and the request is stopped in the browser, so no enquiry reaches the site: the test checks the form takes the details and tries to send them."
+          : "Leads are the reason the form exists. After sending, the visitor should see a thank-you message.",
         url: p.url,
         steps: [
           { do: "fill", target: `${contact.selector} input[name*=name i], ${contact.selector} input[type=text]`, value: "GLV test enquiry" },
@@ -218,10 +221,13 @@ export function planCases(input: PlanInput): TestCase[] {
           { do: "click", target: `${contact.selector} button[type=submit], ${contact.selector} input[type=submit], ${contact.selector} button` },
           { do: "wait", ms: 4000 },
         ],
-        expected: 'A thank-you or "message sent" note shows, with no error. (Check the lead arrived in the site\'s inbox or CRM.)',
+        expected: test
+          ? "The form takes the details without a warning and sends them (the test stops the request, so no enquiry is sent)."
+          : 'A thank-you or "message sent" note shows, with no error. (Check the lead arrived in the site\'s inbox or CRM.)',
         severity: "high",
         by: "rules",
         sends: true,
+        ...(test ? { testMode: true } : {}),
       });
     }
     const news = comps.find((c) => c.kind === "newsletter-form");
@@ -355,6 +361,52 @@ export function planCases(input: PlanInput): TestCase[] {
         goal: chat.label.startsWith("WhatsApp") ? String(chat.meta?.href ?? "") : undefined,
       });
     }
+    const booking = comps.find((c) => c.kind === "booking");
+    if (booking && first("booking")) {
+      out.push({
+        id: id("book-meeting"),
+        kind: "book-meeting",
+        title: `Book a meeting: open "${booking.label.replace(/^Booking: /, "")}" (stop before confirming)`,
+        why: `${p.url} offers to book a meeting or a call. Visitors who want to talk should reach a calendar with free times.`,
+        url: p.url,
+        steps: [{ do: "click", target: booking.selector as string }, { do: "wait", ms: 3500 }, { do: "page-ok" }, { do: "screenshot", label: "booking calendar (nothing booked)" }],
+        expected: "A booking page or calendar opens with times to choose. The test stops there: nothing is booked.",
+        severity: "medium",
+        by: "rules",
+      });
+    }
+    const nav = comps.find((c) => c.kind === "nav");
+    const items = String(nav?.meta?.items ?? "")
+      .split("\n")
+      .map((l) => l.split("|"))
+      .filter((x) => x.length === 2 && x[0] && x[1])
+      .slice(0, 5);
+    if (nav && items.length >= 2 && first("menu")) {
+      out.push({
+        id: id("main-menu"),
+        kind: "main-menu",
+        title: `Use the main menu: ${items.map((x) => x[0]).join(", ")}`,
+        why: "The menu is how visitors find their way. Each menu link should open its page, and the menu should work on a phone too.",
+        url: p.url,
+        steps: [
+          ...items.flatMap(([text, href]): Action[] => [
+            // A plain selector, not the start page's marks: the start page is opened again between links.
+            { do: "click", target: `css=:is(header nav, nav, [role=navigation]) a[href="${href.replace(/"/g, "")}"]:visible`, label: `the menu link "${text}"` },
+            { do: "wait", ms: 1200 },
+            { do: "page-ok" },
+            { do: "open", url: p.url },
+          ]),
+          { do: "phone" },
+          { do: "click", target: "@menu" },
+          { do: "wait", ms: 800 },
+          { do: "see", text: items[0][0] },
+          { do: "screenshot", label: "menu open on a phone" },
+        ],
+        expected: "Every menu link opens its page without an error, and on a phone the menu opens and shows its links.",
+        severity: "high",
+        by: "rules",
+      });
+    }
     const modal = comps.find((c) => c.kind === "modal-trigger");
     if (modal && first("modal")) {
       out.push({
@@ -397,7 +449,20 @@ export function judge(tc: TestCase, d: RunData): Verdict {
   const crashed = d.pageErrors.length > 0;
   const stoppedSend = d.stopped.length > 0;
 
+  // A button that is disabled until something is chosen (a page, a file) was not pressed: that is
+  // the test's own order of steps, not a bug. Said as "could not test", never as a failure.
+  if (failedStep && /is disabled/i.test(failedStep.error ?? "") && tc.kind !== "upload-nothing") {
+    return { status: "blocked", actual: `Could not test: ${failedStep.error}.` };
+  }
   switch (tc.kind) {
+    case "book-meeting":
+      if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}` };
+      if (/calendly|cal\.com|hubspot\.com\/meetings|youcanbook|tidycal|zcal|calendar/i.test(d.finalUrl) || /\b(select|choose|pick) (a )?(date|day|time)|available (times|slots)|calendar|time ?zone|\b(mon|tue|wed|thu|fri)\b.*\b\d{1,2}(:\d\d)?\s?(am|pm)\b/i.test(d.finalText))
+        return { status: "passed", actual: `The booking page opened with times to choose (${d.finalUrl}). Nothing was booked.` };
+      return { status: "failed", actual: `The booking link opened ${d.finalUrl}, but no calendar or times to choose showed.`, severity: "medium" };
+    case "main-menu":
+      if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}` };
+      return { status: "passed", actual: `Every menu link opened its page, and the menu opened on a phone (${d.steps.filter((s) => s.text.startsWith("Check the page opened")).length} pages checked).` };
     case "upload-convert":
       if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}.${d.pageErrors.length ? ` The page also had a JavaScript error: ${d.pageErrors[0]}` : ""}` };
       if (outputsBad.length) return { status: "failed", actual: `A file came back, but: ${outputsBad.join("; ")}.` };
@@ -437,6 +502,14 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       return { status: "failed", actual: "Nothing showed what was wrong.", severity: "low" };
     case "contact-submit":
       if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}` };
+      if (tc.testMode) {
+        if (crashed) return { status: "failed", actual: `Pressing Send gave a JavaScript error: ${d.pageErrors[0]}`, severity: "high" };
+        const refused = d.messages.find((m) => REFUSE.test(m) || /:/.test(m));
+        if (refused && !stoppedSend) return { status: "failed", actual: `The form refused real-looking details: "${refused}".`, severity: "high" };
+        if (stoppedSend) return { status: "passed", actual: `Test mode: the form took the details and sent them (${d.stopped[0].replace(/ — .*$/, "")}); the request was stopped in the browser, so no enquiry reached the site.` };
+        if (has(said, SUCCESS)) return { status: "passed", actual: "Test mode: a thank-you message showed." };
+        return { status: "blocked", actual: "Could not test: pressing Send showed nothing and sent nothing the test could see (the form may send in a way the test cannot watch)." };
+      }
       if (d.failedRequests.some((r) => /^5\d\d/.test(r))) return { status: "failed", actual: `The server failed while sending: ${d.failedRequests.find((r) => /^5\d\d/.test(r))}`, severity: "critical" };
       if (has(said, SUCCESS)) return { status: "passed", actual: `A thank-you message showed${d.tracking.length ? `, and tracking fired: ${[...new Set(d.tracking)].slice(0, 4).join(", ")}` : ""}.` };
       return { status: "failed", actual: "The enquiry was sent but no thank-you or confirmation showed: visitors will send it again or give up." };

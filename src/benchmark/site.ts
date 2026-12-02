@@ -1,4 +1,5 @@
 import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { crc32, deflateSync } from "node:zlib";
 
 /*
@@ -14,7 +15,7 @@ const head = (title: string, extra = "") =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="${title}: a page of the GLV known-bug test site, used to check the testing tool finds planted bugs and raises no false alarms.">${extra}</head>`;
 
 const nav = `<nav><a href="/">Home</a> · <a href="/terms">Terms</a> · <a href="/blog/security-story">Blog</a> · <a href="/offer">Offer</a> · <a href="/real-sale">Sale</a></nav>`;
-const LINKS = ["/sticky-bar", "/terms", "/overlap", "/labels", "/images", "/broken", "/script-error", "/form", "/spam", "/slow", "/offer", "/blog/security-story", "/menu", "/real-sale", "/ellipsis", "/strict-csp", "/honeypot"];
+const LINKS = ["/sticky-bar", "/terms", "/overlap", "/labels", "/images", "/broken", "/script-error", "/form", "/spam", "/slow", "/offer", "/blog/security-story", "/menu", "/real-sale", "/ellipsis", "/strict-csp", "/honeypot", "/contact-chat", "/insights/hiring-guide", "/sign-in-with"];
 const policy = Array.from({ length: 30 }, (_, i) => `<p>Clause ${i + 1}. You agree to use the service fairly and to keep your account details private. We may update these terms and will tell you when we do.</p>`).join("");
 
 /** The pages, by path. Planted bugs and traps are listed in benchmark/index.ts. */
@@ -71,6 +72,14 @@ export const PAGES: Record<string, string> = {
 
   // Trap: a honeypot field (hidden from people, for bots) and a disabled field, in a form sent with names.
   "/honeypot": `${head("Newsletter")}<body>${nav}<main><h1>Newsletter</h1><form method="post" action="/thanks"><label>Email <input type="email" name="email"></label><input type="text" style="display:none" tabindex="-1" autocomplete="off"><input type="text" disabled value="India"><button type="submit">Subscribe</button></form></main></body></html>`,
+  // Trap: ?contact=chat style. The chat panel opens on top of the contact form on purpose. The
+  // "I agree" box behind it is fine once the panel is closed: not a covered box.
+  "/contact-chat": `${head("Contact", `<style>.chat-panel{position:fixed;left:0;right:0;bottom:0;height:88vh;background:#fff;border-top:2px solid #36c;box-shadow:0 -4px 20px #0003;z-index:50;padding:12px}.chat-panel[hidden]{display:none}</style>`)}<body>${nav}<main><h1>Contact us</h1><form method="post" action="/thanks"><label>Name <input type="text" name="name"></label><label>Email <input type="email" name="email"></label><label><input type="checkbox" name="agree"> I agree to the Privacy Policy</label><button type="submit">Send</button></form></main><div class="chat-panel" id="chat"><button type="button" aria-label="Close chat" onclick="document.getElementById('chat').hidden=true">×</button><p>Hi! How can we help you today?</p></div></body></html>`,
+
+  // Trap: article text that says "accept the privacy policy" and a "Continue reading" button. Not a consent screen.
+  // Another site (a "Sign in with..." page): full of problems, and never to be tested.
+  "/outside": `<!doctype html><html><head></head><body><h1>Sign in</h1><form><input type="text"><input type="password"></form><img src="/pixel.png"><script>throw new Error("outside site error")</script></body></html>`,
+  "/insights/hiring-guide": `${head("Hiring guide", `<style>header{position:sticky;top:0;background:#fff;border-bottom:1px solid #ddd;padding:8px}</style>`)}<body><header>${nav}</header><main><article><h1>A hiring guide for small teams</h1>${Array.from({ length: 8 }, () => "<p>Good hiring starts with a clear job description, a fair interview and a quick answer to every candidate.</p>").join("")}<p>Before you continue, please make sure candidates accept the privacy policy and the terms of your job portal, so their data is handled lawfully.</p><button type="button">Continue reading</button></article></main></body></html>`,
 };
 
 /** A 1x1 PNG. */
@@ -114,6 +123,8 @@ export async function startKnownBugSite(port = 0): Promise<{ server: Server; url
       setTimeout(() => res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" }).end(HERO), 3500);
       return;
     }
+    // A link that sends the browser to another site (here "localhost" instead of 127.0.0.1).
+    if (path === "/sign-in-with") return void res.writeHead(302, { location: `http://localhost:${(server.address() as AddressInfo).port}/outside` }).end();
     if (path === "/robots.txt") return void res.writeHead(200, { "content-type": "text/plain" }).end("User-agent: *\nAllow: /\n");
     const page = PAGES[path];
     if (!page) return void res.writeHead(404, { "content-type": "text/html" }).end(`${head("Page not found")}<body>${nav}<h1>Page not found</h1><a href="/">Home</a></body></html>`);

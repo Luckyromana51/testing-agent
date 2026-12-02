@@ -161,9 +161,9 @@ function BugCard({ b, runId, canMark, onChange }: { b: Bug; runId: string; canMa
         {b.quickWin && <span className="change-tag quick">Quick win</span>}
         {b.envDependent && <span className="change-tag env">Environment dependent</span>}
         {b.underLoad && <span className="change-tag env">Measured under load</span>}
+        {b.openRuns && <span className="change-tag still">Open for {b.openRuns} runs</span>}
         <span className="muted small">
           {plural(b.pages.length, "page")} · {b.id}
-          {b.ref ? ` · ${b.ref}` : ""}
         </span>
       </button>
       {open && (
@@ -201,26 +201,15 @@ function BugCard({ b, runId, canMark, onChange }: { b: Bug; runId: string; canMa
             )}
           </div>
           {b.parts && (
-            <table className="bug-parts">
-              <thead>
-                <tr>
-                  <th>What was checked</th>
-                  <th>Measured or found</th>
-                  <th>Should be</th>
-                  <th>Pages</th>
-                </tr>
-              </thead>
-              <tbody>
-                {b.parts.map((p) => (
-                  <tr key={p.name}>
-                    <td>{p.name}</td>
-                    <td>{p.value}</td>
-                    <td>{p.expected}</td>
-                    <td>{p.pages}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <ul className="bug-parts">
+              {b.parts.map((p) => (
+                <li key={p.name}>
+                  <b>{p.name}</b>: {p.value}
+                  {p.expected && p.expected.length <= 40 && !b.expected.includes(p.expected) && <span className="muted"> (should be {p.expected})</span>}
+                  {p.pages > 1 && <span className="muted"> · {plural(p.pages, "page")}</span>}
+                </li>
+              ))}
+            </ul>
           )}
           {b.found && !b.measured && !b.parts && !b.actual.includes(b.found.split("\n")[0]) && <pre className="bug-found">{b.found}</pre>}
           {b.template && <div className="muted small">One fix for all pages: the same element is on {b.pages.length} pages (it is part of the site template).</div>}

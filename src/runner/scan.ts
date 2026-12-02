@@ -21,10 +21,11 @@ import { exploreApp } from "../app/explore.js";
 import { chosenSystem, detectSystem, profileOf } from "../app/systems.js";
 import type { RoleSession } from "./journeys.js";
 import { categoriesFor } from "../products.js";
-import { isCrawlable, isDemoPath, normaliseUrl, siteOf } from "./urls.js";
+import { isCrawlable, isDemoPath, normaliseUrl, sameSite, siteOf } from "./urls.js";
 import { scoreFindings } from "./score.js";
 import { recheckSpeed } from "../agents/web/speed.js";
 import { bugPictures } from "../agents/web/shot.js";
+import { recheckSevere } from "./recheck.js";
 import { addressAllowed, controlScope, globMatch, NETWORKS, type RunControl } from "../control.js";
 
 export { isCrawlable, normaliseUrl } from "./urls.js";
@@ -306,6 +307,8 @@ interface PageOutcome {
   links: string[];
   /** The site answered 429 Too Many Requests: test fewer pages at once. */
   throttled: boolean;
+  /** The link sent the browser to another site (a "Sign in with..." page): not tested, left out. */
+  offSite?: string;
 }
 
 /** Runs one task at a time, in the order asked. */
@@ -404,6 +407,25 @@ async function scanPage(
     const together = await Promise.all(agents.filter((a) => !a.interacts).map(runAgent));
     const found = together.flat();
     for (const agent of agents.filter((a) => a.interacts)) found.push(...(await runAgent(agent)));
+    // A High or Critical from a layout check is tested again first: on a fresh copy of the page, and
+    // after closing pop-ups. One a pop-up caused is dropped; one that does not come back is lowered.
+    if (stage !== "end" && found.some((f) => f.severity === "high" || f.severity === "critical")) {
+      show("Testing the serious problems again");
+      await recheckSevere({
+        page,
+        url,
+        found,
+        agents,
+        ctx,
+        site,
+        prepare: async (p) => {
+          await p.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => {});
+          await waitForFonts(p);
+          await settleLayout(p);
+        },
+        log: (m) => codeFeed.step(m, { ok: true }),
+      }).catch(() => {});
+    }
     // The size each bug was seen at, and a picture of the bug itself with the problem outlined.
     await bugPictures(page, found, { stage, index, dir: opts.artifactsDir, site }).catch(() => {});
     findings.push(...found);
@@ -458,6 +480,15 @@ async function scanPage(
       res = await open();
     }
     url = normaliseUrl(page.url());
+    // The crawler stays on the site (Lucky: auth.openai.com was tested): a link that redirects to
+    // another site is left out, with no checks run there. The first page may move to the real site.
+    if (!isFirst && !sameSite(url, new URL(requestedUrl).hostname)) {
+      codeFeed.step(`Left out: ${requestedUrl} sends the browser to another site (${new URL(url).hostname})`, { ok: true });
+      codeFeed.stop();
+      await stopCast?.();
+      await page.close().catch(() => {});
+      return { result, findings: [], links: [], throttled, offSite: url };
+    }
     result.url = url;
     if (url !== requestedUrl) result.redirectedFrom = requestedUrl;
     // Give late scripts a moment to throw errors or fire requests.
@@ -783,6 +814,11 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
     const gen = signInGen;
     log(`Testing page ${index + 1}${again ? " again" : ""}${parallel > 1 ? ` on screen ${slot + 1}` : ""}: ${url}`);
     const r = await scanPage(context, url, index, opts, isFirst, runner, site, slot, loading);
+    if (r.offSite) {
+      log(`Left out ${url}: it sends the browser to another site (${new URL(r.offSite).hostname}), which is not tested`);
+      release(index, url, []);
+      return false;
+    }
     if (r.throttled && limit > 1) {
       limit = 1;
       log("The site answered 429 (too many requests): testing one page at a time from now on");

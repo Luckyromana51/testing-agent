@@ -144,7 +144,7 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
     const cases: CaseResult[] = [];
     for (const tc of plan) {
       o.signal?.throwIfAborted();
-      if (tc.sends && !o.sendForms) {
+      if (tc.sends && !o.sendForms && !tc.testMode) {
         cases.push({
           id: tc.id, kind: tc.kind, title: tc.title, url: tc.url, why: tc.why, expected: tc.expected,
           actual: "Not sent: safe mode does not send real enquiries. Turn on \"Send forms\" for a test site or your own site.",
@@ -173,6 +173,16 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
           }
         }
         const bug = r.bugs[0];
+        // Safe mode stopped a request on the way: the result is "could not test", never a bug.
+        if (failures && r.stopped.length) {
+          cases.push({
+            id: tc.id, kind: tc.kind, title: tc.title, url: tc.url, why: tc.why, expected: bug?.expected ?? tc.expected,
+            actual: `Could not test (blocked by safe mode): ${r.stopped[0]}.${bug ? ` The tester then saw: ${bug.title}.` : ""}`,
+            status: "blocked", severity: bug?.severity ?? tc.severity, by: "ai", steps: r.steps, outputs: r.outputs, consoleErrors: [...r.pageErrors, ...r.consoleErrors].slice(0, 20), failedRequests: r.failedRequests, tries, failures: 0,
+            confidence: "low", ms: Date.now() - t0, note: `Safe mode stopped: ${r.stopped.slice(0, 3).join("; ")}`,
+          });
+          continue;
+        }
         cases.push({
           id: tc.id, kind: tc.kind, title: tc.title, url: tc.url, why: tc.why, expected: bug?.expected ?? tc.expected,
           actual: bug ? `${bug.title}: ${bug.actual}` : r.verdict === "failed" ? "The goal could not be done." : r.verdict === "passed" ? "Everything tried worked." : `Explored ${r.steps.length} step(s) without finding a problem.`,
@@ -185,7 +195,8 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
         });
         continue;
       }
-      const mode = MODE[tc.kind] ?? "none";
+      // Test mode reads only: the form is sent, and the request is stopped in the browser.
+      const mode = tc.testMode ? "none" : MODE[tc.kind] ?? "none";
       const runOpts = { browser, artifactsDir: o.artifactsDir, mode, log: o.log, signal: o.signal };
       const first = await runCase(tc, runOpts);
       let verdict = judge(tc, first);
@@ -201,6 +212,14 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
         if (failures === 1) {
           verdict = { status: "passed", actual: `Failed once, then worked ${tries - 1} times: a one-off hiccup, not reported as a bug. First failure: ${verdict.actual}` };
         }
+      }
+      // Safe mode stopped a request: could not test, never a bug. Not in test mode, where stopping it
+      // is the test, and not for a form that should have refused bad details: that it tried to send
+      // them at all is the bug, and safe mode stopping the send is how it was seen.
+      const sendIsTheBug = /tried to send the bad details/.test(verdict.actual);
+      if (verdict.status === "failed" && first.stopped.length && !tc.testMode && !sendIsTheBug) {
+        verdict = { status: "blocked", actual: `Could not test (blocked by safe mode): ${first.stopped[0]}. Without safe mode the test would have seen: ${verdict.actual}` };
+        failures = 0;
       }
       cases.push(toResult(tc, first, verdict, tries, failures));
     }

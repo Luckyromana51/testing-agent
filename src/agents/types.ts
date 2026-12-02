@@ -180,6 +180,12 @@ export interface PageAgent extends AgentInfo {
    * at a time after the others; agents that only read the page all run at the same time.
    */
   interacts?: boolean;
+  /**
+   * Its High and Critical findings are tested again before they are reported (Lucky, December
+   * 2026): on a fresh copy of the page in its default state, and again after closing pop-ups. A
+   * finding that is not there both times is dropped, or marked "needs a manual check".
+   */
+  recheck?: boolean;
   run(ctx: PageContext): Promise<Finding[]> | Finding[];
 }
 

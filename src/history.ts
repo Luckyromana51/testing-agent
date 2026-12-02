@@ -30,6 +30,8 @@ export interface SiteSnapshot {
   host: string;
   product: string;
   bugs: BugSnap[];
+  /** The overall score shown for that test (for the score trend line). Older snapshots have none. */
+  score?: number;
 }
 
 /** The page template of an address: "/" for the home page, "/contact", or "/insights/*" for pages under a section. */
@@ -104,7 +106,7 @@ export function snapshotOf(run: Pick<Run, "id" | "url" | "createdAt" | "product"
   const host = siteHost(run.result.startUrl ?? run.url);
   if (!host) return null;
   const groups = groupFindings(run.result.findings.filter((f) => f.severity !== "info" && f.rule !== "check-error"));
-  return { runId: run.id, at: run.createdAt, host, product: run.product ?? "website", bugs: groups.map(snapOf) };
+  return { runId: run.id, at: run.createdAt, host, product: run.product ?? "website", bugs: groups.map(snapOf), score: run.result.overallScore };
 }
 
 export type BugChange = "new" | "came-back" | "still";
@@ -116,6 +118,8 @@ export interface HistoryCompare {
   counts: { new: number; still: number; cameBack: number; fixed: number };
   /** How many earlier tests of the site were compared. */
   runs: number;
+  /** By the bug's grouping key: how many tests in a row (this one included) the bug has been open. */
+  age: Map<string, number>;
 }
 
 /** The earlier bugs one current bug is the same as: same ID, same key, or (when unambiguous) the same rules on the same templates. */
@@ -149,8 +153,18 @@ export function compareHistory(current: BugSnap[], earlier: SiteSnapshot[], hidd
     for (const m of inLast) seenLast.add(m);
     change.set(b.key, inLast.length ? "still" : matches(b, unique, older).length ? "came-back" : "new");
   }
+  // Bug age: this test, plus each earlier test in a row (newest first) that had the same bug.
+  const age = new Map<string, number>();
+  for (const b of cur) {
+    let n = 1;
+    for (const snap of earlier) {
+      if (!matches(b, unique, snap.bugs.filter((x) => !hidden.has(x.key))).length) break;
+      n++;
+    }
+    age.set(b.key, n);
+  }
   const fixed = last.filter((b) => !seenLast.has(b)).map((b) => ({ id: b.id, key: b.key, title: b.title }));
   const counts = { new: 0, still: 0, cameBack: 0, fixed: fixed.length };
   for (const c of change.values()) c === "new" ? counts.new++ : c === "still" ? counts.still++ : counts.cameBack++;
-  return { change, fixed, counts, runs: earlier.length };
+  return { change, fixed, counts, runs: earlier.length, age };
 }

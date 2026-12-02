@@ -434,6 +434,7 @@ export const tabletAgent: PageAgent = {
   products: WEB_PRODUCTS,
   stage: "tablet",
   skipErrorPages: true,
+  recheck: true,
   async run({ page, url }) {
     const out: Finding[] = [];
     const r = (await page.evaluate(TABLET_JS)) as { overflow: number; navLinks: number; toggles: number; hiddenNav: number; small: string[] };

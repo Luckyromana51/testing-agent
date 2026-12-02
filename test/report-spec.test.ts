@@ -352,7 +352,9 @@ describe("round 3, 2: speed measured alone, median of 3", () => {
       { rule: "perf:lcp", title: "Main content takes 8.0 s to appear (LCP)", pageUrl: "https://x.test/services/c" },
       { rule: "perf:lcp", title: "Main content takes 7.0 s to appear (LCP)", pageUrl: "https://x.test/" },
     ]);
-    assert.deepEqual(plan, ["https://x.test/insights/b", "https://x.test/services/c", "https://x.test/"]);
+    // The worst page and one page of each template first, then (round 4) the slowest others, up to the sample size.
+    assert.deepEqual(plan.slice(0, 3), ["https://x.test/insights/b", "https://x.test/services/c", "https://x.test/"]);
+    assert.deepEqual(plan.slice(3), ["https://x.test/insights/a"]);
   });
   it("leads with the median measured alone, and keeps title and steps the same number", () => {
     const alone = f({ rule: "perf:lcp", category: "performance", severity: "high", title: "Main content takes 4.5 s to appear (LCP)", pageUrl: "https://x.test/", measure: { values: [4400, 4500, 4700], median: 4500, limit: 2500, alone: true }, steps: ["Open https://x.test/", "Time it", "Repeat 3 times and take the middle number: 4.5 s here"], expected: "The main content shows within 2.5 s." });

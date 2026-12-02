@@ -53,7 +53,8 @@ export type ComponentKind =
   | "share-buttons"
   | "logout"
   | "main-cta"
-  | "nav";
+  | "nav"
+  | "booking";
 
 export interface Component {
   kind: ComponentKind;
@@ -91,7 +92,8 @@ export interface SiteMap {
 /** One thing to do in the browser. Targets are plain words (a button's text, a field's label) or a CSS selector. */
 export type Action =
   | { do: "open"; url: string }
-  | { do: "click"; target: string }
+  /** label: what a person calls it ("the menu link About"), for the steps in the report. */
+  | { do: "click"; target: string; label?: string }
   | { do: "fill"; target: string; value: string }
   | { do: "select"; target: string; value: string }
   | { do: "check"; target: string }
@@ -103,7 +105,11 @@ export type Action =
   | { do: "url-has"; text: string }
   | { do: "hidden"; target: string }
   | { do: "download"; target: string; expect?: OutputExpectation }
-  | { do: "screenshot"; label?: string };
+  | { do: "screenshot"; label?: string }
+  /** The page that is open now answered without an error and is not a "page not found" screen. */
+  | { do: "page-ok" }
+  /** Switch to a phone-sized screen (390 x 844) and load the page again. */
+  | { do: "phone" };
 
 /** What the output file must be like. */
 export interface OutputExpectation {
@@ -142,6 +148,8 @@ export type CaseKind =
   | "chat-widget"
   | "modal"
   | "form-formats"
+  | "book-meeting"
+  | "main-menu"
   | "ai-goal";
 
 export interface TestCase {
@@ -163,6 +171,12 @@ export interface TestCase {
   budget?: number;
   /** It sends a form or changes data: only with "Send forms" on (test site or own site). */
   sends?: boolean;
+  /**
+   * Test mode (safe mode on a live site): the form is filled with real-looking details and sent,
+   * but the request is stopped in the browser, so no enquiry reaches the site. What can be checked
+   * is that the form takes the details and tries to send them.
+   */
+  testMode?: boolean;
 }
 
 export interface StepRecord {

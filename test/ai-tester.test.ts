@@ -195,7 +195,10 @@ describe("AI tester: end to end on an image-to-PDF converter", () => {
   it("safe mode never sends an enquiry", () => {
     assert.ok(!buggy.requests.some((r) => r.method === "POST" && r.path === "/contact"));
     assert.ok(!good.requests.some((r) => r.method === "POST" && r.path === "/contact"));
-    assert.equal(goodRun.report.cases.find((x) => x.kind === "contact-submit")?.status, "skipped");
+    // Round 4: the contact form is filled in and sent in test mode; the request is stopped in the browser.
+    const submit = goodRun.report.cases.find((x) => x.kind === "contact-submit");
+    assert.equal(submit?.status, "passed");
+    assert.match(submit?.actual ?? "", /Test mode/);
   });
 
   it("an exploratory goal, driven by a model, replays the steps it took", async () => {

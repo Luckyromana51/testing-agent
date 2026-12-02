@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { runAiTester } from "../tester/index.js";
 import { pickBrain } from "../tester/llm.js";
+import { proofOf } from "../tester/proof.js";
 import { testerHtml } from "../tester/report.js";
 import type { TesterReport } from "../tester/types.js";
 import type { Tool, ToolContext, ToolOutput } from "./types.js";
@@ -130,6 +131,7 @@ export const aiTesterTool: Tool = {
     await mkdir(path.dirname(hist), { recursive: true }).catch(() => {});
     await writeFile(hist, JSON.stringify(report)).catch(() => {});
     const n = (s: string) => report.cases.filter((c) => c.status === s).length;
+    const { types, tasks } = proofOf(report);
     const key = report.cases.find((c) => c.kind === "upload-convert" && c.outputs.length);
     return {
       findings,
@@ -150,6 +152,8 @@ export const aiTesterTool: Tool = {
         ...(key ? key.steps.filter((s) => s.screenshot).slice(-2).map((s) => ({ file: s.screenshot as string, label: `${key.title}: ${s.text}` })) : []),
         ...(key?.outputs[0]?.previews ?? []).slice(0, 3).map((p, i) => ({ file: p, label: `Output page ${i + 1}` })),
       ],
+      types,
+      tasks,
       table: {
         title: "Test cases",
         columns: ["Result", "Test case", "What happened", "Confidence"],

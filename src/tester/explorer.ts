@@ -131,7 +131,7 @@ ${seen.elements.map((e) => `${e.n}: ${e.tag}${e.type ? ` ${e.type}` : ""} "${e.n
 Page text: ${seen.text}
 
 Test files you can upload: "good" (one ${o.files?.family ?? "picture"}), "several" (${o.files?.good.length ?? 3} in a known order), "wrong" (a text file with the wrong name).
-Pick ONE next action. Report a bug only when the screen proves it. Never pay, place an order, delete, or contact real people.`;
+Pick ONE next action. Report a bug only when the screen proves it. A button marked (disabled) is not a bug: it waits for something to be chosen first (a page, a file, an option), so choose that before pressing it. Stay on this site. Never pay, place an order, delete, or contact real people.`;
       let step: z.infer<typeof Step>;
       try {
         step = await o.brain.ask(Step, prompt, shot && o.brain.vision ? [{ data: shot, type: "image/jpeg" }] : undefined, { maxTokens: 3000 });
@@ -149,6 +149,8 @@ Pick ONE next action. Report a bug only when the screen proves it. Never pay, pl
             if (!loc || !el) throw new Error("No element chosen");
             if (NEVER_CLICK.test(el.name)) throw new Error(`Not clicked in safe mode: "${el.name}"`);
             rec.text = `Click "${el.name || el.tag}"`;
+            // Like a person: a greyed-out button is not pressed (Remove pages needs a page chosen first).
+            if (el.disabled || !(await loc.isEnabled({ timeout: 2000 }).catch(() => true))) throw new Error(`"${el.name || el.tag}" is disabled until something is chosen first: choose it (a page, a file, an option), then press the button`);
             await loc.click({ timeout: 10_000 });
             r.actions.push({ do: "click", target: el.name || `[data-glv-x="${el.n}"]` });
             break;
@@ -217,7 +219,8 @@ Pick ONE next action. Report a bug only when the screen proves it. Never pay, pl
       rec.screenshot = name;
       r.steps.push(rec);
       history.push(`${n}. ${rec.text}${rec.ok ? "" : ` (failed: ${rec.error})`} -> now on ${page.url()}`);
-      if (step.bug) r.bugs.push({ ...step.bug, step: n });
+      // A bug "seen" on a press of a disabled button is the tester's own order of steps, not a bug.
+      if (step.bug && !/is disabled until/.test(rec.error ?? "")) r.bugs.push({ ...step.bug, step: n });
       if (step.verdict !== "continue" || step.action.type === "done") {
         r.verdict = step.verdict === "continue" ? "passed" : step.verdict;
         break;

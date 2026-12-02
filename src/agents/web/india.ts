@@ -63,8 +63,8 @@ async function dpdpFindings({ browser, origin, pages, log }: SiteContext): Promi
   const out: Finding[] = [];
   const home = await getText(browser.request, `${origin}/`);
   if (!home) throw new Error("The home page could not be read.");
-  const add = (rule: string, severity: Severity, title: string, detail: string, pageUrl: string, evidence?: string) =>
-    out.push(finding({ category: "security", rule, severity, title, detail, pageUrl, evidence }));
+  const add = (rule: string, severity: Severity, title: string, detail: string, pageUrl: string, evidence?: string, card?: Pick<Finding, "steps" | "expected" | "actual">) =>
+    out.push(finding({ category: "security", rule, severity, title, detail, pageUrl, evidence, ...card }));
   // Find the privacy notice: a link on the home page, or a crawled page about privacy.
   const links = linksOf(home.text, home.url);
   const privacyUrl =
@@ -91,6 +91,12 @@ async function dpdpFindings({ browser, origin, pages, log }: SiteContext): Promi
           `Privacy notice does not explain ${m.what}`,
           `India's DPDP Act needs the notice to tell people ${m.what} (${m.ref}). Add a short, plain-language section on it.`,
           privacyUrl,
+          undefined,
+          {
+            steps: [`Open the privacy notice: ${privacyUrl}`, `Read it from top to bottom, looking for ${m.what}`, "It is not there"],
+            expected: `The privacy notice explains ${m.what}.`,
+            actual: `The privacy notice does not explain ${m.what}.`,
+          },
         );
       }
       if (/\bgdpr\b/i.test(text) && !/\b(dpdp|digital personal data protection)\b/i.test(text)) {
@@ -103,9 +109,15 @@ async function dpdpFindings({ browser, origin, pages, log }: SiteContext): Promi
     add(
       "dpdp:english-only",
       "low",
-      "Notice only in English",
+      "Privacy notice only in English",
       "DPDP Rule 3 and Section 5(3) give people the option to read the notice in English or any language of the Eighth Schedule. Offer at least Hindi (and the language of your main region).",
       home.url,
+      undefined,
+      {
+        steps: [`Open the home page (${home.url}) and the privacy notice${privacyUrl ? ` (${privacyUrl})` : ""}`, "Look for a language switch, or a link to the notice in Hindi or another Indian language", "There is none: the notice can only be read in English"],
+        expected: "The privacy notice can be read in English and in Hindi or the region's language, or says how to get it in one.",
+        actual: "The privacy notice is offered only in English, with no language switch.",
+      },
     );
   }
   log(`DPDP: privacy notice ${privacyUrl ?? "not found"}`);

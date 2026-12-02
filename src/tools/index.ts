@@ -525,6 +525,8 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
         ...(out.tested ? { tested: out.tested } : {}),
         ...(out.checked ? { checked: out.checked } : {}),
         ...(out.table ? { table: out.table } : {}),
+        ...(out.types?.length ? { types: out.types } : {}),
+        ...(out.tasks?.length ? { tasks: out.tasks } : {}),
       });
       log(`${tool.name}: ${stat.findings} findings${merged ? `, ${merged} already found by the platform's checks` : ""}`);
     } else {

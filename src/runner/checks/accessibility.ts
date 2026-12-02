@@ -1,7 +1,11 @@
 import { AxeBuilder } from "@axe-core/playwright";
 import type { Page } from "playwright";
 import type { Finding, Severity } from "../../types.js";
+import { markSelectors } from "../../agents/web/shot.js";
 import { finding } from "../finding.js";
+
+/** The CSS selectors of axe's nodes that are in the page itself (not inside a frame or shadow root). */
+const selectorsOf = (nodes: { target: unknown[] }[]) => nodes.map((n) => (n.target.length === 1 && typeof n.target[0] === "string" ? n.target[0] : "")).filter(Boolean);
 
 const IMPACT: Record<string, Severity> = {
   critical: "critical",
@@ -36,7 +40,7 @@ export async function accessibilityFindings(page: Page, url: string): Promise<Fi
     .disableRules(["target-size"])
     .analyze();
 
-  return results.violations.map((v) =>
+  const out = results.violations.map((v) =>
     finding({
       category: "accessibility",
       rule: `axe:${v.id}`,
@@ -51,6 +55,13 @@ export async function accessibilityFindings(page: Page, url: string): Promise<Fi
       count: v.nodes.length,
     }),
   );
+  // Mark the elements of the worse problems, so their picture shows them outlined.
+  for (const [i, v] of results.violations.entries()) {
+    if (out[i].severity === "low" || out[i].severity === "info") continue;
+    const kind = `axe-${v.id}`;
+    if (await markSelectors(page, selectorsOf(v.nodes as { target: unknown[] }[]), kind)) out[i].marked = kind;
+  }
+  return out;
 }
 
 /** WCAG 2.2 target size (24 x 24 px, with axe's spacing and inline-link exceptions), run at phone width. */
@@ -58,6 +69,7 @@ export async function tapTargetFindings(page: Page, url: string): Promise<Findin
   const results = await new AxeBuilder({ page: page as unknown as AxePage }).withRules(["target-size"]).analyze();
   const nodes = results.violations.flatMap((v) => v.nodes);
   if (!nodes.length) return [];
+  const marked = await markSelectors(page, selectorsOf(nodes as { target: unknown[] }[]), "tap-targets");
   return [
     finding({
       category: "mobile",
@@ -72,6 +84,7 @@ export async function tapTargetFindings(page: Page, url: string): Promise<Findin
         .map((n) => n.target.join(" "))
         .join("\n"),
       count: nodes.length,
+      ...(marked ? { marked: "tap-targets" } : {}),
     }),
   ];
 }

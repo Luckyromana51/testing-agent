@@ -1,4 +1,5 @@
 import type { BrowserContext, Request } from "playwright";
+import { registrableDomain } from "../agents/web/domain.js";
 
 /*
  * Safe mode: the AI tester behaves like a careful tester on a live site. It never places an
@@ -26,6 +27,8 @@ export const NEVER_CLICK = /\b(place (my )?order|confirm (and )?pay|pay now|pay 
 const BEACON = /google-analytics\.com|googletagmanager\.com|analytics\.google\.com|facebook\.com\/tr|connect\.facebook\.net|doubleclick\.net|clarity\.ms|hotjar|linkedin\.com\/(px|li)|bat\.bing\.com|snap\.licdn|tiktok\.com\/(i18n|api\/v2\/pixel)|plausible|matomo|segment\.(io|com)|mixpanel|amplitude/i;
 
 const UPLOADISH = /upload|convert|process|merge|compress|split|resize|file|image|pdf|api|job|task|tool/i;
+/** Requests that send a personal enquiry, a sign-up or a comment: only with "Send forms" on. */
+const ENQUIRY = /contact|enquir|inquir|newsletter|subscribe|comment|feedback|lead|quote|callback|wpcf7|wpforms|gform|ninja-forms|formidable|elementor[-_]pro[-_]forms|hubspot\.com\/submissions|forms\.hsforms|mailchimp|list-manage|sendinblue|brevo|register|sign-?up|signup/i;
 
 export interface Guard {
   /** What was stopped, in plain words. */
@@ -58,9 +61,19 @@ export async function guard(context: BrowserContext, mode: WriteMode): Promise<G
     if (NEVER.test(url)) return stop("never sent (order, payment or delete)");
     if (g.mode === "none") return stop("not sent: safe mode reads only in this test");
     if (g.mode === "uploads") {
+      // The site's own tool requests go through (upload, convert, status checks): safe mode stops only
+      // harmful ones (orders, payments, deletes, above) and personal enquiries, sign-ups and comments.
       const multipart = /multipart\/form-data/i.test(req.headers()["content-type"] ?? "");
       if (multipart || UPLOADISH.test(new URL(url).pathname)) return route.continue();
-      return stop("not sent: safe mode sends only the test files in this test");
+      const body = (req.postData() ?? "").slice(0, 2000);
+      let own = false;
+      try {
+        own = registrableDomain(new URL(url).hostname) === registrableDomain(new URL(req.frame().url()).hostname);
+      } catch {
+        own = false;
+      }
+      if (own && !ENQUIRY.test(url) && !/(^|[&"{,\s])(e-?mail|your-email|message|your-message|phone|mobile)["=:]/i.test(body)) return route.continue();
+      return stop("not sent: safe mode does not send enquiries, sign-ups or comments (turn on \"Send forms\" for a test site or your own site)");
     }
     return route.continue();
   });

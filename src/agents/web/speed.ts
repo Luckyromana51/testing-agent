@@ -3,6 +3,7 @@ import { finding } from "../../runner/finding.js";
 import { WEB_PRODUCTS } from "../../products.js";
 import type { Finding, PageResult } from "../../types.js";
 import type { PageAgent } from "../types.js";
+import { MARK_JS } from "./shot.js";
 
 interface PageMetrics {
   ttfb: number;
@@ -35,8 +36,18 @@ const RECHECK: Record<string, { key: "lcp" | "ttfb" | "load"; limit: number; lab
 };
 const secs = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
-/** Most pages measured again alone, 3 times each. */
-export const RECHECK_PAGES = 6;
+/** Pages measured again alone, 3 times each (Lucky: a sample of 10 to 20). */
+export const RECHECK_PAGES = 15;
+/** Pages measured at the same time during the re-check (Lucky: 1 or 2). */
+export const RECHECK_AT_ONCE: number = 2;
+
+/** The severity of a speed number, from Google's thresholds. Pure, for tests. */
+export function speedSeverity(rule: string, ms: number): Finding["severity"] {
+  if (rule === "perf:lcp") return ms > 4000 ? "high" : ms > 2500 ? "medium" : "info";
+  if (rule === "perf:ttfb") return ms > 1800 ? "medium" : ms > 800 ? "low" : "info";
+  if (rule === "slow-page") return ms > 10_000 ? "medium" : "info";
+  return "info";
+}
 
 /** The page template of an address: "/", "/contact", "/insights/*". */
 function templateOf(url: string): string {
@@ -50,7 +61,8 @@ function templateOf(url: string): string {
 
 /**
  * Which pages to measure again alone: the slowest page of each kind of speed problem, then one page
- * of each page template (most common first), up to RECHECK_PAGES. Pure, for tests.
+ * of each page template (most common first), then the next slowest pages, up to RECHECK_PAGES.
+ * Pure, for tests.
  */
 export function recheckPlan(timing: Pick<Finding, "rule" | "title" | "pageUrl">[], max = RECHECK_PAGES): string[] {
   const num = (f: Pick<Finding, "title">) => Number(/([\d.]+) s/.exec(f.title)?.[1] ?? 0);
@@ -66,25 +78,28 @@ export function recheckPlan(timing: Pick<Finding, "rule" | "title" | "pageUrl">[
   for (const f of timing) byTemplate.set(templateOf(f.pageUrl), [...(byTemplate.get(templateOf(f.pageUrl)) ?? []), f.pageUrl]);
   const templates = [...byTemplate.entries()].sort((a, b) => b[1].length - a[1].length);
   for (const [t, urls] of templates) if (!out.some((u) => templateOf(u) === t)) add(urls[0]);
+  // Then the slowest of the rest, so the sample is 10 to 20 pages when the site has that many.
+  for (const f of [...timing].sort((a, b) => num(b) - num(a))) add(f.pageUrl);
   return out;
 }
 
 /**
  * Speed is measured while many pages load at once, which slows the site down and makes numbers jump
- * from test to test (Lucky saw LCP 4.1 s, 4.6 s, 14.7 s and 9.0 s on the same site). So after the
- * main test, a few pages are measured again one at a time, 3 times each (low concurrency, one
- * browser tab), and the median is the number reported:
- * - a page that is fast when measured alone is dropped (the slow number was the test's own load);
+ * from test to test (Lucky saw LCP 4.1 s, 4.6 s, 14.7 s, 9.0 s and 8.1 s on the same site). So after
+ * the main test and the other site-wide checks, a sample of 10 to 20 pages is measured again, one or
+ * two at a time, 3 times each, and the median is the number reported:
+ * - the median sets the severity and the score (a page that is fast alone is dropped);
  * - pages of the same template as a page that was fast alone are dropped too, for the same reason;
- * - the rest keep their main-test number, marked "measured under load".
+ * - the rest keep their main-test number as information only, marked "measured under load": it is
+ *   not scored and never makes "Fix these 5 first".
  */
 export async function recheckSpeed(context: import("playwright").BrowserContext, findings: Finding[], parallel: number, log: (m: string) => void, max = RECHECK_PAGES): Promise<void> {
   const timing = findings.filter((f) => f.rule in RECHECK);
   if (!timing.length) return;
   const plan = recheckPlan(timing, max);
-  log(`Measuring ${plan.length} page${plan.length === 1 ? "" : "s"} again for speed, 3 times each, one page at a time`);
+  log(`Measuring ${plan.length} page${plan.length === 1 ? "" : "s"} again for speed, 3 times each, ${RECHECK_AT_ONCE === 1 ? "one page" : `${RECHECK_AT_ONCE} pages`} at a time`);
   const alone = new Map<string, Record<"lcp" | "ttfb" | "load", number[]>>();
-  for (const url of plan) {
+  const measureAlone = async (url: string) => {
     const values = { lcp: [] as number[], ttfb: [] as number[], load: [] as number[] };
     for (let i = 0; i < 3; i++) {
       const page = await context.newPage();
@@ -100,7 +115,8 @@ export async function recheckSpeed(context: import("playwright").BrowserContext,
       }
     }
     alone.set(url, values);
-  }
+  };
+  for (let i = 0; i < plan.length; i += RECHECK_AT_ONCE) await Promise.all(plan.slice(i, i + RECHECK_AT_ONCE).map(measureAlone));
   const drop = new Set<Finding>();
   /** Templates whose page was fast when measured alone, by rule. */
   const fastTemplate = new Map<string, Set<string>>();
@@ -123,12 +139,14 @@ export async function recheckSpeed(context: import("playwright").BrowserContext,
       const first = Number(/([\d.]+) s/.exec(f.title)?.[1] ?? 0) * 1000;
       const over = v.filter((x) => x > r.limit).length;
       f.title = f.title.replace(/[\d.]+ s/, secs(mid));
-      f.evidence = `${r.label} ${v.map(secs).join(", ")} (3 runs, one page at a time, after the main test; during the main test: ${secs(first)})`;
+      // The clean number sets the severity (and so the score), not the number taken under load.
+      f.severity = speedSeverity(rule, mid);
+      f.evidence = `${r.label} ${v.map(secs).join(", ")} (3 runs, ${RECHECK_AT_ONCE === 1 ? "one page" : `at most ${RECHECK_AT_ONCE} pages`} at a time, after the main test; during the main test: ${secs(first)})`;
       f.measure = { values: v, median: mid, limit: r.limit, alone: true };
       f.reproduced = { tries: v.length, failed: over };
       f.confidence = over >= 2 ? "high" : "medium";
       f.expected = r.key === "lcp" ? `The main content shows within ${secs(r.limit)}.` : r.key === "ttfb" ? `The server starts answering within ${secs(r.limit)}.` : `The page finishes loading within ${secs(r.limit)}.`;
-      f.actual = `${secs(mid)}: the median of ${v.map(secs).join(", ")} in 3 runs, one page at a time.`;
+      f.actual = `${secs(mid)}: the median of ${v.map(secs).join(", ")} in 3 runs, measured on its own.`;
       f.steps = [`Open ${f.pageUrl} in a fresh browser window`, `Time how long until ${r.key === "lcp" ? "the main picture or heading shows" : r.key === "ttfb" ? "the server starts sending the page" : "the page stops loading"} (Chrome DevTools > Performance, or PageSpeed Insights)`, `Repeat 3 times and take the middle number: ${secs(mid)} here`];
       f.underLoad = false;
     }
@@ -142,9 +160,11 @@ export async function recheckSpeed(context: import("playwright").BrowserContext,
       continue;
     }
     if (parallel > 2) {
+      // Not measured alone: shown as information, not scored, never a top fix.
       f.underLoad = true;
-      f.detail += ` Measured under load: ${parallel} pages were tested at the same time, so this number may be higher than a visitor sees.`;
-      f.confidence = "medium";
+      f.severity = "info";
+      f.detail += ` Measured under load: ${parallel} pages were tested at the same time, so this number may be higher than a visitor sees. Shown as information only: the score uses the pages measured on their own.`;
+      f.confidence = "low";
     }
   }
   if (drop.size) log(`Speed: ${drop.size} slow result${drop.size === 1 ? "" : "s"} left out, because the page (or a page of the same kind) was fast when measured alone`);
@@ -179,6 +199,23 @@ export async function speedFindings(page: Page, url: string, result: PageResult)
       `Main content takes ${sec(m.lcp)} to appear (LCP)`,
       "Largest Contentful Paint should be under 2.5 s (Google ranks pages over 4 s as poor). Compress and resize the main image, preload it, and cut render-blocking scripts and fonts.",
     );
+    // The picture outlines the main element itself (usually the hero image), so the fix is clear.
+    const marked = (await page
+      .evaluate(
+        `new Promise(function (resolve) {
+          var MARK = ${MARK_JS};
+          try {
+            new PerformanceObserver(function (l) {
+              var e = l.getEntries(); var el = e.length && e[e.length - 1].element;
+              if (el) MARK(el, "lcp");
+              resolve(!!el);
+            }).observe({ type: "largest-contentful-paint", buffered: true });
+          } catch (e) { resolve(false); }
+          setTimeout(function () { resolve(false); }, 300);
+        })`,
+      )
+      .catch(() => false)) as boolean;
+    if (marked) out[out.length - 1].marked = "lcp";
   } else if (m.load > 10_000) {
     add(
       "slow-page",

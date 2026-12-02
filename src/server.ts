@@ -961,14 +961,15 @@ export async function createApp(opts: AppOptions) {
     if (!run.result) throw new HttpError(409, "This test has no result yet.");
     return run;
   };
+  const appendixOpts = (run: Run) => ({ issues: run.projectId ? stores.issues.list(run.projectId) : [], artifactsDir: queue.artifactsDir(run.id), earlier: stores.runs.siteHistory(run) });
   app.get<{ Params: { id: string } }>("/api/runs/:id/appendix.html", async (req, reply) => {
     const run = runWithResult(req.params.id);
     reply.header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:").header("X-Content-Type-Options", "nosniff");
-    return reply.type("text/html; charset=utf-8").send(appendixHtml(run, stores.projects.get(run.projectId ?? "")?.name ?? run.url));
+    return reply.type("text/html; charset=utf-8").send(appendixHtml(run, stores.projects.get(run.projectId ?? "")?.name ?? run.url, undefined, appendixOpts(run)));
   });
   app.get<{ Params: { id: string } }>("/api/runs/:id/appendix.pdf", async (req, reply) => {
     const run = runWithResult(req.params.id);
-    const pdf = await reportPdf(appendixHtml(run, stores.projects.get(run.projectId ?? "")?.name ?? run.url));
+    const pdf = await reportPdf(appendixHtml(run, stores.projects.get(run.projectId ?? "")?.name ?? run.url, undefined, appendixOpts(run)));
     reply.header("Content-Disposition", `attachment; filename="${exportOf(run.id).name}-appendix.pdf"`).header("X-Content-Type-Options", "nosniff");
     return reply.type("application/pdf").send(pdf);
   });

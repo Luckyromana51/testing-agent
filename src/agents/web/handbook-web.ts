@@ -39,8 +39,10 @@ export const backForwardAgent: SiteAgent = {
   engine: "web",
   products: WEB_PRODUCTS,
   stage: "site",
-  async run({ browser, pages, site }) {
-    const trail = goodPages(pages, 3).filter((p) => !isUnsafeLink(p.url, site.loggedIn));
+  // Lucky (December 2026): it timed out while other checks loaded pages. It runs after them, alone.
+  runsLast: true,
+  async run({ browser, pages, site, log }) {
+    const trail = goodPages(pages, 5).filter((p) => !isUnsafeLink(p.url, site.loggedIn));
     if (trail.length < 2) return [];
     const page: Page = await browser.newPage();
     const guard = await readOnly(page, { loggedIn: site.loggedIn, unsafe: site.unsafe });
@@ -52,10 +54,28 @@ export const backForwardAgent: SiteAgent = {
     try {
       // Errors a page already shows on a normal visit are reported by the console check, not here.
       const known = new Set<string>();
+      // Each page: the document only (not every image), a long wait, and one more try. A page that
+      // still does not open is left out of the trail; three that open are enough.
+      const opened: PageResult[] = [];
+      let lastError = "";
       for (const p of trail) {
-        await page.goto(p.url, { waitUntil: "load", timeout: 30_000 });
-        await sleep(300);
+        if (opened.length >= 3) break;
+        let ok = false;
+        for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+          ok = await page
+            .goto(p.url, { waitUntil: "domcontentloaded", timeout: 60_000 })
+            .then(() => true)
+            .catch((e: Error) => ((lastError = e.message.split("\n")[0]), false));
+          if (!ok) await sleep(2_000);
+        }
+        if (ok) {
+          await page.waitForLoadState("load", { timeout: 15_000 }).catch(() => {});
+          await sleep(300);
+          opened.push(p);
+        } else log(`Back and forward: ${p.url} did not open twice (${lastError}), left out of the trail`);
       }
+      if (opened.length < 2) throw new Error(`Could not open two pages in a row to press Back and Forward on (${lastError || "the pages did not load"})`);
+      trail.splice(0, trail.length, ...opened);
       for (const e of errors) known.add(e);
       const steps: { press: "back" | "forward"; expect: PageResult }[] = [];
       for (let i = trail.length - 2; i >= 0; i--) steps.push({ press: "back", expect: trail[i] });
@@ -64,7 +84,9 @@ export const backForwardAgent: SiteAgent = {
       for (const s of steps) {
         tried++;
         const before = errors.length;
-        const res = s.press === "back" ? await page.goBack({ waitUntil: "load", timeout: 20_000 }).catch(() => null) : await page.goForward({ waitUntil: "load", timeout: 20_000 }).catch(() => null);
+        const go = () => (s.press === "back" ? page.goBack({ waitUntil: "domcontentloaded", timeout: 45_000 }) : page.goForward({ waitUntil: "domcontentloaded", timeout: 45_000 }));
+        const res = await go().catch(() => null);
+        await page.waitForLoadState("load", { timeout: 15_000 }).catch(() => {});
         await sleep(300);
         const now = page.url();
         const title = await page.title().catch(() => "");

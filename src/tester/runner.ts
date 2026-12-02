@@ -132,7 +132,7 @@ function describeStep(a: Action, files: Record<string, string>): string {
     case "open":
       return `Open ${a.url}`;
     case "click":
-      return a.target === "@action" ? "Press the tool's main button (Convert / Start...)" : a.target === "@accept" ? "Press Accept on the cookie banner" : `Click "${a.target}"`;
+      return a.target === "@action" ? "Press the tool's main button (Convert / Start...)" : a.target === "@accept" ? "Press Accept on the cookie banner" : a.target === "@menu" ? "Open the menu (the menu button on a phone)" : a.label ? `Click ${a.label}` : `Click "${a.target}"`;
     case "fill":
       return `Type "${a.value}" into "${a.target}"`;
     case "select":
@@ -157,6 +157,10 @@ function describeStep(a: Action, files: Record<string, string>): string {
       return a.target === "@action" ? "Press the tool's main button and save the file it gives back" : a.target ? `Click "${a.target}" and save the file` : "Save the file the site gives";
     case "screenshot":
       return `Take a picture${a.label ? `: ${a.label}` : ""}`;
+    case "page-ok":
+      return "Check the page opened without an error";
+    case "phone":
+      return "Switch to a phone-sized screen (390 x 844)";
   }
 }
 
@@ -282,12 +286,28 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
       return;
     case "click": {
       if (NEVER_CLICK.test(a.target)) throw new Error(`Not clicked in safe mode: "${a.target}" would place an order, pay or delete`);
+      if (a.target === "@menu") return openMenu(page);
       const { locator } = await locate(page, a.target, "click");
       const label = ((await locator.innerText({ timeout: 2000 }).catch(() => "")) || "").trim();
       if (NEVER_CLICK.test(label)) throw new Error(`Not clicked in safe mode: "${label}" would place an order, pay or delete`);
+      // Like a person: a greyed-out button is not pressed. It waits for something to be chosen first.
+      if (!(await locator.isEnabled({ timeout: 2000 }).catch(() => true))) throw new Error(`"${label || a.target}" is disabled until something is chosen first (for example a page or a file)`);
       await locator.click({ timeout });
       return;
     }
+    case "page-ok": {
+      const status = (await page.evaluate("(performance.getEntriesByType('navigation')[0] || {}).responseStatus || 0").catch(() => 0)) as number;
+      const head = ((await page.evaluate("(document.title || '') + ' ' + ((document.querySelector('h1') || {}).innerText || '')").catch(() => "")) as string).slice(0, 300);
+      if (status >= 400) throw new Error(`${page.url()} answered with an error (HTTP ${status})`);
+      if (/\b(404|page not found|not found|page (does not|doesn't) exist|nothing (was )?found here)\b/i.test(head)) throw new Error(`${page.url()} shows a "page not found" screen ("${head.trim().slice(0, 80)}")`);
+      return;
+    }
+    case "phone":
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.reload({ waitUntil: "domcontentloaded", timeout: 45_000 });
+      await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
+      await page.evaluate(COMPONENTS_JS).catch(() => {});
+      return;
     case "fill": {
       const { locator } = await locate(page, a.target, "field");
       await locator.fill(a.value, { timeout });
@@ -359,6 +379,24 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
       await download(page, context, a.target, a.expect ?? {}, data, tc, opts);
       return;
   }
+}
+
+/** Opens the phone menu: the menu button (☰), or nothing to do when the menu links already show. */
+async function openMenu(page: Page): Promise<void> {
+  const looks = "[aria-label*=menu i], [aria-controls*=menu i], [aria-controls*=nav i], [class*=hamburger i], [class*=menu-toggle i], [class*=nav-toggle i], [class*=navbar-toggler i], [id*=menu-toggle i]";
+  const toggle = page.locator(`:is(button, [role=button], a, summary):is(${looks})`).filter({ visible: true });
+  const n = await toggle.count().catch(() => 0);
+  for (let i = 0; i < Math.min(n, 4); i++) {
+    const t = toggle.nth(i);
+    const box = await t.boundingBox().catch(() => null);
+    // The menu button sits in the top part of the screen.
+    if (!box || box.y > 300) continue;
+    await t.click({ timeout: 10_000 });
+    return;
+  }
+  const links = await page.locator("header nav a, nav a, [role=navigation] a").filter({ visible: true }).count().catch(() => 0);
+  if (links >= 2) return;
+  throw new Error("No menu button and no menu links can be seen on a phone");
 }
 
 const DOWNLOAD_WORDS = /download|save|get (your )?(file|pdf)|export/i;
