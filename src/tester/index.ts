@@ -49,6 +49,8 @@ export interface TesterOptions {
   browser?: Browser;
   /** Re-runs of a failed case (2 means up to 3 tries in all). */
   retries?: number;
+  /** The owner's test email address for forms (round 6: spam filters block made-up addresses). */
+  testEmail?: string;
 }
 
 const MODE: Partial<Record<CaseKind, WriteMode>> = {
@@ -60,6 +62,7 @@ const MODE: Partial<Record<CaseKind, WriteMode>> = {
   "login-wrong-password": "forms",
   logout: "forms",
   "contact-submit": "forms",
+  "contact-spam": "forms",
   search: "forms",
   "search-nothing": "forms",
   "filters-sort": "forms",
@@ -74,6 +77,25 @@ const MODE: Partial<Record<CaseKind, WriteMode>> = {
   "forgot-password": "none",
   newsletter: "none",
 };
+
+/**
+ * How a second, different method confirmed a failure (round 6: a High or Critical needs one): the
+ * case failed again in a fresh browser, and the network log, the browser's error log, the page's
+ * own title or the file's bytes show the same problem. A failure read only from the screen's text
+ * has no second method, and goes to "Needs manual check".
+ */
+export function secondMethod(d: Pick<RunData, "steps" | "failedRequests" | "pageErrors" | "outputs">, failures: number): string | undefined {
+  if (failures < 2) return undefined;
+  const bad = d.steps.find((s) => !s.ok)?.error ?? "";
+  const http = /answered with an error \(HTTP (\d+)\)/.exec(bad);
+  if (http) return `Failed again in a fresh browser, and the server's own answer was HTTP ${http[1]}`;
+  if (/shows a "page not found" screen/.test(bad)) return "Failed again in a fresh browser, and the page's own title or heading says it was not found";
+  const five = d.failedRequests.find((r) => /^5\d\d/.test(r));
+  if (five) return `Failed again in a fresh browser, and the network log shows the server error (${five.split(" ")[0]})`;
+  if (d.pageErrors.length) return "Failed again in a fresh browser, and the browser's own error log shows the error";
+  if (d.outputs.some((o) => o.checks.some((c) => !c.ok))) return "Failed again in a fresh browser, and the file's own bytes show the problem";
+  return undefined;
+}
 
 function toResult(tc: TestCase, d: RunData, verdict: ReturnType<typeof judge>, tries: number, failures: number): CaseResult {
   return {
@@ -100,6 +122,7 @@ function toResult(tc: TestCase, d: RunData, verdict: ReturnType<typeof judge>, t
     confidence: verdict.status !== "failed" ? "high" : failures >= 3 ? "high" : failures === 2 || tries === 1 ? "medium" : "low",
     ms: d.ms,
     ...(d.stopped.length ? { note: `Safe mode stopped: ${d.stopped.slice(0, 3).join("; ")}` } : {}),
+    ...(verdict.status === "failed" && secondMethod(d, failures) ? { confirmedBy: secondMethod(d, failures) } : {}),
   };
 }
 
@@ -132,7 +155,7 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
 
     // 2. Plan
     o.log("AI tester: writing the test plan");
-    const ruleCases = planCases({ site, fileSets, login: o.login, sendForms: Boolean(o.sendForms), product: o.product ?? "website" });
+    const ruleCases = planCases({ site, fileSets, login: o.login, sendForms: Boolean(o.sendForms), product: o.product ?? "website", testEmail: o.testEmail });
     const budget = Math.max(3, Math.min(o.budget ?? 15, 60));
     const ai = o.aiPlan !== false && o.brain.kind !== "rules" ? await aiCases(o.brain, site, ruleCases, Math.min(budget, 15), Boolean(o.sendForms), o.log) : [];
     const goals = o.goals ? goalCases(o.goals, site, budget) : [];

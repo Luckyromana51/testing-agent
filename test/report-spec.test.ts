@@ -148,7 +148,11 @@ describe("report: one bug format, short report, bug list", () => {
     assert.equal(bugs.find((b) => b.ref === "SHOP-1")?.change, "came-back");
     assert.equal(bugs.find((b) => b.ref === "SHOP-3")?.change, "still");
     const html = reportHtml(r, "Shop", "GLV", { issues, earlier: [last, older] });
-    assert.ok(!html.includes("Image has no alt text"), "false alarm is not in the report");
+    // Round 6: a false alarm is not a bug. It is only named once, in the "False alarm" line, with
+    // its reason, never in the bug sections or as "Fixed".
+    assert.equal(html.split("Image has no alt text").length - 1, 1, "named once");
+    assert.match(html, /False alarm \(1\), marked by your team and left out:<\/b> Image has no alt text/);
+    assert.ok(!/Fixed since the last test[^<]*<\/b>[^<]*Image has no alt text/.test(html));
     assert.ok(html.includes("Came back"));
     assert.ok(html.includes("Still open"));
     assert.ok(html.includes("Fixed since the last test"));
@@ -282,7 +286,7 @@ describe("round 2: real bug cards and ranking", () => {
     const c = f({ rule: "c", title: "C" });
     const d = f({ rule: "d", title: "D" });
     const cmp = compareRuns(run([a, b, d]), [run([a, c]), run([d])]);
-    assert.deepEqual(cmp?.counts, { new: 1, still: 1, cameBack: 1, fixed: 1 });
+    assert.deepEqual(cmp?.counts, { new: 1, still: 1, cameBack: 1, fixed: 1, falseAlarms: 0, unsure: 0 });
     assert.equal(cmp?.change.get(issueKey(d)), "came-back");
   });
   it("cleans testssl's '--' out of titles and details", () => {
@@ -318,7 +322,7 @@ describe("round 3, 1: stable bug IDs and run history", () => {
     // Today the same three lines are one "weak TLS" bug.
     const now = run([f({ rule: "testssl:LUCKY13", title: "Possible LUCKY13 weakness", severity: "low" }), f({ rule: "testssl:BREACH", title: "Possible BREACH weakness", severity: "low" })]);
     const cmp = compareRuns(now, [before]);
-    assert.deepEqual(cmp?.counts, { new: 0, still: 1, cameBack: 0, fixed: 0 });
+    assert.deepEqual(cmp?.counts, { new: 0, still: 1, cameBack: 0, fixed: 0, falseAlarms: 0, unsure: 0 });
   });
   it("keeps the history of a site when its project (and its tests) are deleted", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "glv-hist-"));
@@ -332,7 +336,7 @@ describe("round 3, 1: stable bug IDs and run history", () => {
       const hist = runs.siteHistory(now);
       assert.equal(hist.length, 1);
       const cmp = compareRuns(now, hist);
-      assert.deepEqual(cmp?.counts, { new: 1, still: 1, cameBack: 0, fixed: 1 });
+      assert.deepEqual(cmp?.counts, { new: 1, still: 1, cameBack: 0, fixed: 1, falseAlarms: 0, unsure: 0 });
       assert.equal(snapshotOf(now)?.host, "shop.test");
     } finally {
       rmSync(dir, { recursive: true, force: true });

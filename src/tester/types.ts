@@ -93,14 +93,21 @@ export interface SiteMap {
 export type Action =
   | { do: "open"; url: string }
   /** label: what a person calls it ("the menu link About"), for the steps in the report. */
-  | { do: "click"; target: string; label?: string }
-  | { do: "fill"; target: string; value: string }
+  | { do: "click"; target: string; label?: string; scope?: string }
+  /**
+   * target may be "@field:name", "@field:email", "@field:message", "@field:phone" or "@field:subject":
+   * the field is found the way a person would (label, placeholder, role), also when it loads late,
+   * sits in a pop-up or an iframe (round 6). scope: the form it should be in, when known.
+   */
+  | { do: "fill"; target: string; value: string; scope?: string }
   | { do: "select"; target: string; value: string }
   | { do: "check"; target: string }
   | { do: "press"; key: string }
   | { do: "upload"; target: string; files: string[] }
   | { do: "wait"; ms?: number; text?: string }
   | { do: "see"; text: string }
+  /** After opening the phone menu: wait for its animation, then look for the text in the whole open menu (drawer, overlay, accessibility tree), any case. */
+  | { do: "menu-has"; text: string }
   | { do: "not-see"; text: string }
   | { do: "url-has"; text: string }
   | { do: "hidden"; target: string }
@@ -138,6 +145,7 @@ export type CaseKind =
   | "signup-validation"
   | "contact-validation"
   | "contact-submit"
+  | "contact-spam"
   | "newsletter"
   | "search"
   | "search-nothing"
@@ -237,6 +245,8 @@ export interface CaseResult {
   ms: number;
   /** Why it was blocked or skipped (safe mode, no login given...). */
   note?: string;
+  /** How a second, different method confirmed the failure (round 6: needed for a High or Critical). */
+  confirmedBy?: string;
 }
 
 /** An AI or rules opinion of how a page looks and reads, like a person seeing it for the first time. */

@@ -2,6 +2,8 @@ import type { Page } from "playwright";
 import type { PageAgent, PageContext } from "../agents/types.js";
 import { readOnly } from "../agents/web/guard.js";
 import { closePopups } from "../agents/web/popups.js";
+import { listen } from "../agents/web/signals.js";
+import { toManual } from "../manual-checks.js";
 import type { Finding, Severity } from "../types.js";
 
 /*
@@ -11,10 +13,19 @@ import type { Finding, Severity } from "../types.js";
  * reported, the page is opened again in a fresh tab (its default state, nothing pressed by other
  * checks) and the check runs again, then once more after closing any pop-ups the way a person would.
  * Only a problem that is there both times is reported as found. One that is caused by a pop-up is
- * dropped; one that does not come back is marked "needs a manual check" at a lower severity.
+ * dropped; one that does not come back goes to "Needs manual check" (round 6: never a bug, never
+ * in the score). Round 6 also re-tests the High and Critical of every page check, not only the
+ * layout checks (with a fresh record of the browser's logs, for the checks that read them): a High
+ * or Critical needs a second confirmation by a different method.
  */
 
+/** What a kept finding says about its second confirmation. */
+export const RECHECK_CONFIRMED = "Seen again on a fresh copy of the page (a new tab, nothing pressed) and after closing pop-ups";
+
 export type Verdict = "keep" | "drop" | "manual";
+
+/** Checks that confirm with their own second method: speed is measured again alone, 3 times (recheckSpeed). */
+const OWN_SECOND_METHOD = new Set(["web.speed"]);
 
 /** Re-tests per rule per site; after that the rule follows what its re-tests found. */
 export const RECHECKS_PER_RULE = 4;
@@ -29,22 +40,22 @@ export function verdictOf(onFresh: boolean, afterClosing: boolean, hadPopups: bo
   return "manual";
 }
 
-const LOWER: Record<Severity, Severity> = { critical: "medium", high: "low", medium: "low", low: "low", info: "info" };
-
-/** Applies a verdict to a finding. Returns false when the finding is to be dropped. */
+/**
+ * Applies a verdict to a finding. Returns false when the finding is to be dropped. A finding not seen
+ * again goes to "Needs manual check": it keeps its severity as what it would be if a person confirms it.
+ */
 export function applyVerdict(f: Finding, v: Verdict, tries: number): boolean {
   if (v === "drop") return false;
   if (v === "keep") {
-    f.reproduced = { tries, failed: 0 };
+    f.reproduced = { tries, failed: tries };
     f.confidence = "high";
+    f.confirmedBy = RECHECK_CONFIRMED;
     if (!/Tested again on a fresh copy/.test(f.detail)) f.detail += " Tested again on a fresh copy of the page and after closing pop-ups: still there.";
     return true;
   }
-  f.severity = LOWER[f.severity];
   f.confidence = "low";
-  f.reproduced = { tries, failed: tries - 1 };
-  if (!/^Needs a manual check/.test(f.title)) f.title = `Needs a manual check: ${f.title.charAt(0).toLowerCase()}${f.title.slice(1)}`;
-  f.detail += " Seen once, but not when the page was opened again or after closing pop-ups, so it is not counted as a bug: check it by hand.";
+  f.reproduced = { tries, failed: 1 };
+  toManual(f, "not-confirmed", "Seen once, but not when the page was opened again in a fresh tab or after closing pop-ups, so it is not counted as a bug.");
   return true;
 }
 
@@ -58,7 +69,7 @@ const tallies = new WeakMap<object, Map<string, Tally>>();
 
 /**
  * Re-tests the High and Critical findings of agents marked `recheck` on a fresh page, and again
- * after closing pop-ups. Changes `found` in place (drops, or lowers to "needs a manual check").
+ * after closing pop-ups. Changes `found` in place (drops, or marks for "Needs manual check").
  */
 export async function recheckSevere(args: {
   page: Page;
@@ -75,7 +86,8 @@ export async function recheckSevere(args: {
   const tally = tallies.get(args.site) ?? new Map<string, Tally>();
   tallies.set(args.site, tally);
   const drop = new Set<Finding>();
-  for (const agent of args.agents.filter((a) => a.recheck)) {
+  // Every page check's High and Critical (round 6), not only the layout checks marked `recheck`.
+  for (const agent of args.agents.filter((a) => a.recheck || !OWN_SECOND_METHOD.has(a.id))) {
     const list = found.filter((f) => f.agent === agent.id && SEVERE.has(f.severity));
     if (!list.length) continue;
     const done = (rule: string) => {
@@ -95,13 +107,16 @@ export async function recheckSevere(args: {
     try {
       fresh = await args.page.context().newPage();
       guard = await readOnly(fresh);
+      // Its own record of errors and requests (checks that read the browser's logs, like JavaScript
+      // errors, read the fresh page's, not the first visit's).
+      const signals = listen(fresh);
       const size = args.page.viewportSize();
       if (size) await fresh.setViewportSize(size);
       await fresh.goto(args.url, { waitUntil: "load", timeout: 45_000 });
       await args.prepare(fresh);
-      const first = await agent.run({ ...args.ctx(), page: fresh });
+      const first = await agent.run({ ...args.ctx(), page: fresh, signals });
       const popups = await closePopups(fresh).catch(() => ({ open: 0, left: 0 }));
-      const second = popups.open ? await agent.run({ ...args.ctx(), page: fresh }) : first;
+      const second = popups.open ? await agent.run({ ...args.ctx(), page: fresh, signals }) : first;
       for (const f of todo) {
         const v = verdictOf(
           first.some((x) => x.rule === f.rule),
@@ -115,8 +130,11 @@ export async function recheckSevere(args: {
         if (v !== "keep") args.log?.(`${f.title} on ${args.url}: ${v === "drop" ? "caused by a pop-up, dropped" : "not seen again, marked for a manual check"}`);
       }
     } catch (e) {
-      // Could not open the page again: report as found, but not as sure.
-      for (const f of todo) f.confidence = f.confidence === "low" ? "low" : "medium";
+      // Could not open the page again: no second confirmation, so a person checks it.
+      for (const f of todo) {
+        f.confidence = "low";
+        toManual(f, "not-confirmed", "The page could not be opened again to confirm it with a second check, so it is not counted as a bug.");
+      }
       args.log?.(`Re-test of ${agent.name} on ${args.url} skipped: ${(e as Error).message.split("\n")[0]}`);
     } finally {
       await guard?.off().catch(() => {});

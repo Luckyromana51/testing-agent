@@ -6743,6 +6743,14 @@ code {
 .exp-act.three { grid-template-columns: 1fr 1fr 1fr; }
 .change-tag.still { border-color: var(--border-strong); color: var(--muted); }
 .change-tag.env { border-color: #7c3aed; color: #7c3aed; }
+.change-tag.false { border-color: var(--muted); color: var(--muted); }
+.change-tag.manual { border-color: #0e7490; color: #0e7490; }
+.manual-box { border-style: dashed; }
+.manual-item { border-top: 1px solid var(--border); padding: 10px 0 4px; }
+.manual-item:first-of-type { border-top: 0; }
+.manual-item ol { margin: 4px 0 6px 18px; padding: 0; }
+.manual-item .bug-shot { max-width: 320px; }
+.false-box li { margin: 4px 0; }
 .bug-shot.phone { max-height: 520px; max-width: 260px; }
 .bug-parts { margin: 6px 0 6px 18px; padding: 0; font-size: 12.5px; overflow-wrap: anywhere; }
 .bug-parts li { margin: 2px 0; }

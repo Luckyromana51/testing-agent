@@ -34,6 +34,11 @@ export interface RunData {
   ms: number;
   /** The step that could not be done, if any. */
   failedStep?: number;
+  /**
+   * What a visitor can use on the screen at the end (round 6): date and time fields, a calendar,
+   * booking widgets in a frame. A "Book a meeting" panel that opens on the same page counts.
+   */
+  controls?: { dateTime: number; calendar: boolean; bookingFrame: string };
 }
 
 export interface RunOptions {
@@ -132,9 +137,9 @@ function describeStep(a: Action, files: Record<string, string>): string {
     case "open":
       return `Open ${a.url}`;
     case "click":
-      return a.target === "@action" ? "Press the tool's main button (Convert / Start...)" : a.target === "@accept" ? "Press Accept on the cookie banner" : a.target === "@menu" ? "Open the menu (the menu button on a phone)" : a.label ? `Click ${a.label}` : `Click "${a.target}"`;
+      return a.target === "@action" ? "Press the tool's main button (Convert / Start...)" : a.target === "@accept" ? "Press Accept on the cookie banner" : a.target === "@menu" ? "Open the menu (the menu button on a phone)" : a.target === "@submit" ? "Press the form's Send button" : a.label ? `Click ${a.label}` : `Click "${a.target}"`;
     case "fill":
-      return `Type "${a.value}" into "${a.target}"`;
+      return a.target.startsWith("@field:") ? `Type "${a.value}" into the ${a.target.slice(7)} field` : `Type "${a.value}" into "${a.target}"`;
     case "select":
       return `Choose "${a.value}" in "${a.target}"`;
     case "check":
@@ -149,6 +154,8 @@ function describeStep(a: Action, files: Record<string, string>): string {
       return a.text ? `Wait for "${a.text}"` : `Wait ${Math.round((a.ms ?? 1000) / 1000)} s`;
     case "see":
       return `Check the page shows "${a.text}"`;
+    case "menu-has":
+      return `Wait for the menu to finish opening, then look for "${a.text}" in it`;
     case "not-see":
       return `Check the page does not show "${a.text}"`;
     case "url-has":
@@ -223,6 +230,7 @@ export async function runCase(tc: TestCase, opts: RunOptions): Promise<RunData> 
   });
   const files = opts.files ?? {};
   const pause = opts.pause ?? 400;
+  const state: StepState = {};
   const shoot = async (n: number) => {
     const name = `tool-ai-tester-${tc.id}-s${n}.jpg`;
     await page.screenshot({ path: path.join(caseDir, name), type: "jpeg", quality: 60 }).catch(() => {});
@@ -235,6 +243,15 @@ export async function runCase(tc: TestCase, opts: RunOptions): Promise<RunData> 
     // The explorer's marks (data-glv-c) are put on again, in the same order, in this fresh browser.
     await page.waitForTimeout(600);
     await page.evaluate(COMPONENTS_JS).catch(() => {});
+    // Round 6: a form that loads late gets its mark late too, as the explorer saw it on its second
+    // look. Wait for the parts this case needs (up to 6 s), marking again as they appear.
+    const wanted = [...new Set(tc.steps.flatMap((x) => `${"target" in x ? x.target : ""} ${"scope" in x ? (x.scope ?? "") : ""}`.match(/\[data-glv-c="\d+"\]/g) ?? []))];
+    for (let k = 0; k < 8 && wanted.length; k++) {
+      const missing = (await page.evaluate(`(${JSON.stringify(wanted)}).filter(function (s) { return !document.querySelector(s); })`).catch(() => [])) as string[];
+      if (!missing.length) break;
+      await page.waitForTimeout(750);
+      await page.evaluate(COMPONENTS_JS).catch(() => {});
+    }
     let n = 0;
     for (const step of tc.steps) {
       opts.signal?.throwIfAborted();
@@ -242,7 +259,7 @@ export async function runCase(tc: TestCase, opts: RunOptions): Promise<RunData> 
       const t0 = Date.now();
       const rec: StepRecord = { n, text: describeStep(step, files), ok: true, ms: 0 };
       try {
-        await doStep(page, context, step, files, data, tc, opts);
+        await doStep(page, context, step, files, data, tc, opts, state);
         await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
       } catch (e) {
         rec.ok = false;
@@ -257,6 +274,7 @@ export async function runCase(tc: TestCase, opts: RunOptions): Promise<RunData> 
       await page.waitForTimeout(pause);
     }
     data.messages = ((await page.evaluate(MESSAGES_JS).catch(() => [])) as string[]).slice(0, 12);
+    data.controls = ((await page.evaluate(CONTROLS_JS).catch(() => undefined)) as RunData["controls"]) ?? undefined;
     data.finalUrl = page.url();
     data.finalText = ((await page.evaluate("document.body ? document.body.innerText : ''").catch(() => "")) as string).slice(0, 4000);
     try {
@@ -278,7 +296,12 @@ export async function runCase(tc: TestCase, opts: RunOptions): Promise<RunData> 
   return data;
 }
 
-async function doStep(page: Page, context: BrowserContext, a: Action, files: Record<string, string>, data: RunData, tc: TestCase, opts: RunOptions): Promise<void> {
+/** What the steps of one case share: the form of the last field filled, for its Send button. */
+interface StepState {
+  form?: Locator;
+}
+
+async function doStep(page: Page, context: BrowserContext, a: Action, files: Record<string, string>, data: RunData, tc: TestCase, opts: RunOptions, state: StepState = {}): Promise<void> {
   const timeout = 15_000;
   switch (a.do) {
     case "open":
@@ -287,6 +310,7 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
     case "click": {
       if (NEVER_CLICK.test(a.target)) throw new Error(`Not clicked in safe mode: "${a.target}" would place an order, pay or delete`);
       if (a.target === "@menu") return openMenu(page);
+      if (a.target === "@submit") return clickSubmit(page, state, a.scope);
       const { locator } = await locate(page, a.target, "click");
       const label = ((await locator.innerText({ timeout: 2000 }).catch(() => "")) || "").trim();
       if (NEVER_CLICK.test(label)) throw new Error(`Not clicked in safe mode: "${label}" would place an order, pay or delete`);
@@ -309,6 +333,12 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
       await page.evaluate(COMPONENTS_JS).catch(() => {});
       return;
     case "fill": {
+      if (a.target.startsWith("@field:")) {
+        const field = await findField(page, a.target.slice(7) as FieldKind, a.scope);
+        await field.fill(a.value, { timeout });
+        state.form = field.locator("xpath=ancestor::form[1]");
+        return;
+      }
       const { locator } = await locate(page, a.target, "field");
       await locator.fill(a.value, { timeout });
       return;
@@ -361,10 +391,14 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
       else await page.waitForTimeout(Math.min(a.ms ?? 1000, 60_000));
       return;
     case "see": {
-      const ok = await page.getByText(a.text, { exact: false }).first().isVisible().catch(() => false);
+      // Any copy of the text that a person can see: the first copy in the page is often a hidden one (the desktop menu on a phone).
+      const ok = (await page.getByText(a.text, { exact: false }).filter({ visible: true }).count().catch(() => 0)) > 0;
       if (!ok) throw new Error(`The page does not show "${a.text}"`);
       return;
     }
+    case "menu-has":
+      await menuHas(page, a.text);
+      return;
     case "not-see": {
       const shown = await page.getByText(a.text, { exact: false }).first().isVisible().catch(() => false);
       if (shown) throw new Error(`The page shows "${a.text}"`);
@@ -392,12 +426,209 @@ async function openMenu(page: Page): Promise<void> {
     // The menu button sits in the top part of the screen.
     if (!box || box.y > 300) continue;
     await t.click({ timeout: 10_000 });
+    await waitStill(page);
     return;
   }
   const links = await page.locator("header nav a, nav a, [role=navigation] a").filter({ visible: true }).count().catch(() => 0);
   if (links >= 2) return;
   throw new Error("No menu button and no menu links can be seen on a phone");
 }
+
+/** Waits until the open menu (or the page) stops moving: menus slide or fade in. At most 2.5 s. */
+export async function waitStill(page: Page, maxMs = 2500): Promise<void> {
+  const SNAP = `(function () {
+    var sel = "[role=dialog], [aria-modal=true], nav, [class*=drawer i], [class*=offcanvas i], [class*=off-canvas i], [class*=mobile-menu i], [class*=mobile-nav i], [class*=menu i][class*=open i], [class*=nav i][class*=open i], [class*=menu i][class*=active i]";
+    var els = Array.prototype.slice.call(document.querySelectorAll(sel), 0, 40);
+    return els.map(function (e) { var r = e.getBoundingClientRect(); var s = getComputedStyle(e); return [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height), s.opacity, s.transform].join(","); }).join("|");
+  })()`;
+  let last = "";
+  let same = 0;
+  const end = Date.now() + maxMs;
+  while (Date.now() < end) {
+    await page.waitForTimeout(150);
+    const now = String(await page.evaluate(SNAP).catch(() => ""));
+    same = now === last ? same + 1 : 0;
+    last = now;
+    if (same >= 2) return;
+  }
+}
+
+/**
+ * Looks for a menu item in the open phone menu, the way a person would (Lucky, December 2026: the
+ * menu opened and "Work" was in it, but the test said it was not): after the opening animation, in
+ * any copy a person can see (drawer, overlay, the menu itself), ignoring case, and in the page's
+ * accessibility tree. Throws "Needs manual check" when it is not seen.
+ */
+export async function menuHas(page: Page, text: string): Promise<void> {
+  await waitStill(page);
+  const words = text.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+  const re = new RegExp(words, "i");
+  const seen = async () => {
+    for (const l of [page.getByRole("link", { name: re }), page.getByRole("menuitem", { name: re }), page.getByRole("button", { name: re }), page.getByText(re)]) {
+      if ((await l.filter({ visible: true }).count().catch(() => 0)) > 0) return true;
+    }
+    const tree = await page.locator("body").ariaSnapshot({ timeout: 5000 }).catch(() => "");
+    return re.test(tree);
+  };
+  if (await seen()) return;
+  // A slow menu: one more look after a moment.
+  await page.waitForTimeout(1200);
+  if (await seen()) return;
+  throw new Error(`Needs manual check: the menu opened, but "${text}" was not seen in it`);
+}
+
+export type FieldKind = "name" | "email" | "message" | "phone" | "subject";
+
+const FIELD_WORDS: Record<FieldKind, RegExp> = {
+  name: /^(?!.*\b(user ?name|company|business|organi[sz]ation|last ?name|surname|sur-name)\b).*\b(full ?name|your name|first ?name|name)\b/i,
+  email: /e-?mail/i,
+  message: /message|enquiry|inquiry|comment|details|how can we help|tell us|requirement|question|description/i,
+  phone: /phone|mobile|contact number|whatsapp|tel\b/i,
+  subject: /subject|topic|regarding/i,
+};
+const FIELD_CSS: Record<FieldKind, string> = {
+  name: "input[autocomplete=name], input[autocomplete=given-name], input[name*=name i]:not([name*=user i]):not([name*=company i]):not([name*=last i]), input[id*=name i]:not([id*=user i]):not([id*=company i]):not([id*=last i])",
+  email: "input[type=email], input[name*=email i], input[id*=email i], input[autocomplete=email]",
+  message: "textarea",
+  phone: "input[type=tel], input[name*=phone i], input[name*=mobile i], input[autocomplete=tel]",
+  subject: "input[name*=subject i], input[id*=subject i]",
+};
+/** Pop-up openers: a contact form that sits in a pop-up opens with one of these. */
+const OPENS_FORM = /^(contact( us)?|get in touch|enquire( now)?|inquire( now)?|send (us )?a message|talk to (us|an expert)|request (a )?(quote|callback|call back)|get (a )?(quote|free quote))$/i;
+
+/** A field a person could type in: visible, editable, and not a honeypot trap for bots. */
+async function usable(l: Locator): Promise<boolean> {
+  if (!(await l.isVisible().catch(() => false))) return false;
+  if (!(await l.isEditable().catch(() => false))) return false;
+  const trap = await l
+    .evaluate((el) => {
+      const e = el as HTMLElement;
+      const r = e.getBoundingClientRect();
+      return e.getAttribute("aria-hidden") === "true" || e.tabIndex < 0 || r.width < 4 || r.height < 4 || r.right < 0 || r.bottom < 0 || Boolean(e.closest("[aria-hidden=true]"));
+    })
+    .catch(() => false);
+  return !trap;
+}
+
+async function firstUsable(list: Locator[]): Promise<Locator | undefined> {
+  for (const l of list) {
+    const n = Math.min(await l.count().catch(() => 0), 6);
+    for (let i = 0; i < n; i++) if (await usable(l.nth(i))) return l.nth(i);
+  }
+  return undefined;
+}
+
+/**
+ * Finds a form field by its label, placeholder, role and name (round 6, Lucky: "Contact form, name
+ * field not found", though the form works): in the form when it is known, else on the page, in
+ * every frame (forms embedded in an iframe), waiting for forms that load late, and opening a
+ * pop-up form when its button is on the page. Scrolls the field into view. Throws "Could not find"
+ * when there is none, which the report shows as "Could not test", never as a bug.
+ */
+export async function findField(page: Page, kind: FieldKind, scope?: string, waitMs = 10_000): Promise<Locator> {
+  const re = FIELD_WORDS[kind];
+  const lookIn = (root: Page | import("playwright").Frame | Locator): Locator[] => [
+    root.getByLabel(re),
+    root.getByPlaceholder(re),
+    root.getByRole("textbox", { name: re }),
+    root.locator(FIELD_CSS[kind]),
+    ...(kind === "name" ? [root.locator("input[type=text], input:not([type])")] : []),
+  ];
+  const tryOnce = async (): Promise<Locator | undefined> => {
+    if (scope) {
+      const form = page.locator(scope).first();
+      if ((await form.count().catch(() => 0)) > 0) {
+        const hit = await firstUsable(lookIn(form));
+        if (hit) return hit;
+      }
+    }
+    for (const frame of page.frames()) {
+      const root = frame === page.mainFrame() ? page : frame;
+      const hit = await firstUsable(lookIn(root));
+      if (hit) return hit;
+    }
+    return undefined;
+  };
+  const end = Date.now() + waitMs;
+  let opened = false;
+  for (;;) {
+    const hit = await tryOnce();
+    if (hit) {
+      await hit.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {});
+      return hit;
+    }
+    // A form in a pop-up: press the button that opens it, once.
+    if (!opened) {
+      opened = true;
+      const opener = page.locator("button, a, [role=button]").filter({ hasText: OPENS_FORM }).filter({ visible: true }).first();
+      if ((await opener.count().catch(() => 0)) > 0 && !/^(mailto|tel):/i.test((await opener.getAttribute("href").catch(() => "")) ?? "")) {
+        const before = page.url();
+        await opener.click({ timeout: 5000 }).catch(() => {});
+        await waitStill(page);
+        // It went to another page instead of opening a pop-up: that page may have the form.
+        if (page.url() !== before) await page.waitForLoadState("domcontentloaded").catch(() => {});
+        continue;
+      }
+    }
+    if (Date.now() > end) break;
+    await page.waitForTimeout(500);
+  }
+  throw new Error(`Could not find the ${kind} field (looked by label, placeholder, role and name, in pop-ups and frames, for ${Math.round(waitMs / 1000)} s)`);
+}
+
+/** Presses the Send button of the form the last field was typed in (or of the given form). */
+async function clickSubmit(page: Page, state: StepState, scope?: string, waitMs = 8000): Promise<void> {
+  // The form the last field was typed in, the form the explorer found, or (a form that loads late,
+  // or was drawn again) the visible form with a message box or an email field.
+  const end = Date.now() + waitMs;
+  for (;;) {
+    const forms = [
+      state.form,
+      scope ? page.locator(scope).first() : undefined,
+      page.locator("form").filter({ has: page.locator("textarea, input[type=email]") }).filter({ visible: true }).first(),
+    ].filter((x): x is Locator => Boolean(x));
+    for (const form of forms) {
+      if (!(await form.count().catch(() => 0))) continue;
+      const btn = await firstUsableButton(form);
+      if (btn) {
+        await btn.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {});
+        await btn.click({ timeout: 15_000 });
+        return;
+      }
+    }
+    if (Date.now() > end) break;
+    await page.waitForTimeout(500);
+  }
+  throw new Error("Could not find the form's Send button");
+}
+
+async function firstUsableButton(form: Locator): Promise<Locator | undefined> {
+  const list = form.locator("button[type=submit], input[type=submit], button:not([type]), [role=button], button");
+  const n = Math.min(await list.count().catch(() => 0), 6);
+  for (let i = 0; i < n; i++) {
+    const b = list.nth(i);
+    if ((await b.isVisible().catch(() => false)) && (await b.isEnabled().catch(() => false))) return b;
+  }
+  return undefined;
+}
+
+/** What a visitor can use on the screen at the end of a case (round 6, for booking panels). */
+const CONTROLS_JS = `(function () {
+  function shown(el) { var r = el.getBoundingClientRect(); var s = getComputedStyle(el); return r.width > 1 && r.height > 1 && s.visibility !== "hidden" && s.display !== "none"; }
+  var dt = 0;
+  var fields = document.querySelectorAll("input, select");
+  for (var i = 0; i < fields.length; i++) {
+    var f = fields[i]; if (!shown(f)) continue;
+    var t = (f.getAttribute("type") || "").toLowerCase();
+    var words = ((f.getAttribute("name") || "") + " " + (f.getAttribute("placeholder") || "") + " " + (f.getAttribute("aria-label") || "") + " " + (f.id || "") + " " + ((f.labels && f.labels[0] && f.labels[0].innerText) || "")).toLowerCase();
+    if (/^(date|time|datetime-local)$/.test(t) || /\\b(date|time|slot|day)\\b/.test(words)) dt++;
+  }
+  var cal = !!Array.prototype.slice.call(document.querySelectorAll("[role=grid], [class*=calendar i], [class*=datepicker i], [class*=date-picker i], [class*=timeslot i], [class*=time-slot i]")).filter(shown).length;
+  var frame = "";
+  var frames = document.querySelectorAll("iframe[src]");
+  for (var j = 0; j < frames.length; j++) { var src = frames[j].getAttribute("src") || ""; if (shown(frames[j]) && /calendly|cal\\.com|hubspot\\.com\\/meetings|youcanbook|tidycal|zcal|calendar\\.google|zoho\\.com\\/bookings|setmore|acuity/i.test(src)) { frame = src.slice(0, 200); break; } }
+  return { dateTime: dt, calendar: cal, bookingFrame: frame };
+})()`;
 
 const DOWNLOAD_WORDS = /download|save|get (your )?(file|pdf)|export/i;
 

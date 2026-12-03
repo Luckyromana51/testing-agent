@@ -344,7 +344,10 @@ export interface ConnectionDraft {
 export interface BugsInfo {
   bugs: import("../../src/bugs.ts").Bug[];
   fixed: { ref: string; title: string }[];
-  falseAlarms: { key: string; ref: string; title: string; issueId: string }[];
+  /** Bugs a person marked as a false alarm: with the rule, pages and reason remembered (round 6). */
+  falseAlarms: { key: string; ref: string; title: string; issueId: string; reason: string; pages: string[]; at?: string; by?: string; rule: string }[];
+  /** What the test could not confirm: not bugs, not in the score, with steps for a person (round 6). */
+  manual: import("../../src/types.ts").ManualCheck[];
   outcomes: {
     total: number;
     counts: Record<import("../../src/outcomes.ts").Outcome, number>;
@@ -354,7 +357,7 @@ export interface BugsInfo {
   };
   /** When the last earlier test of the site ran, for the "since the last test" line. */
   lastTestAt: string | null;
-  since: { new: number; still: number; cameBack: number; fixed: number; runs: number } | null;
+  since: { new: number; still: number; cameBack: number; fixed: number; falseAlarms?: number; unsure?: number; runs: number } | null;
   score: { overall: number; scores: Record<string, number>; cap?: { score: number; by: string[] }; partial: string[] };
 }
 

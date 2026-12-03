@@ -6,6 +6,7 @@ import { checkProof, hasPermission, permitFor, PERMISSION_KINDS, type Permission
 import { moduleOn, MODULES } from "../modules.js";
 import { finding } from "../runner/finding.js";
 import { scoreFindings } from "../runner/score.js";
+import { gateSevere, splitManual } from "../manual-checks.js";
 import type { ConnectionKind } from "../connections/types.js";
 import { onByDefault } from "./defaults.js";
 import type { AgentStat, AppJourney, Category, Finding, Login, ProductType, ProjectTarget, ScanResult } from "../types.js";
@@ -577,12 +578,17 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
   const ownCategories = input.choices.map((c) => toolById(c.id)).filter((t): t is Tool => Boolean(t?.ownCategory)).map((t) => t.category);
   const categories = [...new Set([...Object.keys(result.scores), ...Object.keys(result.notTested ?? {}), ...ownCategories])] as Category[];
   const findings = [...own, ...added.filter((f) => categories.includes(f.category))];
+  // Round 6: the AI tester's High and Critical need a second, different method too; what it could not
+  // do or confirm goes to "Needs manual check" with the scan's own items.
+  gateSevere(findings, (f) => f.agent === "tool.ai-tester");
+  const manual = [...(result.manual ?? []), ...splitManual(findings)];
   const agentStats = [...(result.agentStats ?? []), ...stats];
   const { notTested, incomplete, ...score } = scoreFindings(findings, result.pages.length, categories, agentStats);
-  const { notTested: _n, incomplete: _i, cap: _c, ...rest } = result;
+  const { notTested: _n, incomplete: _i, cap: _c, manual: _m, ...rest } = result;
   return {
     ...rest,
     findings,
+    ...(manual.length ? { manual } : {}),
     ...score,
     ...(notTested ? { notTested } : {}),
     ...(incomplete ? { incomplete } : {}),

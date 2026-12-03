@@ -55,13 +55,48 @@ export interface Finding {
   /** The screen size the check saw it at (set from the stage the check ran in). */
   viewport?: "phone" | "tablet" | "desktop";
   /** A speed number measured again alone, 3 times: the values, their median and the limit (in ms). */
-  measure?: { values: number[]; median: number; limit: number; alone: boolean };
+  measure?: { values: number[]; median: number; limit: number; alone: boolean; unit?: "cls" };
   /** A speed number measured while many pages loaded at once (no quieter measurement of this page). */
   underLoad?: boolean;
   /** The result depends on the test machine (frame rate on a server with no graphics card): shown, never scored. */
   envDependent?: boolean;
   /** Internal, while the page is open: the check marked the elements of this bug for a highlighted picture. */
   marked?: string;
+  /**
+   * How a second, different method agreed (Lucky, December 2026: a High or Critical needs a second
+   * confirmation by a different method), e.g. "Seen again on a fresh copy of the page and after
+   * closing pop-ups". A High or Critical observation without it goes to "Needs manual check".
+   */
+  confirmedBy?: string;
+  /**
+   * Internal, until the test ends: not a confirmed bug, a person should look. Such findings leave
+   * the bug list and the score, and go to the report's "Needs manual check" section (ScanResult.manual).
+   */
+  manual?: { kind: ManualKind; why: string; steps?: string[] };
+}
+
+/**
+ * Why a person should look (Lucky, December 2026):
+ * - could-not-test: the tool could not find, fill, click or get an answer;
+ * - not-confirmed: one method saw a problem, a second, different method did not confirm it;
+ * - needs-confirmation: two measurements disagree a lot (our speed numbers and PageSpeed Insights).
+ */
+export type ManualKind = "could-not-test" | "not-confirmed" | "needs-confirmation";
+
+/** One item of the report's "Needs manual check" section: never a bug, never in the score. */
+export interface ManualCheck {
+  title: string;
+  kind: ManualKind;
+  /** What happened, in plain words. */
+  why: string;
+  pageUrl: string;
+  /** Two or three steps for a person to check it by hand. */
+  steps: string[];
+  /** What it would be if a person confirms it. */
+  severity: Severity;
+  rule: string;
+  agent?: string;
+  screenshot?: string;
 }
 
 export interface Box {
@@ -323,6 +358,8 @@ export interface ScanResult {
   complete?: boolean;
   /** What each outside tool (Lighthouse, ZAP...) did in this run. */
   tools?: ToolStat[];
+  /** Not confirmed bugs: what a person should check by hand, with the steps (Lucky, December 2026). */
+  manual?: ManualCheck[];
   /** The user journeys followed in this run. */
   journeys?: JourneyResult[];
   /** Every cookie the site set during the test (never their values). */
@@ -940,6 +977,11 @@ export interface Issue {
   backRuns?: number;
   /** Closed because it is the same problem as this issue key (only a count in its title differed). */
   mergedInto?: string;
+  /**
+   * Why a person marked it as a false alarm (round 6): the rule@template keys and pages it was marked
+   * on, and their reason. The rules keep it hidden when the wording of the check changes.
+   */
+  falseAlarm?: { rules: string[]; pages: string[]; reason: string; at: string; by: string; bugId?: string; runId?: string };
 }
 
 export type Role = "owner" | "member";

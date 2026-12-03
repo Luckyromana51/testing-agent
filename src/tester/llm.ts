@@ -99,7 +99,8 @@ function ollamaBrain(base: string): Brain {
   };
 }
 
-const rulesBrain: Brain = {
+/** GLV's built-in rules, no AI model: the known-bug benchmark uses it so its result is the same every time. */
+export const rulesBrain: Brain = {
   kind: "rules",
   vision: false,
   label: "GLV's built-in rules (no AI model set up)",

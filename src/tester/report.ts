@@ -52,11 +52,39 @@ function caseFinding(c: CaseResult): Finding {
     ...(files.length ? { files } : {}),
     confidence: c.confidence,
     reproduced: { tries: c.tries, failed: c.failures },
+    ...(c.confirmedBy ? { confirmedBy: c.confirmedBy } : {}),
+  };
+}
+
+/**
+ * A case the test could not do (it could not find, fill, click or get an answer) or could not be
+ * sure of: "Needs manual check", with steps for a person (round 6). Cases stopped by safe mode, or
+ * not tried because a button waits for a file, are not the site's problem and stay out.
+ */
+function caseManual(c: CaseResult): Finding | null {
+  if (c.status !== "blocked" || /blocked by safe mode|is disabled until/i.test(c.actual)) return null;
+  const kind = /^Needs manual check/i.test(c.actual) ? "not-confirmed" : "could-not-test";
+  const steps = [
+    ...c.steps.filter((s) => !/^(Take a picture|Wait \d)/i.test(s.text)).slice(0, 2).map((s) => s.text),
+    `Check that: ${c.expected.replace(/\.$/, "")}.`,
+  ].slice(0, 3);
+  const shot = [...c.steps].reverse().find((s) => s.screenshot)?.screenshot;
+  return {
+    ...finding({ category: CATEGORY[c.kind] ?? "functional", rule: `ai-tester:${c.kind}`, severity: c.severity, title: c.title, detail: `${c.why} ${c.actual}`, pageUrl: c.url }),
+    steps: c.steps.map((s) => s.text),
+    expected: c.expected,
+    actual: c.actual,
+    ...(shot ? { screenshot: shot } : {}),
+    manual: { kind, why: c.actual.replace(/^Needs manual check: /i, "Needs manual check: "), steps },
   };
 }
 
 export function findingsFrom(r: TesterReport): Finding[] {
   const out: Finding[] = r.cases.filter((c) => c.status === "failed").map(caseFinding);
+  for (const c of r.cases) {
+    const m = caseManual(c);
+    if (m) out.push(m);
+  }
   // A server error during a task that otherwise passed is still a bug a user would hit.
   for (const c of r.cases.filter((x) => x.status === "passed")) {
     const fives = c.failedRequests.filter((x) => /^5\d\d/.test(x));

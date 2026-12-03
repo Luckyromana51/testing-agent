@@ -15,6 +15,7 @@ import { ALL_AGENTS, agentsFor, describeAgent } from "./agents/registry.js";
 import { aiEnabled, summariseWithClaude, summaryKey } from "./ai/triage.js";
 import { Auth, checkPasswordRules, fromOutside, hashPassword, loginTurnedOff, recordFailure, tooManyFailures } from "./auth.js";
 import { groupFindings } from "./group.js";
+import { bugId, ruleKeyOf, rulesOfGroup } from "./history.js";
 import { cleanInfo, HelperError, helperHub, MAX_ARTIFACT_BYTES, type Helper } from "./helpers.js";
 import { ACTIVE, projectKey } from "./issues.js";
 import { buildPermission, permissionStatus, writeConsent, verifyPermission, type PermissionInput } from "./permission.js";
@@ -991,7 +992,10 @@ export async function createApp(opts: AppOptions) {
       score: { ...score, partial: [...partialAreas(run.result!)] },
       since: cmp ? { ...cmp.counts, runs: earlier.length } : null,
       fixed: cmp ? cmp.fixed.map((f) => ({ ref: f.id, title: plainText(f.title) })) : [],
-      falseAlarms: issues.filter((i) => i.status === "false_alarm").map((i) => ({ key: i.fingerprint, ref: i.key, title: i.title, issueId: i.id })),
+      falseAlarms: issues
+        .filter((i) => i.status === "false_alarm")
+        .map((i) => ({ key: i.fingerprint, ref: i.key, title: plainText(i.title), issueId: i.id, reason: i.falseAlarm?.reason ?? "", pages: i.falseAlarm?.pages ?? i.occurrences.map((o) => o.pageUrl), at: i.falseAlarm?.at, by: i.falseAlarm?.by, rule: i.rule })),
+      manual: run.result!.manual ?? [],
       outcomes: {
         total: outcomes.list.length,
         counts: outcomes.counts,
@@ -1021,8 +1025,15 @@ export async function createApp(opts: AppOptions) {
     const now = new Date().toISOString();
     const by = req.user!.name;
     const reason = String(b.reason ?? "").trim().slice(0, 500);
+    // Round 6: remember the rule, the pages and the reason, so it stays a false alarm when the
+    // wording of the check changes, and the report can say why.
+    const group = groupFindings(run.result!.findings.filter((f) => f.severity !== "info")).find((g) => g.key === issue.fingerprint);
+    const pages = [...new Set([...(group?.pages ?? []), ...issue.occurrences.map((o) => o.pageUrl)])].slice(0, 50);
+    const rules = [...new Set([...(group ? rulesOfGroup(group) : []), ...issue.occurrences.map((o) => ruleKeyOf({ rule: issue.rule, title: issue.title, pageUrl: o.pageUrl }))])];
+    const { falseAlarm: _old, ...rest } = issue;
     const next: Issue = {
-      ...issue,
+      ...rest,
+      ...(b.undo ? {} : { falseAlarm: { rules, pages, reason, at: now, by, runId: run.id, ...(group ? { bugId: bugId(group) } : {}) } }),
       status: b.undo ? "open" : "false_alarm",
       updatedAt: now,
       history: [...issue.history, { at: now, type: "status", text: b.undo ? "No longer a false alarm: back in the report" : `Marked as a false alarm${reason ? `: ${reason}` : ""}. It stays out of reports.`, by, runId: run.id }],

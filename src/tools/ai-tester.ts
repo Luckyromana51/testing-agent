@@ -90,6 +90,16 @@ export const aiTesterTool: Tool = {
       hint: "Orders, payments and deletes are never done in either mode. Uploading test files to a converter is allowed.",
     },
     {
+      id: "testEmail",
+      label: "Test email for forms",
+      kind: "text",
+      maxLength: 200,
+      placeholder: "forms-test@yourcompany.com",
+      hint: "The owner's own test address. Spam filters often block made-up addresses, so a real one the owner reads gives a truer result.",
+      choices: [],
+      default: "",
+    },
+    {
       id: "review",
       label: "First-time-visitor review",
       choices: [
@@ -121,6 +131,7 @@ export const aiTesterTool: Tool = {
       budget: Number(ctx.options.budget ?? 20),
       goals: ctx.options.goals ?? "",
       sendForms: ctx.options.send === "send",
+      ...(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(ctx.options.testEmail ?? "") ? { testEmail: ctx.options.testEmail } : {}),
       review: ctx.options.review !== "off",
       login,
       product: ctx.product,

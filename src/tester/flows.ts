@@ -1,3 +1,4 @@
+import { couldNotAct } from "../manual-checks.js";
 import type { Severity } from "../types.js";
 import type { RunData } from "./runner.js";
 import type { FileSet } from "./testfiles.js";
@@ -37,6 +38,17 @@ export function toolExpectation(p: PageInfo, files: FileSet, uploaded: number): 
   return { expect: { minBytes: 50 }, says: "a working file (not an error page)" };
 }
 
+/** A realistic enquiry (round 6: spam filters block "test" text). The email is the owner's test address when given. */
+export const ENQUIRY = {
+  name: "Rahul Mehta",
+  email: "glv-test@example.com",
+  message: "Hello, I would like to know more about your services and pricing for a new project. Please share the details and the next steps. Thank you.",
+};
+/** Throw-away text a spam filter should stop. */
+export const SPAM_TEXT = "this is only for the testing purpose";
+/** A refusal that comes from a spam filter or bot check, not from the form's own checks. */
+export const SPAM_BLOCK = /spam|suspicious|flagged|blocked|not allowed|bot\b|robot|captcha|recaptcha|hcaptcha|turnstile|security (check|question)|verify you are human|rejected|blacklist|banned word/i;
+
 export interface PlanInput {
   site: SiteMap;
   /** Test files made for each upload component, by page url + selector. */
@@ -45,6 +57,8 @@ export interface PlanInput {
   login?: { loginUrl?: string; username?: string; password?: string; successText?: string };
   sendForms: boolean;
   product: string;
+  /** The owner's test email address for forms (round 6). */
+  testEmail?: string;
 }
 
 let seq = 0;
@@ -200,7 +214,7 @@ export function planCases(input: PlanInput): TestCase[] {
         title: "Contact form: send it empty",
         why: `${p.url} has a contact form. Sent empty, it should point at the missing fields, not send an empty enquiry.`,
         url: p.url,
-        steps: [{ do: "click", target: `${contact.selector} button[type=submit], ${contact.selector} input[type=submit], ${contact.selector} button` }, { do: "wait", ms: 2000 }],
+        steps: [{ do: "click", target: "@submit", scope: contact.selector }, { do: "wait", ms: 2000 }],
         expected: "The form shows which fields are needed, and nothing is sent.",
         severity: "medium",
         by: "rules",
@@ -214,17 +228,38 @@ export function planCases(input: PlanInput): TestCase[] {
           ? "Leads are the reason the form exists. In test mode the form is filled with real-looking details and sent, and the request is stopped in the browser, so no enquiry reaches the site: the test checks the form takes the details and tries to send them."
           : "Leads are the reason the form exists. After sending, the visitor should see a thank-you message.",
         url: p.url,
+        // Round 6 (Lucky): spam filters block text like "this is only for the testing purpose", so the
+        // form gets a realistic enquiry (20+ characters) and the owner's test email address.
         steps: [
-          { do: "fill", target: `${contact.selector} input[name*=name i], ${contact.selector} input[type=text]`, value: "GLV test enquiry" },
-          { do: "fill", target: `${contact.selector} input[type=email], ${contact.selector} input[name*=email i]`, value: "glv-test@example.com" },
-          { do: "fill", target: `${contact.selector} textarea`, value: "GLV test message: please ignore. Sent by the GLV testing agent." },
-          { do: "click", target: `${contact.selector} button[type=submit], ${contact.selector} input[type=submit], ${contact.selector} button` },
+          { do: "fill", target: "@field:name", value: ENQUIRY.name, scope: contact.selector },
+          { do: "fill", target: "@field:email", value: input.testEmail || ENQUIRY.email, scope: contact.selector },
+          { do: "fill", target: "@field:message", value: ENQUIRY.message, scope: contact.selector },
+          { do: "click", target: "@submit", scope: contact.selector },
           { do: "wait", ms: 4000 },
         ],
         expected: test
           ? "The form takes the details without a warning and sends them (the test stops the request, so no enquiry is sent)."
           : 'A thank-you or "message sent" note shows, with no error. (Check the lead arrived in the site\'s inbox or CRM.)',
         severity: "high",
+        by: "rules",
+        sends: true,
+        ...(test ? { testMode: true } : {}),
+      });
+      out.push({
+        id: id("contact-spam"),
+        kind: "contact-spam",
+        title: test ? "Contact form: does the spam filter stop fake text? (test mode)" : "Contact form: does the spam filter stop fake text?",
+        why: "Spam filters should stop throw-away text like \"this is only for the testing purpose\". Blocked fake text means the filter works.",
+        url: p.url,
+        steps: [
+          { do: "fill", target: "@field:name", value: "test", scope: contact.selector },
+          { do: "fill", target: "@field:email", value: input.testEmail || ENQUIRY.email, scope: contact.selector },
+          { do: "fill", target: "@field:message", value: SPAM_TEXT, scope: contact.selector },
+          { do: "click", target: "@submit", scope: contact.selector },
+          { do: "wait", ms: 3000 },
+        ],
+        expected: "The form refuses the fake text (a spam or error message), or does not send it.",
+        severity: "low",
         by: "rules",
         sends: true,
         ...(test ? { testMode: true } : {}),
@@ -398,9 +433,10 @@ export function planCases(input: PlanInput): TestCase[] {
           ]),
           { do: "phone" },
           { do: "click", target: "@menu" },
-          { do: "wait", ms: 800 },
-          { do: "see", text: items[0][0] },
+          // Round 6 (Lucky): wait for the menu's animation, take the picture of the open menu, then
+          // look for the item in the whole open menu, ignoring case.
           { do: "screenshot", label: "menu open on a phone" },
+          { do: "menu-has", text: items[0][0] },
         ],
         expected: "Every menu link opens its page without an error, and on a phone the menu opens and shows its links.",
         severity: "high",
@@ -433,7 +469,7 @@ export function planCases(input: PlanInput): TestCase[] {
 }
 
 export interface Verdict {
-  status: "passed" | "failed" | "blocked";
+  status: "passed" | "failed" | "blocked" | "skipped";
   actual: string;
   severity?: Severity;
 }
@@ -454,12 +490,23 @@ export function judge(tc: TestCase, d: RunData): Verdict {
   if (failedStep && /is disabled/i.test(failedStep.error ?? "") && tc.kind !== "upload-nothing") {
     return { status: "blocked", actual: `Could not test: ${failedStep.error}.` };
   }
+  // Round 6 (Lucky): when the test cannot find, fill, click or get an answer, it says "Could not
+  // test" or "Needs manual check", never a bug. (A missing button is the expected result of two cases.)
+  if (failedStep && /^Needs manual check/i.test(failedStep.error ?? "")) return { status: "blocked", actual: `${failedStep.error}.` };
+  if (failedStep && couldNotAct(failedStep.error) && tc.kind !== "upload-wrong-type" && tc.kind !== "upload-nothing") {
+    return { status: "blocked", actual: `Could not test: ${failedStep.text.replace(/^./, (c) => c.toLowerCase())}: ${failedStep.error}.` };
+  }
   switch (tc.kind) {
-    case "book-meeting":
+    case "book-meeting": {
       if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}` };
       if (/calendly|cal\.com|hubspot\.com\/meetings|youcanbook|tidycal|zcal|calendar/i.test(d.finalUrl) || /\b(select|choose|pick) (a )?(date|day|time)|available (times|slots)|calendar|time ?zone|\b(mon|tue|wed|thu|fri)\b.*\b\d{1,2}(:\d\d)?\s?(am|pm)\b/i.test(d.finalText))
         return { status: "passed", actual: `The booking page opened with times to choose (${d.finalUrl}). Nothing was booked.` };
-      return { status: "failed", actual: `The booking link opened ${d.finalUrl}, but no calendar or times to choose showed.`, severity: "medium" };
+      // Round 6 (Lucky): the link may open a meeting panel on the same page, not a new page.
+      const c = d.controls;
+      if (c && (c.bookingFrame || c.dateTime >= 1 || c.calendar))
+        return { status: "passed", actual: c.bookingFrame ? `A booking calendar opened on the same page (${c.bookingFrame.replace(/^https?:\/\//, "").split("/")[0]}). Nothing was booked.` : `A meeting panel opened on the same page, with ${c.dateTime ? "date and time fields" : "a calendar"} to choose. Nothing was booked.` };
+      return { status: "failed", actual: `The booking link opened ${d.finalUrl}, but no calendar, panel or times to choose showed.`, severity: "medium" };
+    }
     case "main-menu":
       if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}` };
       return { status: "passed", actual: `Every menu link opened its page, and the menu opened on a phone (${d.steps.filter((s) => s.text.startsWith("Check the page opened")).length} pages checked).` };
@@ -500,8 +547,19 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       if (has(d.messages, REFUSE) || d.messages.some((m) => /:/.test(m))) return { status: "passed", actual: `The form refused it: "${d.messages[0]}".` };
       if (stoppedSend) return { status: "failed", actual: `The form tried to send the bad details without any warning in the browser (safe mode stopped it: ${d.stopped[0]}).`, severity: tc.kind === "contact-validation" ? "medium" : "low" };
       return { status: "failed", actual: "Nothing showed what was wrong.", severity: "low" };
-    case "contact-submit":
+    case "contact-spam": {
+      if (failedStep) return { status: "blocked", actual: `Could not test: ${failedStep.error}` };
+      const said = d.messages.find((m) => SPAM_BLOCK.test(m) || REFUSE.test(m));
+      if (said) return { status: "passed", actual: `The spam filter stopped the fake text: "${said}".` };
+      if (tc.testMode) return { status: "skipped", actual: "Not checked in test mode: the request is stopped in the browser before the site's spam filter can answer. Turn on \"Send forms\" on a test site or your own site to check it." };
+      if (has([d.finalText], SUCCESS)) return { status: "failed", actual: "The form accepted throw-away text (\"this is only for the testing purpose\") and said thank you: there is no spam filter.", severity: "low" };
+      return { status: "passed", actual: "The fake text was not accepted (no thank-you message)." };
+    }
+    case "contact-submit": {
       if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}` };
+      // A realistic enquiry stopped by a spam filter or bot check: the filter is not a bug, the test could not get past it.
+      const spam = d.messages.find((m) => SPAM_BLOCK.test(m));
+      if (spam) return { status: "blocked", actual: `Could not test (blocked by spam filter): the form refused a realistic enquiry with "${spam}". Ask the site owner to allow the test email address, or check the form by hand.` };
       if (tc.testMode) {
         if (crashed) return { status: "failed", actual: `Pressing Send gave a JavaScript error: ${d.pageErrors[0]}`, severity: "high" };
         const refused = d.messages.find((m) => REFUSE.test(m) || /:/.test(m));
@@ -513,6 +571,7 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       if (d.failedRequests.some((r) => /^5\d\d/.test(r))) return { status: "failed", actual: `The server failed while sending: ${d.failedRequests.find((r) => /^5\d\d/.test(r))}`, severity: "critical" };
       if (has(said, SUCCESS)) return { status: "passed", actual: `A thank-you message showed${d.tracking.length ? `, and tracking fired: ${[...new Set(d.tracking)].slice(0, 4).join(", ")}` : ""}.` };
       return { status: "failed", actual: "The enquiry was sent but no thank-you or confirmation showed: visitors will send it again or give up." };
+    }
     case "search":
       if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}` };
       if (d.failedRequests.some((r) => /^5\d\d/.test(r))) return { status: "failed", actual: `Search failed on the server: ${d.failedRequests[0]}` };

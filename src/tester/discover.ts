@@ -14,7 +14,7 @@ import type { Component, ComponentKind, PageInfo, PageKind, SiteMap } from "./ty
 
 /** Runs in the page: marks every component with data-glv-c and describes it. */
 export const COMPONENTS_JS = `(function () {
-  var out = [], n = 0;
+  var out = [], n = document.querySelectorAll("[data-glv-c]").length;
   function shown(el) { if (!el) return false; var r = el.getBoundingClientRect(); var s = getComputedStyle(el); return r.width > 1 && r.height > 1 && s.visibility !== "hidden" && s.display !== "none" && s.opacity !== "0"; }
   function txt(el) { return ((el && (el.innerText || el.value || el.getAttribute("aria-label") || el.getAttribute("title"))) || "").replace(/\\s+/g, " ").trim().slice(0, 80); }
   function mark(el) { if (!el.hasAttribute("data-glv-c")) el.setAttribute("data-glv-c", String(n++)); return '[data-glv-c="' + el.getAttribute("data-glv-c") + '"]'; }
@@ -231,8 +231,16 @@ export interface ExploreOptions {
 
 async function readPage(page: Page): Promise<RawPage> {
   await page.waitForLoadState("domcontentloaded");
+  await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => {});
   await page.waitForTimeout(600);
-  return (await page.evaluate(COMPONENTS_JS)) as RawPage;
+  const raw = (await page.evaluate(COMPONENTS_JS)) as RawPage;
+  // Round 6 (Lucky): a form that loads late (after a script or a delay) is still a form. A page
+  // that talks about contacting, booking or enquiring but shows no form yet gets a second look.
+  if (!raw.components.some((c) => /-form$/.test(c.kind)) && /contact|get in touch|enquir|inquir|book|quote|message us/i.test(raw.excerpt)) {
+    await page.waitForTimeout(3000);
+    return (await page.evaluate(COMPONENTS_JS)) as RawPage;
+  }
+  return raw;
 }
 
 /** Opens the pages and works out what the site is and what to test. */

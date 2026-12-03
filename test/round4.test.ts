@@ -43,11 +43,14 @@ describe("round 4, 1: a High is tested again before it is reported", () => {
     assert.equal(verdictOf(true, true, false), "keep");
     assert.equal(verdictOf(false, false, false), "manual");
   });
-  it("marks a High that did not come back as 'needs a manual check', at a lower severity", () => {
+  it("marks a High that did not come back as 'needs a manual check' (round 6: out of the bugs and the score)", () => {
     const x = f({ severity: "high", title: "The I agree box is covered" });
     assert.equal(applyVerdict(x, "manual", 3), true);
-    assert.equal(x.severity, "low");
-    assert.match(x.title, /^Needs a manual check: the I agree box/);
+    // Round 6: it keeps its severity as what it would be if a person confirms it, and goes to the
+    // "Needs manual check" section instead of the bug list.
+    assert.equal(x.severity, "high");
+    assert.equal(x.manual?.kind, "not-confirmed");
+    assert.equal(x.title, "The I agree box is covered");
     assert.equal(x.confidence, "low");
     const gone = f({ severity: "high" });
     assert.equal(applyVerdict(gone, "drop", 3), false);

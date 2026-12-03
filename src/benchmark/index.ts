@@ -1,9 +1,13 @@
 import { appendFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { chromium } from "playwright";
 import { issueKey } from "../group.js";
+import { gateSevere, MANUAL_LABEL, splitManual } from "../manual-checks.js";
 import { scanSite } from "../runner/scan.js";
-import type { Finding, ScanResult } from "../types.js";
+import { runAiTester } from "../tester/index.js";
+import { rulesBrain } from "../tester/llm.js";
+import type { Finding, ManualCheck, ScanResult } from "../types.js";
 import { startKnownBugSite } from "./site.js";
 
 /*
@@ -29,7 +33,12 @@ export interface Trap {
   name: string;
   /** A finding on this page that matches is a false alarm. */
   forbid: RegExp;
+  /** Round 6 (known-good cases): any High or Critical bug on this page is a false alarm too. */
+  severe?: boolean;
 }
+
+/** Round 6: the pages the AI tester runs on (rules only, forms really sent: it is our own site), in groups that share one run. */
+export const TESTER_PAGES: string[][] = [["/phone-menu", "/book"], ["/late-form"], ["/spam-form"]];
 
 export const PLANTED: Planted[] = [
   { page: "/terms", name: "\"I agree\" tick box covered by a bar on a phone", expect: /^(family:consent-agree|ui:consent-button-covered)$/ },
@@ -56,6 +65,14 @@ export const TRAPS: Trap[] = [
   { page: "/contact-chat", name: "An \"I agree\" box behind a chat panel that opens on purpose is not covered", forbid: /^ui:consent-(button-covered|no-button)$/ },
   { page: "/insights/hiring-guide", name: "Article text that mentions accepting a policy is not a consent screen", forbid: /^ui:consent-/ },
   { page: "/outside", name: "A link that sends the browser to another site (a sign-in page) is not tested", forbid: /./ },
+  // Round 6 (Lucky, December 2026): seven known-good cases, each a false alarm seen on a real site.
+  { page: "/phone-menu", name: "Phone menu: a drawer that slides in, with \"WORK\" in capitals, works", forbid: /^ai-tester:main-menu$/, severe: true },
+  { page: "/late-form", name: "Late-loading form: the fields appear after 2.5 s, behind a honeypot field", forbid: /^(ai-tester:contact-|forms:unnamed-fields$)/, severe: true },
+  { page: "/spam-form", name: "Spam filter: blocking test text is a pass, blocking a made-up address is \"Could not test\"", forbid: /^ai-tester:contact-/, severe: true },
+  { page: "/book", name: "Booking panel: \"Book a meeting\" opens date and time on the same page", forbid: /^ai-tester:book-meeting$/, severe: true },
+  { page: "/carousel", name: "Carousel: slides off the side of a phone, inside a clipped slider", forbid: /^(layout:|ui:text-cut-off$|ui:text-overlap)/, severe: true },
+  { page: "/privacy-notice", name: "Slow network: the privacy notice answers a browser at once, a direct request after 20 s", forbid: /^dpdp:notice-broken$/, severe: true },
+  { page: "/busy", name: "Slow under load: slow only while many pages load at once, layout jump only on scroll", forbid: /^(perf:lcp|perf:cls|perf:ttfb|slow-page)$/, severe: true },
 ];
 
 /** The checks the benchmark runs: the ones its planted bugs and traps are about. */
@@ -74,6 +91,9 @@ export const BENCHMARK_AGENTS = [
   "ux.fake-timer",
   "web.speed",
   "a11y.text-spacing",
+  // Round 6: the carousel and the privacy notice cases.
+  "ui.visual-layout",
+  "india.dpdp",
 ];
 
 export interface Scorecard {
@@ -84,6 +104,8 @@ export interface Scorecard {
   missed: string[];
   traps: number;
   falseAlarms: { trap: string; finding: string }[];
+  /** Round 6: what went to "Needs manual check" (not bugs, not false alarms), so a person can see it. */
+  manual?: { page: string; title: string; kind: string }[];
   ms: number;
 }
 
@@ -101,12 +123,50 @@ export function scoreBenchmark(findings: Finding[]): Omit<Scorecard, "at" | "ms"
   const hit = (p: Planted) => live.some((f) => (p.anyPage || pathOf(f.pageUrl) === p.page) && (p.expect.test(f.rule) || p.expect.test(issueKey(f))));
   const found = PLANTED.filter(hit).map((p) => `${p.page}: ${p.name}`);
   const missed = PLANTED.filter((p) => !hit(p)).map((p) => `${p.page}: ${p.name}`);
-  const falseAlarms = TRAPS.flatMap((t) => live.filter((f) => pathOf(f.pageUrl) === t.page && t.forbid.test(f.rule)).map((f) => ({ trap: `${t.page}: ${t.name}`, finding: f.title })));
+  const severe = (f: Finding) => f.severity === "high" || f.severity === "critical";
+  const falseAlarms = TRAPS.flatMap((t) =>
+    live
+      .filter((f) => pathOf(f.pageUrl) === t.page && (t.forbid.test(f.rule) || (t.severe && severe(f))))
+      .map((f) => ({ trap: `${t.page}: ${t.name}`, finding: `${f.title}${severe(f) ? ` (${f.severity})` : ""}` })),
+  );
   return { planted: PLANTED.length, found, missed, traps: TRAPS.length, falseAlarms };
 }
 
+/** Round 6: the AI tester on the known-good pages, with GLV's rules only (the same result every time). */
+async function testerFindings(base: string, dir: string, log?: (m: string) => void): Promise<{ findings: Finding[]; manual: ManualCheck[] }> {
+  const browser = await chromium.launch();
+  const findings: Finding[] = [];
+  try {
+    for (const [i, group] of TESTER_PAGES.entries()) {
+      const urls = group.map((p) => new URL(p, base).href);
+      const { findings: got } = await runAiTester({
+        startUrl: urls[0],
+        urls,
+        brain: rulesBrain,
+        artifactsDir: path.join(dir, `tester-${i}`),
+        workDir: path.join(dir, `tester-${i}-work`),
+        log: log ?? (() => {}),
+        maxPages: urls.length,
+        sendForms: true,
+        aiPlan: false,
+        review: false,
+        product: "website",
+        browser,
+      });
+      for (const f of got) f.agent ??= "tool.ai-tester";
+      findings.push(...got);
+    }
+  } finally {
+    await browser.close().catch(() => {});
+  }
+  // The same gate as a real test: no second method, or the tester could not act, means "Needs manual check".
+  gateSevere(findings, (f) => f.agent === "tool.ai-tester");
+  const manual = splitManual(findings);
+  return { findings, manual };
+}
+
 /** Runs the tool against the known-bug site and returns the scorecard (and the full result). */
-export async function runBenchmark(opts: { log?: (m: string) => void; version?: string } = {}): Promise<{ card: Scorecard; result: ScanResult }> {
+export async function runBenchmark(opts: { log?: (m: string) => void; version?: string; tester?: boolean } = {}): Promise<{ card: Scorecard; result: ScanResult }> {
   const site = await startKnownBugSite();
   const dir = await mkdtemp(path.join(tmpdir(), "glv-benchmark-"));
   const before = { allow: process.env.ALLOW_PRIVATE_TARGETS, tools: process.env.DEFAULT_TOOLS };
@@ -115,8 +175,18 @@ export async function runBenchmark(opts: { log?: (m: string) => void; version?: 
   process.env.DEFAULT_TOOLS = "none";
   const started = Date.now();
   try {
-    const result = await scanSite({ url: site.url, maxPages: 30, agents: BENCHMARK_AGENTS, artifactsDir: dir, parallel: 4, onProgress: opts.log });
-    const card: Scorecard = { at: new Date().toISOString(), ...(opts.version ? { version: opts.version } : {}), ...scoreBenchmark(result.findings), ms: Date.now() - started };
+    const result = await scanSite({ url: site.url, maxPages: 45, agents: BENCHMARK_AGENTS, artifactsDir: dir, parallel: 4, onProgress: opts.log });
+    const tester = opts.tester === false ? { findings: [], manual: [] } : await testerFindings(site.url, dir, opts.log);
+    result.findings.push(...tester.findings);
+    const manual = [...(result.manual ?? []), ...tester.manual];
+    if (manual.length) result.manual = manual;
+    const card: Scorecard = {
+      at: new Date().toISOString(),
+      ...(opts.version ? { version: opts.version } : {}),
+      ...scoreBenchmark(result.findings),
+      manual: manual.map((m) => ({ page: pathOf(m.pageUrl), title: m.title, kind: m.kind })),
+      ms: Date.now() - started,
+    };
     return { card, result };
   } finally {
     if (before.allow === undefined) delete process.env.ALLOW_PRIVATE_TARGETS;
@@ -166,10 +236,14 @@ export function describeCard(card: Scorecard, history: Scorecard[] = []): string
   const ch = changes(card, prev);
   const lines = [
     `Known-bug benchmark, ${new Date(card.at).toLocaleString("en-IN")}${card.version ? ` (version ${card.version})` : ""}, ${Math.round(card.ms / 1000)} s`,
-    `Found ${card.found.length} of ${card.planted} planted bugs · ${card.falseAlarms.length} false alarm${card.falseAlarms.length === 1 ? "" : "s"} on ${card.traps} trap pages`,
+    `Bugs found: ${card.found.length} of ${card.planted} planted · bugs missed: ${card.missed.length} · false alarms: ${card.falseAlarms.length} on ${card.traps} trap and known-good pages`,
     ...card.missed.map((m) => `  MISSED   ${m}`),
     ...card.falseAlarms.map((x) => `  FALSE    ${x.trap}: reported "${x.finding}"`),
   ];
+  if (card.manual?.length) {
+    lines.push(`Needs manual check (not bugs, not false alarms): ${card.manual.length}`);
+    for (const m of card.manual) lines.push(`  MANUAL   ${m.page}: ${m.title} (${MANUAL_LABEL[m.kind as keyof typeof MANUAL_LABEL] ?? m.kind})`);
+  }
   if (prev) {
     lines.push(`Since the last run (${new Date(prev.at).toLocaleString("en-IN")}): ${ch.lost.length} bug(s) no longer found, ${ch.gained.length} newly found, ${ch.newFalse.length} new false alarm(s), ${ch.goneFalse.length} false alarm(s) gone.`);
     for (const l of ch.lost) lines.push(`  LOST     ${l}`);

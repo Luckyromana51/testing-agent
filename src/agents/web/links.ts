@@ -1,4 +1,5 @@
 import type { BrowserContext } from "playwright";
+import { toManual } from "../../manual-checks.js";
 import { finding } from "../../runner/finding.js";
 import { isUnsafeLink, SKIP_EXT } from "../../runner/urls.js";
 import { WEB_PRODUCTS } from "../../products.js";
@@ -107,18 +108,32 @@ export async function checkLinks(
 
       const source = linkSources.get(link) ?? link;
       const what = r.error ? r.error : describeStatus(r.status);
-      if (internal) {
+      // Round 6 (Lucky): no answer is "could not check", never a broken link. Only an error the
+      // server gave twice (4xx or 5xx) is a bug.
+      if (internal && (r.error || r.status === 0)) {
         out.push(
-          finding({
+          toManual(
+            finding({ category: "functional", rule: "broken-link", severity: "high", title: "Link could not be checked", detail: `No answer from ${link}.`, pageUrl: source, evidence: `${link}  (no answer: ${what})` }),
+            "could-not-test",
+            `Could not check: ${link} gave no answer twice (${what}), first to a direct request, then ${isPage ? "in a real browser" : "again a few seconds later"}. No answer is not proof the link is broken.`,
+            [`Open ${source}`, `Click the link to ${link}`, "Check the page or file opens"],
+          ),
+        );
+        continue;
+      }
+      if (internal) {
+        out.push({
+          ...finding({
             category: "functional",
             rule: "broken-link",
             severity: "high",
             title: "Broken link on your site",
             detail: `Visitors who click this link get an error (${what}). Checked twice, a few seconds apart, so this is not a brief outage.`,
             pageUrl: source,
-            evidence: `${link}  (${r.error ? "could not be reached" : describeStatus(r.status)})`,
+            evidence: `${link}  (${describeStatus(r.status)})`,
           }),
-        );
+          confirmedBy: isPage ? `The server answered ${describeStatus(r.status)} to a direct request and again in a real browser` : `The server answered ${describeStatus(r.status)} twice, a few seconds apart`,
+        });
       } else if (r.status === 404 || r.status === 410) {
         out.push(
           finding({

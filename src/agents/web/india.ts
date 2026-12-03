@@ -2,7 +2,9 @@ import { finding } from "../../runner/finding.js";
 import { PUBLIC_WEB_PRODUCTS, WEB_PRODUCTS } from "../../products.js";
 import type { Finding, Severity } from "../../types.js";
 import type { PageAgent, SiteAgent, SiteContext } from "../types.js";
+import { toManual } from "../../manual-checks.js";
 import { getText } from "./geo.js";
+import { openCarefully } from "./open-check.js";
 
 /**
  * India pack: the Digital Personal Data Protection Act 2023 with the DPDP Rules 2025 (notified
@@ -79,10 +81,38 @@ async function dpdpFindings({ browser, origin, pages, log }: SiteContext): Promi
       home.url,
     );
   } else {
-    const notice = await getText(browser.request, privacyUrl, {}, 2_000_000);
-    const text = notice && notice.status < 400 ? strip(notice.text) : "";
-    if (!text) add("dpdp:notice-broken", "high", "The privacy notice link does not open", "The link to the privacy notice is broken, so people cannot read it.", privacyUrl, notice ? `Answered ${notice.status}` : "No answer");
-    else {
+    // Round 6 (Lucky): the page opened fine, but the test got no answer once. Tried again with a
+    // longer wait and in a real browser; broken only when the server answered an error twice.
+    const notice = await openCarefully(browser, privacyUrl);
+    const text = notice.state === "ok" ? notice.text : "";
+    if (notice.state === "error") {
+      out.push({
+        ...finding({
+          category: "security",
+          rule: "dpdp:notice-broken",
+          severity: "high",
+          title: "The privacy notice link does not open",
+          detail: "The link to the privacy notice gives an error page, so people cannot read it.",
+          pageUrl: privacyUrl,
+          evidence: notice.how,
+        }),
+        steps: [`Open the home page: ${home.url}`, `Click the privacy notice link (${privacyUrl})`, `The server answers HTTP ${notice.status} instead of the notice`],
+        expected: "The privacy notice opens.",
+        actual: `The server answered HTTP ${notice.status}, both to a direct request and in a real browser.`,
+        confirmedBy: "The server answered with an error twice: to a direct request and in a real browser",
+        confidence: "high",
+      });
+    } else if (notice.state === "no-answer") {
+      out.push(
+        toManual(
+          finding({ category: "security", rule: "dpdp:notice-broken", severity: "high", title: "Privacy notice link: could not check", detail: "The test could not read the privacy notice.", pageUrl: privacyUrl, evidence: notice.why }),
+          "could-not-test",
+          `Could not check: the privacy notice gave no answer the test could read, after three tries with a longer wait and in a real browser (${notice.why}). That is not proof it is broken, so it is not reported as a bug.`,
+          [`Open ${privacyUrl} in a normal browser`, "Check the privacy notice opens and can be read", "If it is slow or blocked, check the firewall lets GLV's server address through"],
+        ),
+      );
+    }
+    if (text) {
       const missing = missingDpdpItems(text);
       for (const m of missing) {
         add(

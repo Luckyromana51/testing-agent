@@ -26,6 +26,7 @@ import { scoreFindings } from "./score.js";
 import { recheckSpeed } from "../agents/web/speed.js";
 import { bugPictures } from "../agents/web/shot.js";
 import { recheckSevere } from "./recheck.js";
+import { couldNotAct, gateSevere, splitManual, toManual } from "../manual-checks.js";
 import { addressAllowed, controlScope, globMatch, NETWORKS, type RunControl } from "../control.js";
 
 export { isCrawlable, normaliseUrl } from "./urls.js";
@@ -407,9 +408,10 @@ async function scanPage(
     const together = await Promise.all(agents.filter((a) => !a.interacts).map(runAgent));
     const found = together.flat();
     for (const agent of agents.filter((a) => a.interacts)) found.push(...(await runAgent(agent)));
-    // A High or Critical from a layout check is tested again first: on a fresh copy of the page, and
-    // after closing pop-ups. One a pop-up caused is dropped; one that does not come back is lowered.
-    if (stage !== "end" && found.some((f) => f.severity === "high" || f.severity === "critical")) {
+    // A High or Critical from a page check is tested again first: on a fresh copy of the page, and
+    // after closing pop-ups. One a pop-up caused is dropped; one that does not come back goes to
+    // "Needs manual check" (never a bug, never in the score).
+    if (found.some((f) => f.severity === "high" || f.severity === "critical")) {
       show("Testing the serious problems again");
       await recheckSevere({
         page,
@@ -506,16 +508,19 @@ async function scanPage(
     result.error = (err as Error).message.split("\n")[0];
     const blocked = await blockedBy(page.context(), url);
     if (blocked) result.blocked = blocked;
-    else findings.push(
-      finding({
+    else {
+      const failed = finding({
         category: "functional",
         rule: "page-load-failed",
         severity: "critical",
         title: "Page failed to load",
         detail: result.error,
         pageUrl: url,
-      }),
-    );
+      });
+      // No answer (a timeout, a dropped connection) is "Could not test", never a Critical (round 6).
+      if (couldNotAct(result.error)) toManual(failed, "could-not-test", `Could not test: the page gave no answer the test could use, twice (${result.error}).`, [`Open ${url} in a normal browser`, "Check it opens within a few seconds", "If it is slow or blocked only for the test, check the firewall lets GLV's server address through"]);
+      findings.push(failed);
+    }
     codeFeed.found(findings);
     await runStage("end");
     await saveInspect();
@@ -1113,7 +1118,7 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
     findings.push(...(await Promise.all(siteAgents.filter((a) => !last(a)).map(runSite))).flat());
     for (const agent of siteAgents.filter(last)) findings.push(...(await runSite(agent)));
     // Check twice: the slowest pages are measured again alone (16 pages at once slows a site down).
-    if (!opts.signal?.aborted) await recheckSpeed(context, findings, parallel, log).catch((e) => log(`Speed re-check skipped: ${(e as Error).message}`));
+    if (!opts.signal?.aborted) await recheckSpeed(context, findings, parallel, log, undefined, { pageSpeed: control.pageSpeed }).catch((e) => log(`Speed re-check skipped: ${(e as Error).message}`));
   } finally {
     stopCalls?.();
     opts.signal?.removeEventListener("abort", stop);
@@ -1140,6 +1145,11 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
   for (let i = findings.length - 1; i >= 0; i--) {
     if (!categories.includes(findings[i].category)) findings.splice(i, 1);
   }
+  // Round 6 (Lucky): a High or Critical that says the test could not act, or a page observation no
+  // second check confirmed, is not a bug: it goes to "Needs manual check", out of the score.
+  const pageAgentIds = new Set(WEB_AGENTS.filter((a) => a.stage !== "site").map((a) => a.id));
+  gateSevere(findings, (f) => Boolean(f.agent && pageAgentIds.has(f.agent) && f.agent !== "web.speed"));
+  const manual = splitManual(findings);
   const agentStats = runner.finalStats();
   const score = scoreFindings(findings, pages.length, categories, agentStats);
   // Pages a firewall kept the browser out of: "Could not test", with the reason, not a bug.
@@ -1152,6 +1162,7 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
     finishedAt: new Date().toISOString(),
     pages,
     findings,
+    ...(manual.length ? { manual } : {}),
     ...score,
     agentStats,
     ...(notes.length ? { notes } : {}),

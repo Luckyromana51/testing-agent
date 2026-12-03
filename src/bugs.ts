@@ -1,6 +1,6 @@
 import { fixFor } from "./fixes.js";
 import { groupFindings, issueKey, SEVERITY_ORDER, type IssueGroup } from "./group.js";
-import { bugId, compareHistory, snapOf, type BugChange, type HistoryCompare, type SiteSnapshot } from "./history.js";
+import { bugId, compareHistory, FalseAlarmSet, rulesOfGroup, snapOf, templateOf, type BugChange, type HistoryCompare, type SiteSnapshot } from "./history.js";
 import { isEnvDependent, scoreFindings } from "./runner/score.js";
 import { classifyReason } from "./outcomes.js";
 import { priorityOf } from "./priority.js";
@@ -194,10 +194,12 @@ function speedOf(items: Finding[]): { headline?: string; value: string; alone: b
   const sp = spread(loaded);
   const under = loaded.some((f) => f.underLoad);
   if (alone.length) {
+    // The layout jump score (CLS) is a number, not seconds.
+    const unit = (n: number) => (alone[0].measure!.unit === "cls" ? n.toFixed(2) : secs(n));
     const m = median(alone.map((f) => f.measure!.median));
-    const runs = alone.slice(0, 3).map((f) => `${where(f.pageUrl)}: ${f.measure!.values.map(secs).join(", ")}`).join("; ");
+    const runs = alone.slice(0, 3).map((f) => `${where(f.pageUrl)}: ${f.measure!.values.map(unit).join(", ")}`).join("; ");
     const extra = loaded.length ? ` During the main test ${under ? "(many pages loading at once, measured under load) " : ""}the other ${loaded.length} page${loaded.length === 1 ? "" : "s"} took ${sp ? `typical ${sp.typical}, worst ${sp.worst}` : NUM_UNIT.exec(loaded[0].title)?.[0] ?? "longer"}.` : "";
-    return { headline: secs(m), value: `${secs(m)} (the median of 3 runs, one page at a time: ${runs}).${extra}`, alone: true };
+    return { headline: unit(m), value: `${unit(m)} (the median of 3 runs, one page at a time: ${runs}).${extra}`, alone: true };
   }
   if (sp) return { headline: `typical ${sp.typical}, worst ${sp.worst}`, value: `typical ${sp.typical}, worst ${sp.worst} on ${items.length} pages${under ? " (measured under load: many pages were loading at once)" : ""}.`, alone: false };
   const one = NUM_UNIT.exec(items[0].title)?.[0];
@@ -570,12 +572,14 @@ const snapsOf = (r: Pick<Run, "result">) => groupFindings((r.result?.findings ??
 export function compareRuns(current: Pick<Run, "result">, earlier: (Pick<Run, "result"> | SiteSnapshot)[], hidden: Set<string> = new Set()): HistoryCompare | null {
   if (!earlier.length || !current.result) return null;
   const snaps: SiteSnapshot[] = earlier.map((e, i) => ("bugs" in e ? e : { runId: `earlier-${i}`, at: "", host: "", product: "", bugs: snapsOf(e) }));
-  return compareHistory(snapsOf(current), snaps, hidden);
+  // What this test could not confirm ("Needs manual check") is not "Fixed".
+  const unsure = new Set((current.result.manual ?? []).map((m) => `${m.rule}@${templateOf(m.pageUrl)}`));
+  return compareHistory(snapsOf(current), snaps, hidden, unsure);
 }
 
-/** The keys a person marked as a false alarm in this project. */
-export function falseAlarms(issues: Issue[]): Set<string> {
-  return new Set(issues.filter((i) => i.status === "false_alarm").map((i) => i.fingerprint));
+/** What a person marked as a false alarm in this project: by key, and by the rules and page templates it was marked on. */
+export function falseAlarms(issues: Issue[]): FalseAlarmSet {
+  return new FalseAlarmSet(issues.filter((i) => i.status === "false_alarm").map((i) => ({ key: i.fingerprint, rules: i.falseAlarm?.rules })));
 }
 
 /** Every bug of a test, worst first, without false alarms and info notes. Earlier tests of the site give New / Came back. */
@@ -583,7 +587,7 @@ export function bugList(run: Pick<Run, "id" | "result">, issues: Issue[] = [], e
   const hidden = falseAlarms(issues);
   const byKey = new Map(issues.map((i) => [i.fingerprint, i]));
   const cmp = compareRuns(run, earlier, hidden);
-  const groups = groupFindings((run.result?.findings ?? []).filter((f) => f.severity !== "info")).filter((g) => !hidden.has(g.key));
+  const groups = groupFindings((run.result?.findings ?? []).filter((f) => f.severity !== "info")).filter((g) => !hidden.hides({ key: g.key, rules: rulesOfGroup(g) }));
   return groups
     .map((g) => bugOf(g, byKey.get(g.key), run.id, run.result?.pages, cmp?.change.get(g.key), cmp?.age.get(g.key)))
     .sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity) || a.priority.localeCompare(b.priority) || b.pages.length - a.pages.length);
@@ -637,8 +641,8 @@ export function bugsCsv(bugs: Bug[]): string {
 export function effectiveScore(run: Pick<Run, "result">, issues: Issue[] = []): { overall: number; scores: Partial<Record<Category, number>>; cap?: { score: number; by: string[] } } {
   const r = run.result!;
   const hidden = falseAlarms(issues);
-  if (!hidden.size || !r.findings.some((f) => hidden.has(issueKey(f)))) return { overall: r.overallScore, scores: r.scores, cap: r.cap };
-  const s = scoreFindings(r.findings.filter((f) => !hidden.has(issueKey(f))), r.pages.length, Object.keys(r.scores) as Category[], r.agentStats ?? []);
+  if (!hidden.size || !r.findings.some((f) => hidden.hidesFinding(f, issueKey(f)))) return { overall: r.overallScore, scores: r.scores, cap: r.cap };
+  const s = scoreFindings(r.findings.filter((f) => !hidden.hidesFinding(f, issueKey(f))), r.pages.length, Object.keys(r.scores) as Category[], r.agentStats ?? []);
   return { overall: s.overallScore, scores: s.scores, cap: s.cap };
 }
 

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Bug } from "../../../src/bugs.ts";
 import { ranLine } from "../../../src/outcomes.ts";
+import { MANUAL_LABEL } from "../../../src/manual-checks.ts";
 import { api, type BugsInfo } from "../api.ts";
 import { plural } from "../lib.ts";
 
@@ -45,10 +46,13 @@ export function BugsTab({ runId, hasProject }: { runId: string; hasProject: bool
         <div className="bugs-meta">
           <div>
             <strong>{plural(data.bugs.length, "bug")}</strong>, each counted once with the pages it is on.
+            {data.manual.length > 0 && <span> {data.manual.length} more need a manual check (not bugs, not in the score).</span>}
             {data.since ? (
               <span className="muted">
                 {" "}
-                Since the last test of this site{data.lastTestAt ? ` (${new Date(data.lastTestAt).toLocaleDateString("en-IN", { dateStyle: "medium" })})` : ""}: {data.since.new} new, {data.since.still} still open, {data.since.cameBack} came back, {data.since.fixed} fixed (matched by bug ID).
+                Since the last test of this site{data.lastTestAt ? ` (${new Date(data.lastTestAt).toLocaleDateString("en-IN", { dateStyle: "medium" })})` : ""}: {data.since.new} new, {data.since.still} still open, {data.since.cameBack} came back, {data.since.fixed} fixed
+                {data.since.falseAlarms ? `, ${plural(data.since.falseAlarms, "false alarm")}` : ""}
+                {data.since.unsure ? `, ${data.since.unsure} could not be confirmed this time (not counted as fixed)` : ""} (matched by bug ID).
               </span>
             ) : (
               <span className="muted"> First test of this site.</span>
@@ -82,6 +86,38 @@ export function BugsTab({ runId, hasProject }: { runId: string; hasProject: bool
         ))}
         {shown.length === 0 && <div className="card good-card">No bugs here.</div>}
       </div>
+
+      {data.manual.length > 0 && (
+        <div className="card manual-box">
+          <strong>Needs manual check ({data.manual.length})</strong>
+          <div className="muted small">
+            The test could not confirm these by a second, different check, or could not do the step at all. They are not bugs and not in the score: a person can check each one with the steps below.
+          </div>
+          {data.manual.slice(0, 40).map((m, i) => (
+            <div key={i} className="manual-item">
+              <div>
+                <span className="change-tag manual">{MANUAL_LABEL[m.kind]}</span> <b>{m.title}</b>{" "}
+                <span className="muted small">({SEV[m.severity as Bug["severity"]] ?? "Info"} if a person confirms it)</span>
+              </div>
+              <div className="bug-where">
+                <span className="stat-label">Where</span>
+                <a href={m.pageUrl} target="_blank" rel="noreferrer">
+                  {m.pageUrl}
+                </a>
+              </div>
+              <div className="muted small">{m.why}</div>
+              <div className="stat-label">To check it</div>
+              <ol>
+                {m.steps.map((s, j) => (
+                  <li key={j}>{s}</li>
+                ))}
+              </ol>
+              {m.screenshot && <img className="bug-shot" src={api.artifact(runId, m.screenshot)} alt="What the test saw" loading="lazy" />}
+            </div>
+          ))}
+          {data.manual.length > 40 && <div className="muted small">and {data.manual.length - 40} more</div>}
+        </div>
+      )}
 
       {data.fixed.length > 0 && (
         <div className="card fixed-box">
@@ -129,21 +165,25 @@ export function BugsTab({ runId, hasProject }: { runId: string; hasProject: bool
       </div>
 
       {data.falseAlarms.length > 0 && (
-        <details className="card">
-          <summary>
-            {plural(data.falseAlarms.length, "bug")} marked as a false alarm (left out of the report)
-          </summary>
+        <div className="card false-box">
+          <strong>False alarm ({data.falseAlarms.length})</strong>
+          <div className="muted small">Marked by your team: left out of the bug list, the score and the report, in this test and the next ones. They are never shown as "Fixed".</div>
           <ul>
             {data.falseAlarms.map((f) => (
               <li key={f.key}>
-                {f.title}{" "}
-                <button className="btn small ghost" onClick={() => api.falseAlarm(runId, f.key, "", true).then(load).catch((e: Error) => setError(e.message))}>
-                  Put back
-                </button>
+                <span className="change-tag false">False alarm</span> {f.title} {f.ref && <span className="muted small">{f.ref}</span>}
+                <div className="muted small">
+                  {f.reason ? `Why: ${f.reason}. ` : ""}
+                  {f.pages.length ? `On ${f.pages.slice(0, 2).join(", ")}${f.pages.length > 2 ? ` and ${f.pages.length - 2} more` : ""}. ` : ""}
+                  {f.by ? `Marked by ${f.by}${f.at ? ` on ${new Date(f.at).toLocaleDateString("en-IN", { dateStyle: "medium" })}` : ""}.` : ""}{" "}
+                  <button className="btn small ghost" onClick={() => api.falseAlarm(runId, f.key, "", true).then(load).catch((e: Error) => setError(e.message))}>
+                    Put back
+                  </button>
+                </div>
               </li>
             ))}
           </ul>
-        </details>
+        </div>
       )}
     </section>
   );
@@ -251,7 +291,7 @@ function BugCard({ b, runId, canMark, onChange }: { b: Bug; runId: string; canMa
               <button className="btn small ghost" onClick={() => setAsking(false)}>
                 Cancel
               </button>
-              <div className="muted small">It leaves the bug list, the PDF and the CSV, in this test and the next ones.</div>
+              <div className="muted small">The check, the page and your reason are remembered: it leaves the bug list, the score, the PDF and the CSV, in this test and the next ones, and shows as "False alarm", never "Fixed".</div>
             </div>
           )}
         </div>

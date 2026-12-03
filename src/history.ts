@@ -94,7 +94,39 @@ export function bugId(g: IssueGroup): string {
   return `B-${h.slice(0, 6).toUpperCase()}`;
 }
 
-const ruleKeys = (items: Finding[]) => [...new Set(items.map((f) => `${BY_TITLE.test(f.rule) ? issueKey(f) : f.rule}@${templateOf(f.pageUrl)}`))];
+/** rule@template of one finding (with its title for checks told apart by title): the fallback match across versions. */
+export const ruleKeyOf = (f: Pick<Finding, "rule" | "title" | "pageUrl">) => `${BY_TITLE.test(f.rule) ? issueKey(f) : f.rule}@${templateOf(f.pageUrl)}`;
+const ruleKeys = (items: Finding[]) => [...new Set(items.map(ruleKeyOf))];
+/** The rule@template keys of a bug. */
+export const rulesOfGroup = (g: Pick<IssueGroup, "items">) => ruleKeys(g.items);
+/** "rule@template" of a rule key, without the title words of checks told apart by title. */
+export function bareRuleKey(k: string): string {
+  const at = k.lastIndexOf("@");
+  const head = at < 0 ? k : k.slice(0, at);
+  return `${head.split("|")[0]}@${at < 0 ? "" : k.slice(at + 1)}`;
+}
+
+/**
+ * The false alarms of a project (Lucky, round 6: "remembers the rule, page and reason"): by the bug's
+ * key, and by the rule and page template it was marked on, so a false alarm stays hidden when the
+ * wording of a check changes between versions. It is still a Set of keys, for older callers.
+ */
+export class FalseAlarmSet extends Set<string> {
+  readonly rules = new Set<string>();
+  constructor(marks: { key: string; rules?: string[] }[] = []) {
+    super(marks.map((m) => m.key));
+    for (const m of marks) for (const r of m.rules ?? []) this.rules.add(r);
+  }
+  /** Marked by its key, or every rule@template behind it was marked. */
+  hides(b: { key: string; rules?: string[] }): boolean {
+    return this.has(b.key) || Boolean(b.rules?.length && b.rules.every((r) => this.rules.has(r)));
+  }
+  /** One finding: its bug's key was marked, or its rule on its page template was. */
+  hidesFinding(f: Pick<Finding, "rule" | "title" | "pageUrl">, key: string): boolean {
+    return this.has(key) || this.rules.has(ruleKeyOf(f));
+  }
+}
+const hiddenBy = (hidden: Set<string>, b: { key: string; rules?: string[] }) => (hidden instanceof FalseAlarmSet ? hidden.hides(b) : hidden.has(b.key));
 
 export function snapOf(g: IssueGroup): BugSnap {
   return { id: bugId(g), key: g.key, title: g.first.title, severity: g.severity as BugSnap["severity"], rules: ruleKeys(g.items) };
@@ -115,7 +147,11 @@ export interface HistoryCompare {
   /** By the bug's grouping key in the current test. */
   change: Map<string, BugChange>;
   fixed: { id: string; key: string; title: string }[];
-  counts: { new: number; still: number; cameBack: number; fixed: number };
+  /** Bugs a person marked as a false alarm, found in this test or the last one: shown as "False alarm", never "Fixed". */
+  falseAlarm: { id: string; key: string; title: string }[];
+  /** Bugs of the last test that this test could not confirm either way ("Needs manual check"): not "Fixed". */
+  unsure: { id: string; key: string; title: string }[];
+  counts: { new: number; still: number; cameBack: number; fixed: number; falseAlarms: number; unsure: number };
   /** How many earlier tests of the site were compared. */
   runs: number;
   /** By the bug's grouping key: how many tests in a row (this one included) the bug has been open. */
@@ -135,13 +171,15 @@ function matches(cur: BugSnap, curUnique: Set<string>, earlier: BugSnap[]): BugS
 
 /**
  * New, still open, came back and fixed, compared with earlier tests of the same site (newest
- * first). Bugs whose key is in `hidden` (false alarms) are left out on both sides.
+ * first). Bugs whose key is in `hidden` (false alarms) are left out on both sides, and listed as
+ * false alarms. `unsure` holds the rule@template of this test's "Needs manual check" items: a bug of
+ * the last test that this test could not confirm is not "Fixed".
  */
-export function compareHistory(current: BugSnap[], earlier: SiteSnapshot[], hidden: Set<string> = new Set()): HistoryCompare | null {
+export function compareHistory(current: BugSnap[], earlier: SiteSnapshot[], hidden: Set<string> = new Set(), unsure: Set<string> = new Set()): HistoryCompare | null {
   if (!earlier.length) return null;
-  const cur = current.filter((b) => !hidden.has(b.key));
-  const last = earlier[0].bugs.filter((b) => !hidden.has(b.key));
-  const older = earlier.slice(1).flatMap((s) => s.bugs.filter((b) => !hidden.has(b.key)));
+  const cur = current.filter((b) => !hiddenBy(hidden, b));
+  const last = earlier[0].bugs.filter((b) => !hiddenBy(hidden, b));
+  const older = earlier.slice(1).flatMap((s) => s.bugs.filter((b) => !hiddenBy(hidden, b)));
   // rule@template keys that belong to only one current bug, so the fallback match is never a guess.
   const owners = new Map<string, number>();
   for (const b of cur) for (const r of b.rules) owners.set(r, (owners.get(r) ?? 0) + 1);
@@ -158,13 +196,19 @@ export function compareHistory(current: BugSnap[], earlier: SiteSnapshot[], hidd
   for (const b of cur) {
     let n = 1;
     for (const snap of earlier) {
-      if (!matches(b, unique, snap.bugs.filter((x) => !hidden.has(x.key))).length) break;
+      if (!matches(b, unique, snap.bugs.filter((x) => !hiddenBy(hidden, x))).length) break;
       n++;
     }
     age.set(b.key, n);
   }
-  const fixed = last.filter((b) => !seenLast.has(b)).map((b) => ({ id: b.id, key: b.key, title: b.title }));
-  const counts = { new: 0, still: 0, cameBack: 0, fixed: fixed.length };
+  const brief = (b: BugSnap) => ({ id: b.id, key: b.key, title: b.title });
+  const gone = last.filter((b) => !seenLast.has(b));
+  const notSure = gone.filter((b) => b.rules.some((r) => unsure.has(bareRuleKey(r))));
+  const fixed = gone.filter((b) => !notSure.includes(b)).map(brief);
+  const marked = new Map<string, BugSnap>();
+  for (const b of [...current, ...earlier[0].bugs]) if (hiddenBy(hidden, b) && !marked.has(b.id)) marked.set(b.id, b);
+  const falseAlarm = [...marked.values()].map(brief);
+  const counts = { new: 0, still: 0, cameBack: 0, fixed: fixed.length, falseAlarms: falseAlarm.length, unsure: notSure.length };
   for (const c of change.values()) c === "new" ? counts.new++ : c === "still" ? counts.still++ : counts.cameBack++;
-  return { change, fixed, counts, runs: earlier.length, age };
+  return { change, fixed, falseAlarm, unsure: notSure.map(brief), counts, runs: earlier.length, age };
 }

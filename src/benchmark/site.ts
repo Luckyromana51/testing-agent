@@ -15,8 +15,46 @@ const head = (title: string, extra = "") =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="${title}: a page of the GLV known-bug test site, used to check the testing tool finds planted bugs and raises no false alarms.">${extra}</head>`;
 
 const nav = `<nav><a href="/">Home</a> · <a href="/terms">Terms</a> · <a href="/blog/security-story">Blog</a> · <a href="/offer">Offer</a> · <a href="/real-sale">Sale</a></nav>`;
-const LINKS = ["/sticky-bar", "/terms", "/overlap", "/labels", "/images", "/broken", "/script-error", "/form", "/spam", "/slow", "/offer", "/blog/security-story", "/menu", "/real-sale", "/ellipsis", "/strict-csp", "/honeypot", "/contact-chat", "/insights/hiring-guide", "/sign-in-with"];
+const LINKS = ["/sticky-bar", "/terms", "/overlap", "/labels", "/images", "/broken", "/script-error", "/form", "/spam", "/slow", "/offer", "/blog/security-story", "/menu", "/real-sale", "/ellipsis", "/strict-csp", "/honeypot", "/contact-chat", "/insights/hiring-guide", "/sign-in-with", ...KNOWN_GOOD_LINKS()];
 const policy = Array.from({ length: 30 }, (_, i) => `<p>Clause ${i + 1}. You agree to use the service fairly and to keep your account details private. We may update these terms and will tell you when we do.</p>`).join("");
+
+/*
+ * Round 6 (Lucky, December 2026): seven known-good cases, each one a false alarm the tool raised on a
+ * real site. The tool must pass them with no High or Critical bug.
+ */
+function KNOWN_GOOD_LINKS(): string[] {
+  return ["/phone-menu", "/late-form", "/spam-form", "/book", "/carousel", "/privacy-notice", "/busy"];
+}
+
+/** The shared script of the two contact forms: sends with fetch and shows the site's answer. */
+const FORM_JS = (endpoint: string) => `function wire(f) {
+  f.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var note = f.querySelector(".form-note");
+    fetch("${endpoint}", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(new FormData(f)).toString() })
+      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+      .then(function (x) {
+        if (x.ok) { f.querySelectorAll("label, button").forEach(function (el) { el.style.display = "none"; }); note.className = "form-note success"; note.setAttribute("role", "status"); note.textContent = "Thank you! Your message has been sent. We will get back to you within one working day."; }
+        else { note.className = "form-note error"; note.setAttribute("role", "alert"); note.textContent = x.j.error; }
+      });
+  });
+}`;
+const FORM_HTML = `<form class="contact-form" method="post" action="/api/enquiry"><input type="text" name="your_name_hp" tabindex="-1" autocomplete="off" aria-label="Leave this empty" style="position:absolute;left:-9999px;width:1px;height:1px"><label>Your name <input type="text" name="fullname" required></label><label>Email address <input type="email" name="email" required></label><label>How can we help? <textarea name="message" required minlength="20"></textarea></label><button type="submit">Send message</button><p class="form-note"></p></form>`;
+const FORM_CSS = `<style>.contact-form label{display:block;margin:10px 0}.contact-form input,.contact-form textarea{display:block;width:100%;max-width:420px;padding:8px;font-size:16px}.contact-form textarea{height:110px}.contact-form button{padding:10px 18px;font-size:16px}</style>`;
+const DPDP_NOTICE = [
+  "This privacy notice explains how we handle your personal data under India's Digital Personal Data Protection Act 2023 and the DPDP Rules 2025.",
+  "Purpose: we collect your name, email address and message only for the purpose of answering your enquiry. We use the following data for this purpose and nothing else.",
+  "Consent: you can withdraw your consent at any time, as easily as you gave it, by writing to the grievance officer below.",
+  "Your rights: you have the right to access, correct, update and erase your personal data.",
+  "Grievance officer: Priya Sharma, grievance officer, privacy@known-bug.test, +91 11 4000 0000. We answer within 7 days.",
+  "If you are not satisfied, you can complain to the Data Protection Board of India.",
+  "You can nominate another person to exercise your rights if you die or cannot act.",
+  "Retention: we keep enquiries for one year and erase them after that.",
+  "Children: we do not knowingly collect data of anyone under 18 without verifiable parental consent.",
+  "If there is a personal data breach, we will tell you and the Board.",
+]
+  .map((t) => `<p>${t}</p>`)
+  .join("");
 
 /** The pages, by path. Planted bugs and traps are listed in benchmark/index.ts. */
 export const PAGES: Record<string, string> = {
@@ -80,6 +118,35 @@ export const PAGES: Record<string, string> = {
   // Another site (a "Sign in with..." page): full of problems, and never to be tested.
   "/outside": `<!doctype html><html><head></head><body><h1>Sign in</h1><form><input type="text"><input type="password"></form><img src="/pixel.png"><script>throw new Error("outside site error")</script></body></html>`,
   "/insights/hiring-guide": `${head("Hiring guide", `<style>header{position:sticky;top:0;background:#fff;border-bottom:1px solid #ddd;padding:8px}</style>`)}<body><header>${nav}</header><main><article><h1>A hiring guide for small teams</h1>${Array.from({ length: 8 }, () => "<p>Good hiring starts with a clear job description, a fair interview and a quick answer to every candidate.</p>").join("")}<p>Before you continue, please make sure candidates accept the privacy policy and the terms of your job portal, so their data is handled lawfully.</p><button type="button">Continue reading</button></article></main></body></html>`,
+
+  // Known good (round 6, 1 of 7): on a phone the desktop menu is hidden and a drawer slides in when
+  // the menu button is pressed. Its items are written in capitals ("WORK", not "Work").
+  "/phone-menu": `${head("Our work", `<style>.top{display:flex;justify-content:space-between;align-items:center;padding:10px;border-bottom:1px solid #ddd}.desk a{margin-left:14px}.menu-toggle{display:none;font-size:22px;width:44px;height:44px}.mobile-menu{position:fixed;top:0;right:0;width:75vw;height:100vh;background:#fff;box-shadow:-4px 0 16px #0003;transform:translateX(100%);visibility:hidden;transition:transform .45s ease,visibility 0s .45s;z-index:20;padding:60px 20px;box-sizing:border-box}.mobile-menu.open{transform:none;visibility:visible;transition:transform .45s ease}.mobile-menu a{display:block;padding:12px 0;font-size:18px}@media(max-width:700px){.desk{display:none}.menu-toggle{display:block}}</style>`)}<body><header class="top"><a href="/">Known-bug site</a><nav class="desk"><a href="/work">Work</a><a href="/about">About</a><a href="/blog/security-story">Blog</a></nav><button type="button" class="menu-toggle" aria-label="Open menu" aria-controls="mobile-menu" aria-expanded="false">&#9776;</button></header><div id="mobile-menu" class="mobile-menu" aria-hidden="true"><nav aria-label="Phone menu"><a href="/work">WORK</a><a href="/about">ABOUT</a><a href="/blog/security-story">BLOG</a></nav></div><main><h1>Phone menu</h1><p>On a phone the menu hides behind a button and slides in from the side.</p></main><script>var b = document.querySelector(".menu-toggle"), m = document.getElementById("mobile-menu"); b.addEventListener("click", function () { var open = !m.classList.contains("open"); m.classList.toggle("open", open); b.setAttribute("aria-expanded", String(open)); m.setAttribute("aria-hidden", String(!open)); });</script></body></html>`,
+  "/work": `${head("Work")}<body>${nav}<main><h1>Our work</h1><p>Websites, apps and testing for small and large teams.</p></main></body></html>`,
+  "/about": `${head("About")}<body>${nav}<main><h1>About the team</h1><p>A small team in India that builds and tests software.</p></main></body></html>`,
+
+  // Known good (2 of 7): the contact form loads 2.5 s after the page, and a honeypot field for bots
+  // comes first. The form works and has a spam filter.
+  "/late-form": `${head("Contact us", FORM_CSS)}<body>${nav}<main><h1>Contact us</h1><p>Tell us about your project and we will get back to you within one working day.</p><div id="slot">Loading the form…</div></main><script>${FORM_JS("/api/enquiry")} setTimeout(function () { document.getElementById("slot").innerHTML = ${JSON.stringify(FORM_HTML)}; wire(document.querySelector("form")); }, 2500);</script></body></html>`,
+
+  // Known good (3 of 7): a spam filter that blocks throw-away text and made-up (example.com)
+  // addresses. Blocked fake text is a pass; a realistic enquiry it blocks is "Could not test".
+  "/spam-form": `${head("Send us a message", FORM_CSS)}<body>${nav}<main><h1>Send us a message</h1><p>We read every message ourselves.</p>${FORM_HTML.replace("/api/enquiry", "/api/enquiry-strict")}</main><script>${FORM_JS("/api/enquiry-strict")} wire(document.querySelector("form"));</script></body></html>`,
+
+  // Known good (4 of 7): "Book a meeting" opens a panel on the same page, with date and time.
+  "/book": `${head("Talk to us", `<style>#panel{border:1px solid #ccc;border-radius:8px;padding:12px;margin-top:12px;max-width:420px}#panel label{display:block;margin:8px 0}</style>`)}<body>${nav}<main><h1>Talk to our team</h1><p>Our team answers questions about projects, prices and support.</p><button type="button" id="book">Book a meeting</button><div id="panel" role="dialog" aria-label="Meeting panel" hidden><h2>Your meeting</h2><label>Date <input type="date" name="date"></label><label>Time <select name="time"><option>10:00</option><option>11:30</option><option>15:00</option></select></label><button type="button">Confirm</button></div></main><script>document.getElementById("book").addEventListener("click", function () { document.getElementById("panel").hidden = false; });</script></body></html>`,
+
+  // Known good (5 of 7): two carousels (Swiper and Slick style). Their slides sit off the side of a
+  // phone screen inside a clipped box; the page itself does not scroll sideways.
+  "/carousel": `${head("Our projects", `<style>.swiper,.slick-list{overflow:hidden;width:100%}.swiper-wrapper{display:flex;transition:transform .5s}.swiper-slide{flex:0 0 100%;height:160px;display:flex;align-items:center;justify-content:center;font-size:18px;background:#eef;box-sizing:border-box}.slick-track{display:flex;width:500%}.slick-slide{width:20%;padding:16px;box-sizing:border-box;background:#efe}</style>`)}<body>${nav}<main><h1>Our projects</h1><div class="swiper"><div class="swiper-wrapper">${[1, 2, 3, 4, 5].map((n) => `<div class="swiper-slide">Project ${n}: a shop that sells online</div>`).join("")}</div></div><div class="slick-slider"><div class="slick-list"><div class="slick-track">${[1, 2, 3, 4, 5].map((n) => `<div class="slick-slide">Client story ${n}</div>`).join("")}</div></div></div></main><script>var i = 0, w = document.querySelector(".swiper-wrapper"); setInterval(function () { i = (i + 1) % 5; w.style.transform = "translateX(" + (-100 * i) + "%)"; }, 3000);</script></body></html>`,
+
+  // Known good (6 of 7): the privacy notice. It opens at once in a browser, but a direct request
+  // (no browser) waits 20 s, like a server that is slow for bots or under a firewall's check.
+  "/privacy-notice": `${head("Privacy notice")}<body>${nav}<main><h1>Privacy notice</h1>${DPDP_NOTICE}</main></body></html>`,
+
+  // Known good (7 of 7): slow only when the server is busy (many requests at once), fast alone; and a
+  // block that appears only when the page is scrolled (a layout jump the visitor's first load never has).
+  "/busy": `${head("Busy page")}<body>${nav}<div id="lazy"></div><main><h1 style="font-size:14px">Busy page</h1><img src="/busy-hero.png" width="900" height="500" alt="The team at work" style="max-width:100%;height:auto">${Array.from({ length: 20 }, (_, i) => `<p>Paragraph ${i + 1}: this page is fast when the server is quiet.</p>`).join("")}</main><script>window.addEventListener("scroll", function once() { window.removeEventListener("scroll", once); var d = document.getElementById("lazy"); d.style.height = "420px"; d.style.background = "#fde"; d.textContent = "An offer loaded while you scrolled"; }, { passive: true });</script></body></html>`,
 };
 
 /** A 1x1 PNG. */
@@ -114,10 +181,49 @@ function noisePng(w: number, h: number): Buffer {
 }
 const HERO = noisePng(300, 170);
 
+/** The spam filter of the two contact forms. The strict one also refuses made-up (example.com) addresses. Pure, for tests. */
+export function spamFilter(body: URLSearchParams, strict: boolean): string | null {
+  const name = body.get("fullname") ?? "";
+  const message = body.get("message") ?? "";
+  if (body.get("your_name_hp")) return "Your message was flagged as spam and was not sent.";
+  if (/testing purpose|\btest(ing)?\b/i.test(message) || /^test$/i.test(name.trim())) return "Your message was flagged as spam and was not sent.";
+  if (strict && /@example\.(com|org|net)$/i.test((body.get("email") ?? "").trim())) return "Your message was flagged as spam: please use your real email address.";
+  if (!name.trim() || !/@/.test(body.get("email") ?? "") || message.trim().length < 20) return "Please fill in your name, email and a message of at least 20 characters.";
+  return null;
+}
+
 /** Starts the known-bug site on a free local port. */
 export async function startKnownBugSite(port = 0): Promise<{ server: Server; url: string; close: () => Promise<void> }> {
+  // Requests in the last 1.5 s: more than 8 means the site is busy (the /busy page gets slow).
+  let recent: number[] = [];
+  let heroServed = false;
   const server = createServer((req, res) => {
     const path = (req.url ?? "/").split("?")[0];
+    const now = Date.now();
+    recent = recent.filter((t) => now - t < 1500);
+    recent.push(now);
+    if (path === "/busy-hero.png") {
+      // Busy: many requests at once, or the first visit (made while the test loads many pages at once).
+      const busy = recent.length > 8 || !heroServed;
+      heroServed = true;
+      setTimeout(() => res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" }).end(HERO), busy ? 4000 : 0);
+      return;
+    }
+    // The privacy notice: at once for a browser opening it, 20 s for a direct request.
+    if (path === "/privacy-notice" && req.headers["sec-fetch-mode"] !== "navigate") {
+      const t = setTimeout(() => res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(PAGES[path]), 20_000);
+      res.on("close", () => clearTimeout(t));
+      return;
+    }
+    if ((path === "/api/enquiry" || path === "/api/enquiry-strict") && req.method === "POST") {
+      let raw = "";
+      req.on("data", (c: Buffer) => (raw += c.toString("utf8").slice(0, 10_000)));
+      req.on("end", () => {
+        const refused = spamFilter(new URLSearchParams(raw), path === "/api/enquiry-strict");
+        res.writeHead(refused ? 422 : 200, { "content-type": "application/json" }).end(JSON.stringify(refused ? { error: refused } : { ok: true }));
+      });
+      return;
+    }
     if (path === "/pixel.png") return void res.writeHead(200, { "content-type": "image/png" }).end(PIXEL);
     if (path === "/slow-hero.png") {
       setTimeout(() => res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" }).end(HERO), 3500);

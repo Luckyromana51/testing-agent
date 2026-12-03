@@ -4,9 +4,10 @@ import { chromium } from "playwright";
 import { bugList, CATEGORY_NAME, compareRuns, effectiveScore, falseAlarms, partialAreas, plainText, type Bug } from "./bugs.js";
 import { handbookReport } from "./handbook.js";
 import { checkOutcomes, notConnectedWhy, OUTCOME_LABEL, ranLine, type Outcome } from "./outcomes.js";
+import { MANUAL_LABEL } from "./manual-checks.js";
 import { plainSummary, topFixes } from "./priority.js";
 import { groupFindings } from "./group.js";
-import type { SiteSnapshot } from "./history.js";
+import { rulesOfGroup, type SiteSnapshot } from "./history.js";
 import type { Category, Issue, Run } from "./types.js";
 import { wcagReport } from "./wcag.js";
 
@@ -67,6 +68,7 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e3e7ed;
 .tag{display:inline-block;font-size:10px;font-weight:700;padding:1px 6px;border-radius:4px;border:1px solid #16a34a;color:#15803d;margin-left:4px}.tag.new{border-color:#2563eb;color:#1d4ed8}.tag.back{border-color:#dc2626;color:#b91c1c}
 .bug{border:1px solid #e3e7ed;border-left:4px solid #ea580c;border-radius:6px;padding:10px 12px;margin:10px 0;page-break-inside:avoid}.bug.critical{border-left-color:#b91c1c}
 .bug p{margin:5px 0}.bug ol{margin:4px 0 4px 18px;padding:0}.fix{background:#effaf3;padding:6px 8px;border-radius:4px}
+.manual{border:1px dashed #94a3b8;border-left:4px solid #64748b;border-radius:6px;padding:8px 12px;margin:8px 0;page-break-inside:avoid}.manual p{margin:4px 0}.manual ol{margin:4px 0 4px 18px;padding:0}.mkind{display:inline-block;font-size:10.5px;font-weight:600;background:#e2e8f0;color:#334155;border-radius:4px;padding:1px 6px;margin-right:4px}
 .ea{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:6px 0}.ea.three{grid-template-columns:1fr 1fr 1fr}.ea div{background:#f6f8fa;border-radius:4px;padding:6px 8px}.ea .act{background:#fef2f2}.ea .meas{background:#eff6ff}
 .mini-ea{font-size:11.5px;margin:3px 0}.mini-ea span{display:block}.parts{margin:6px 0;font-size:11.5px}.parts th{font-size:10px}
 .tag.still{border-color:#64748b;color:#475569}.tag.env{border-color:#7c3aed;color:#6d28d9}
@@ -151,6 +153,48 @@ ${notApplicable.length ? `<div class="muted">Not applicable (${notApplicable.len
 }
 
 
+/**
+ * "Needs manual check" (Lucky, round 6): what the test could not confirm, separate from the confirmed
+ * bugs and not in the score, with 2 or 3 steps for a person to check each one.
+ */
+export function manualSection(r: NonNullable<Run["result"]>, dir?: string, max = 30): string {
+  const items = r.manual ?? [];
+  if (!items.length) return "";
+  const sev = (s: string) => (s in SEV_WORD ? SEV_WORD[s as keyof typeof SEV_WORD] : "Info");
+  const cards = items
+    .slice(0, max)
+    .map((m) => {
+      const pic = inline(dir, m.screenshot);
+      return `<div class="manual"><div><span class="mkind">${esc(MANUAL_LABEL[m.kind])}</span><b>${esc(m.title)}</b> <span class="muted">(${sev(m.severity)} if a person confirms it)</span></div>
+<p class="muted"><b>Where:</b> ${pageLinks([m.pageUrl])}</p>
+<p>${esc(m.why)}</p>
+<b>To check it</b><ol>${m.steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${pic ? `<img class="shot" src="${pic}" alt="What the test saw">` : ""}</div>`;
+    })
+    .join("");
+  return `<section><h2>Needs manual check (${items.length})</h2><p class="muted">The test could not confirm these by a second, different check, or could not do the step at all (a field it could not find, a page that gave no answer). They are <b>not bugs</b> and <b>not in the score</b>. A person can check each one in a minute with the steps below.</p>${cards}${items.length > max ? `<p class="muted">And ${items.length - max} more in the online report.</p>` : ""}</section>`;
+}
+
+/** The bugs a person marked as a false alarm, found in this test or the last one, with their reason. */
+export function falseAlarmList(r: NonNullable<Run["result"]>, issues: Issue[], fromHistory: { key: string; title: string }[] = []): { title: string; reason: string; by?: string }[] {
+  const marked = issues.filter((i) => i.status === "false_alarm");
+  if (!marked.length) return [];
+  const hidden = falseAlarms(issues);
+  const out = new Map<string, { title: string; reason: string; by?: string }>();
+  const reasonOf = (key: string, rules: string[]) => marked.find((i) => i.fingerprint === key || (rules.length && rules.every((x) => i.falseAlarm?.rules.includes(x))));
+  for (const g of groupFindings(r.findings.filter((f) => f.severity !== "info"))) {
+    const rules = rulesOfGroup(g);
+    if (!hidden.hides({ key: g.key, rules })) continue;
+    const i = reasonOf(g.key, rules);
+    out.set(g.key, { title: plainText(g.first.title), reason: i?.falseAlarm?.reason ?? "", by: i?.falseAlarm?.by });
+  }
+  for (const b of fromHistory) {
+    if (out.has(b.key)) continue;
+    const i = marked.find((x) => x.fingerprint === b.key);
+    out.set(b.key, { title: plainText(b.title), reason: i?.falseAlarm?.reason ?? "", by: i?.falseAlarm?.by });
+  }
+  return [...out.values()];
+}
+
 /** The score over the last tests of the site, oldest first, as a small line and numbers. */
 export function scoreTrend(earlier: (Run | SiteSnapshot)[], now: number): string {
   const past = earlier
@@ -182,7 +226,7 @@ export function reportHtml(run: Run, projectName: string, brand = process.env.RE
   const major = bugs.filter((b) => b.severity === "critical" || b.severity === "high");
   const minor = bugs.filter((b) => b.severity === "medium" || b.severity === "low");
   const hidden = falseAlarms(issues);
-  const groups = groupFindings(r.findings.filter((f) => f.severity !== "info")).filter((g) => !hidden.has(g.key));
+  const groups = groupFindings(r.findings.filter((f) => f.severity !== "info")).filter((g) => !hidden.hides({ key: g.key, rules: rulesOfGroup(g) }));
   const date = new Date(run.finishedAt ?? run.createdAt).toLocaleString("en-IN", { dateStyle: "long", timeStyle: "short" });
   const isWeb = r.pages.length > 0 && /^https?:/.test(r.pages[0].url);
   const outcomes = checkOutcomes(r);
@@ -197,8 +241,10 @@ export function reportHtml(run: Run, projectName: string, brand = process.env.RE
     : "";
   const lastDate = earlier[0] ? new Date("at" in earlier[0] ? earlier[0].at : earlier[0].createdAt).toLocaleDateString("en-IN", { dateStyle: "medium" }) : "";
   const since = cmp
-    ? ` · since the last test of this site${lastDate ? ` (${esc(lastDate)})` : ""}: <b>${cmp.counts.new} new</b>, <b>${cmp.counts.still} still open</b>, <b>${cmp.counts.cameBack} came back</b>, <b>${cmp.counts.fixed} fixed</b> (matched by bug ID)`
+    ? ` · since the last test of this site${lastDate ? ` (${esc(lastDate)})` : ""}: <b>${cmp.counts.new} new</b>, <b>${cmp.counts.still} still open</b>, <b>${cmp.counts.cameBack} came back</b>, <b>${cmp.counts.fixed} fixed</b>${cmp.counts.falseAlarms ? `, <b>${cmp.counts.falseAlarms} false alarm${cmp.counts.falseAlarms === 1 ? "" : "s"}</b>` : ""}${cmp.counts.unsure ? `, <b>${cmp.counts.unsure} could not be confirmed this time</b> (in "Needs manual check", not counted as fixed)` : ""} (matched by bug ID)`
     : " · first test of this site";
+  const manualCount = r.manual?.length ?? 0;
+  const marked = falseAlarmList(r, issues, cmp?.falseAlarm);
   const top = topFixes(groups, 5)
     .map((t) => {
       const b = bugs.find((x) => x.key === t.group.key);
@@ -232,9 +278,10 @@ ${capLine}
 <p class="muted"><b>How the score works:</b> each area starts at 100. Every distinct bug takes points off once, whatever the number of pages it is on: Critical 25, High 10, Medium 4, Low 1, from half for one page up to the full amount when it is on every page. The overall score is the average of the areas that could be tested, and a verified Critical bug (re-tested, high confidence) caps it at 69. Results that depend on the test machine are shown but not counted.${partial.size ? ` "Partial" means some checks of that area should have run but could not (see "What was not tested"); optional connections never make a score partial.` : ""}</p>
 <h2>Bugs found</h2>
 <div class="sevs">${(["critical", "high", "medium", "low"] as const).map((s) => `<div class="sevbox ${s}"><b>${count[s]}</b>${SEV_WORD[s]}</div>`).join("")}</div>
-<p>${r.pages.length} ${isWeb ? "pages" : "items"} tested · ${esc(ranLine(outcomes.counts))} · <b>${bugs.length} bug${bugs.length === 1 ? "" : "s"}</b>, each counted once with the pages it is on${since}.</p>
+<p>${r.pages.length} ${isWeb ? "pages" : "items"} tested · ${esc(ranLine(outcomes.counts))} · <b>${bugs.length} bug${bugs.length === 1 ? "" : "s"}</b>, each counted once with the pages it is on${manualCount ? ` · <b>${manualCount} need${manualCount === 1 ? "s" : ""} a manual check</b> (not bugs, not in the score; see "Needs manual check")` : ""}${since}.</p>
 <h2>In short</h2><p>${esc(run.ai?.summary ?? plainSummary(r, isWeb ? "page" : "item", notTested.length))}</p>
 ${top ? `<h2>Fix these 5 first</h2><ol class="top">${top}</ol>` : ""}
+${marked.length ? `<p class="muted"><b>False alarm (${marked.length}), marked by your team and left out:</b> ${marked.slice(0, 10).map((m) => `${esc(m.title)}${m.reason ? ` (${esc(cut(m.reason, 120))})` : ""}`).join("; ")}${marked.length > 10 ? ` and ${marked.length - 10} more` : ""}</p>` : ""}
 ${fixed.length ? `<p class="muted"><b>Fixed since the last test (${fixed.length}):</b> ${fixed.slice(0, 10).map((f) => `${esc(plainText(f.title))} (${esc(f.id)})`).join("; ")}${fixed.length > 10 ? ` and ${fixed.length - 10} more` : ""}</p>` : ""}
 <h2>What was not tested</h2>
 ${notTestedBox(r)}
@@ -242,6 +289,7 @@ ${loaded ? `<p class="muted">${loaded} speed reading${loaded === 1 ? " was" : "s
 ${taskRows ? `<h2>Tested like a human: the AI tester's tasks</h2><p class="muted">What the AI tester did on the site, like a visitor would. Each step has a picture in the appendix and in the online report.</p><table><tr><th>Task</th><th>Result</th><th>Steps</th><th>What was checked</th></tr>${taskRows}</table>${tasks.length > 12 ? `<p class="muted">And ${tasks.length - 12} more tasks in the online report.</p>` : ""}` : ""}
 <section><h2>Critical and High bugs</h2>${major.length ? major.map((b) => bugBlock(b, opts.artifactsDir)).join("") : "<p>No Critical or High bugs. 🎉</p>"}</section>
 <h2>Medium and Low bugs</h2>${minorRows ? `<p class="muted">"Quick win" means it usually takes under 30 minutes to fix. The full card of each bug (steps to see it, expected and actual, the raw tool output) is in the appendix.</p><table class="minor"><tr><th>Severity</th><th>Bug, what it should be and how to fix it</th><th>Pages</th><th>Effort</th></tr>${minorRows}</table>` : "<p>No Medium or Low bugs.</p>"}
+${manualSection(r, opts.artifactsDir)}
 <footer>Made by ${esc(brand)}. The full bug cards, the raw tool output and the long tables (testing types, WCAG 2.2, cookies, user journeys, picture changes) are in the appendix. Test run ${esc(run.id)}.</footer>
 </body></html>`;
 }
@@ -252,7 +300,7 @@ export function appendixHtml(run: Run, projectName: string, brand = process.env.
   const issues = opts.issues ?? [];
   const bugs = bugList(run, issues, opts.earlier ?? []);
   const hidden = falseAlarms(issues);
-  const groups = new Map(groupFindings(r.findings.filter((f) => f.severity !== "info")).filter((g) => !hidden.has(g.key)).map((g) => [g.key, g] as const));
+  const groups = new Map(groupFindings(r.findings.filter((f) => f.severity !== "info")).filter((g) => !hidden.hides({ key: g.key, rules: rulesOfGroup(g) })).map((g) => [g.key, g] as const));
   // Every bug's full card (the main report shows Medium and Low as one row each), and the raw tool output behind it.
   const fullCards = bugs.filter((b) => b.severity === "medium" || b.severity === "low").map((b) => bugBlock(b, opts.artifactsDir, false)).join("");
   const rawOf = (key: string) => {

@@ -100,6 +100,8 @@ export function syncIssues(
   const ranAgents = run.agents ? new Set([...run.agents, ...(run.tools ?? []).map((t) => `tool.${t.id}`)]) : null;
   // Agents that could not do their check, or were left out on purpose, did not look again.
   const notRun = new Set((result.agentStats ?? []).filter((s) => s.untested || s.skipped).map((s) => s.id));
+  // What this test could not confirm, by rule and page and by check and page.
+  const unsure = new Set((result.manual ?? []).flatMap((m) => [`${m.rule}|${m.pageUrl}`, ...(m.agent ? [`${m.agent}|${m.pageUrl}`] : [])]));
   const diff: RunDiff = { new: 0, fixed: 0, reopened: 0, open: 0 };
   const changed: Issue[] = [];
   const created: Issue[] = [];
@@ -203,6 +205,8 @@ export function syncIssues(
     const toolPages = prev.agent ? toolChecked.get(prev.agent) : undefined;
     if (toolPages && !prev.occurrences.some((o) => toolPages.has(o.pageUrl))) continue;
     if (!agentRan || !lookedAgain) continue;
+    // Round 6: this test could not confirm it on that page ("Needs manual check"), which is not fixed.
+    if (prev.occurrences.some((o) => unsure.has(`${prev.rule}|${o.pageUrl}`) || (prev.agent && unsure.has(`${prev.agent}|${o.pageUrl}`)))) continue;
     const timing = isTimingRule(prev.rule);
     if (!ACTIVE.includes(prev.status)) {
       // A closed speed issue that was slow once but not this time: the count starts again.
