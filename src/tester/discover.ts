@@ -1,4 +1,6 @@
 import path from "node:path";
+import { passChallenge } from "../infra-noise.js";
+import { UNSAFE_LOGGED_IN } from "../runner/urls.js";
 import type { BrowserContext, Page } from "playwright";
 import { z } from "zod";
 import type { Brain } from "./llm.js";
@@ -69,6 +71,22 @@ export const COMPONENTS_JS = `(function () {
     else if (!seen.cl && (c.tagName === "A" && /\\/(cart|basket|bag)\\b/.test(c.getAttribute("href") || ""))) { seen.cl = 1; add("cart-link", c, "Cart link"); }
     else if (!seen.lo && /^(log ?out|sign ?out)$/.test(ct)) { seen.lo = 1; add("logout", c, "Sign out: " + txt(c)); }
     else if (!seen.md && (c.getAttribute("data-toggle") === "modal" || c.getAttribute("data-bs-toggle") === "modal" || c.getAttribute("aria-haspopup") === "dialog")) { seen.md = 1; add("modal-trigger", c, "Opens a pop-up: " + (txt(c) || "button")); }
+  }
+
+  // Round 7: records in a list or table (open one), and the button that adds a new record.
+  var rowLinks = document.querySelectorAll("table tbody tr a[href], [role=grid] [role=row] a[href], [role=table] [role=row] a[href]");
+  for (var rl = 0; rl < rowLinks.length; rl++) {
+    var rk = rowLinks[rl];
+    var rh = rk.getAttribute("href") || "";
+    if (!shown(rk) || /^(mailto|tel|javascript):/i.test(rh) || /log-?out|sign-?out|delete|remove/i.test(rh + " " + txt(rk))) continue;
+    add("record-list", rk, "Records list: " + (txt(rk) || "first row"), { rows: document.querySelectorAll("table tbody tr, [role=row]").length });
+    break;
+  }
+  for (var ad = 0; ad < clickable.length; ad++) {
+    var ab = clickable[ad];
+    if (!shown(ab)) continue;
+    var at = txt(ab);
+    if (at.length < 40 && /^(\\+\\s*)?(new|add|create)\\b/i.test(at) && !/cart|bag|basket|wishlist|to /i.test(at)) { add("add-record", ab, "Adds a record: " + at); break; }
   }
 
   // Sort, filters, pages.
@@ -227,6 +245,10 @@ export interface ExploreOptions {
   signal?: AbortSignal;
   /** Pages the crawl already found (the scanner's list); else the start page's links are followed. */
   urls?: string[];
+  /** Round 7: exploring signed in: links that look like actions (cancel, archive, delete...) are not opened. */
+  signedIn?: boolean;
+  /** Round 7: the start of the screenshots' names ("explore", or "explore-in" for the signed-in pages). */
+  prefix?: string;
 }
 
 async function readPage(page: Page): Promise<RawPage> {
@@ -252,7 +274,8 @@ export async function explore(context: BrowserContext, startUrl: string, brain: 
   const origin = new URL(startUrl).origin;
   const norm = (u: string) => {
     const x = new URL(u);
-    x.hash = "";
+    // Round 7: "#/contacts" is a screen of a one-page app; "#work" is a place on the same page.
+    if (!/^#!?\//.test(x.hash)) x.hash = "";
     return x.href.replace(/\/$/, "");
   };
   try {
@@ -266,14 +289,16 @@ export async function explore(context: BrowserContext, startUrl: string, brain: 
         continue;
       }
       if (seen.has(key) || !url.startsWith(origin) || /\.(pdf|zip|jpe?g|png|gif|webp|svg|mp4|mp3|docx?|xlsx?)(\?|$)/i.test(url) || /log-?out|sign-?out/i.test(url)) continue;
+      if (opts.signedIn && (UNSAFE_LOGGED_IN.test(url) || /\/(delete|remove|destroy)\b/i.test(url))) continue;
       seen.add(key);
       try {
         const res = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
+        await passChallenge(page);
         if (res && res.status() >= 400 && pages.length > 0) continue;
         const raw = await readPage(page);
         const title = await page.title();
         const kind = classify(page.url(), title, raw.components, pages.length === 0);
-        const shot = `tool-ai-tester-explore-${pages.length + 1}.png`;
+        const shot = `tool-ai-tester-${opts.prefix ?? "explore"}-${pages.length + 1}.png`;
         await page.screenshot({ path: path.join(opts.artifactsDir, shot) }).catch(() => {});
         pages.push({ url: page.url(), title, kind, purpose: PURPOSE[kind], components: raw.components, heading: raw.heading, excerpt: raw.excerpt, screenshot: shot });
         opts.log(`Explored ${page.url()}: ${kind}, ${raw.components.length} thing(s) to try`);

@@ -246,8 +246,11 @@ describe("inspect screen, visual compare and journeys in a real test", () => {
     assert.ok(home3.visual?.desktop?.baseline);
     const shop3 = third.pages.find((p) => p.url === `${s.base}/shop`)!;
     assert.equal(shop3.visual?.desktop?.status, "same");
-    const vf = third.findings.filter((f) => f.rule === "visual:changed");
+    // Round 7 (Lucky): the pictures were approved the same day, so a change is "Review", not a bug.
+    assert.equal(third.findings.filter((f) => f.rule === "visual:changed").length, 0);
+    const vf = (third.manual ?? []).filter((f) => f.rule === "visual:changed");
     assert.equal(vf.length, 2, "desktop and phone of the home page");
+    assert.ok(vf.every((f) => f.kind === "review"));
     assert.ok(vf.every((f) => f.pageUrl === `${s.base}/`));
     assert.equal(baselineKey(`${s.base}/#x`, "desktop"), baselineKey(`${s.base}/`, "desktop"));
   });

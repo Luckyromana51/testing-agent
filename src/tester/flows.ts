@@ -485,6 +485,8 @@ export function judge(tc: TestCase, d: RunData): Verdict {
   const crashed = d.pageErrors.length > 0;
   const stoppedSend = d.stopped.length > 0;
 
+  // Round 7: a combination the form does not need (the field is not marked required): skipped.
+  if (failedStep && /^Skip: /.test(failedStep.error ?? "")) return { status: "skipped", actual: `Not needed: ${(failedStep.error ?? "").slice(6)}.` };
   // A button that is disabled until something is chosen (a page, a file) was not pressed: that is
   // the test's own order of steps, not a bug. Said as "could not test", never as a failure.
   if (failedStep && /is disabled/i.test(failedStep.error ?? "") && tc.kind !== "upload-nothing") {
@@ -539,8 +541,43 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       if (d.failedRequests.some((r) => /^5\d\d/.test(r))) return { status: "failed", actual: `The server failed (${d.failedRequests.find((r) => /^5\d\d/.test(r))}) instead of saying the password is wrong.`, severity: "high" };
       if (has(said, REFUSE)) return { status: "passed", actual: `Refused with a message: "${d.messages.find((m) => REFUSE.test(m)) ?? "wrong details"}".` };
       return { status: "failed", actual: "No message said the details were wrong: the visitor cannot tell what happened.", severity: "medium" };
+    case "open-record":
+      if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}`, severity: "high" };
+      if (crashed) return { status: "failed", actual: `The record opened with a JavaScript error: ${d.pageErrors[0]}`, severity: "medium" };
+      return { status: "passed", actual: `The record opened without an error (${d.finalUrl}).` };
+    case "signed-out-blocked":
+      if (failedStep) return { status: "failed", actual: failedStep.error ?? "Signed out, the page still showed.", severity: "high" };
+      return { status: "passed", actual: `Signed out, the page asked to sign in (${d.finalUrl}).` };
+    case "forgot-password-link":
+      if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}`, severity: "medium" };
+      return { status: "passed", actual: `The reset form opened (${d.finalUrl}) and asks for the email address.` };
+    case "requirement":
+      if (failedStep) return { status: "failed", actual: `Not met: ${failedStep.error}.`, severity: tc.severity };
+      return { status: "passed", actual: `Met: ${tc.expected}` };
+    case "form-offline": {
+      if (failedStep) return { status: "blocked", actual: `Could not test: ${failedStep.error}` };
+      const told = d.messages.find((m) => REFUSE.test(m) || /offline|connection|network|internet|try again|unable to (send|connect)|went wrong/i.test(m));
+      if (told) return { status: "passed", actual: `The page said it could not be sent: "${told.slice(0, 160)}".` };
+      if (/^chrome-error:/.test(d.finalUrl) || /ERR_INTERNET_DISCONNECTED|no internet|you are offline|you're offline/i.test(d.finalText)) return { status: "passed", actual: 'The browser showed its own "no internet" page, so the visitor can see it was not sent.' };
+      if (crashed) return { status: "failed", actual: `With no connection, the page broke with a JavaScript error and said nothing: ${d.pageErrors[0]}`, severity: "low" };
+      if (has(d.messages, SUCCESS) || /thank(s| you) for (contacting|your (message|enquiry|inquiry))|message (has been |was )?sent/i.test(d.finalText)) return { status: "failed", actual: "With no connection, the page still said the message was sent: the visitor thinks it went, but nothing left the browser.", severity: "medium" };
+      return { status: "failed", actual: "With no connection, nothing told the visitor the message could not be sent: they may think it went.", severity: "low" };
+    }
+    case "form-server-error": {
+      if (failedStep) return { status: "blocked", actual: `Could not test: ${failedStep.error}` };
+      if (!d.simulated) {
+        return { status: "skipped", actual: stoppedSend ? `Not checked: the form sends to another service (${d.stopped[0].replace(/ — .*$/, "")}), whose answer the test does not make up.` : "Not checked: nothing was sent to the site's server (the page works in the browser, or sends in a way the test cannot see)." };
+      }
+      if (has(d.messages, SUCCESS) || /thank(s| you) for (contacting|your (message|enquiry|inquiry))|message (has been |was )?sent|converted successfully|download (is )?ready/i.test(d.finalText)) return { status: "failed", actual: "The server failed (500), but the page said it worked: the visitor thinks it went through, and it is lost.", severity: "medium" };
+      const told = d.messages.find((m) => REFUSE.test(m) || /went wrong|server|try again|problem|unavailable|sorry/i.test(m));
+      if (told) return { status: "passed", actual: `The page said something went wrong: "${told.slice(0, 160)}".` };
+      if (/500|internal server error|something went wrong|try again later/i.test(d.finalText.slice(0, 1500))) return { status: "passed", actual: "The page showed the server's error, so the visitor can see it did not work." };
+      if (crashed) return { status: "failed", actual: `The server failed (500), and the page broke with a JavaScript error instead of a message: ${d.pageErrors[0]}`, severity: "low" };
+      return { status: "failed", actual: "The server failed (500), and nothing told the visitor: the page looks as if it is still working.", severity: "low" };
+    }
     case "signup-validation":
     case "contact-validation":
+    case "form-combos":
     case "forgot-password":
     case "newsletter":
       if (failedStep) return { status: "blocked", actual: `Could not fill the form: ${failedStep.error}` };

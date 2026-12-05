@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { Browser } from "playwright";
+import type { Browser, BrowserContextOptions } from "playwright";
 import { z } from "zod";
 import { registrableDomain } from "../agents/web/domain.js";
 import type { Severity } from "../types.js";
@@ -93,12 +93,48 @@ export interface ExploreGoalOptions {
   mode: WriteMode;
   log: (m: string) => void;
   signal?: AbortSignal;
+  /** Round 7: explore signed in (the browser state of the sign-in proven in this test). */
+  storageState?: unknown;
+}
+
+type StepChoice = z.infer<typeof Step>;
+
+/** Words on things the rules explorer never presses: they sign out, delete, pay, order or contact people. */
+const MONKEY_NEVER = /log ?out|sign ?out|log off|delete|remove|destroy|cancel|unsubscribe|deactivate|disable|archive|reset|clear all|empty|pay|buy|order|checkout|purchase|donate|book now|call|whatsapp|mailto:|tel:|javascript:|print|download/i;
+/** Odd but harmless things a curious tester types. */
+const EDGE_VALUES = ["", "A very long entry ".repeat(20).trim(), "<b>GLV</b> ' \" % & ; --", "😀 परीक्षण テスト", "-1", "not-an-email"];
+
+/**
+ * Round 7 (Lucky): the exploratory agent runs without an AI model too. GLV's rules explore like a
+ * curious tester: fill every field with odd values, press the buttons, open the site's own links,
+ * and never sign out, delete, pay or order. A bug is only what the browser itself proves: a
+ * JavaScript error after pressing something, or a server error (5xx). Each one is replayed.
+ */
+export function monkeyStep(elements: Element[], tried: Set<string>, onSite: (href: string) => boolean): StepChoice {
+  const key = (e: Element) => `${e.tag}|${e.type}|${e.name}|${e.href}`;
+  const fresh = elements.filter((e) => !e.disabled && !tried.has(key(e)) && !MONKEY_NEVER.test(`${e.name} ${e.href}`));
+  const pick = (e: Element, type: StepChoice["action"]["type"], value: string | null, thought: string): StepChoice => {
+    tried.add(key(e));
+    return { thought, action: { type, element: e.n, value, files: type === "upload" ? "good" : null }, bug: null, verdict: "continue" };
+  };
+  const field = fresh.find((e) => (e.tag === "input" && /^(|text|email|search|tel|url|number|password)$/.test(e.type)) || e.tag === "textarea");
+  if (field) {
+    const v = field.type === "email" ? "not-an-email" : field.type === "number" ? "-1" : field.type === "password" ? "x" : EDGE_VALUES[tried.size % EDGE_VALUES.length];
+    return pick(field, "fill", v, `An empty field "${field.name || field.type}": type something odd into it, the way a curious visitor might.`);
+  }
+  const file = fresh.find((e) => e.tag === "input" && e.type === "file");
+  if (file) return pick(file, "upload", null, "A file box: give it a test file.");
+  const button = fresh.find((e) => e.tag === "button" || (e.tag === "input" && /^(submit|button)$/.test(e.type)) || (e.tag !== "a" && !e.href && e.name));
+  if (button) return pick(button, "click", null, `Press "${button.name || button.tag}" and see what happens.`);
+  const link = fresh.find((e) => e.tag === "a" && e.href && onSite(e.href));
+  if (link) return pick(link, "click", null, `Open "${link.name || link.href}" on the same site.`);
+  return { thought: "Everything on this screen has been tried.", action: { type: "done", element: null, value: null, files: null }, bug: null, verdict: "passed" };
 }
 
 /** One AI-led exploratory session towards a goal. */
 export async function exploreGoal(o: ExploreGoalOptions): Promise<ExploreResult> {
   const r: ExploreResult = { steps: [], actions: [{ do: "open", url: o.url }], bugs: [], verdict: "unfinished", outputs: [], consoleErrors: [], pageErrors: [], failedRequests: [], stopped: [] };
-  const context = await o.browser.newContext({ viewport: { width: 1366, height: 900 }, acceptDownloads: true });
+  const context = await o.browser.newContext({ viewport: { width: 1366, height: 900 }, acceptDownloads: true, ...(o.storageState ? { storageState: o.storageState as BrowserContextOptions["storageState"] } : {}) });
   const g = await guard(context, o.mode);
   r.stopped = g.stopped;
   const page = await context.newPage();
@@ -107,6 +143,15 @@ export async function exploreGoal(o: ExploreGoalOptions): Promise<ExploreResult>
   context.on("response", (res) => res.status() >= 500 && r.failedRequests.length < 30 && r.failedRequests.push(`${res.status()} ${res.request().method()} ${res.url().slice(0, 200)}`));
   const site = registrableDomain(new URL(o.url).hostname);
   const history: string[] = [];
+  const tried = new Set<string>();
+  const onSite = (href: string) => {
+    try {
+      const u = new URL(href, page.url());
+      return /^https?:$/.test(u.protocol) && registrableDomain(u.hostname) === site && !/\.(pdf|zip|jpe?g|png|gif|webp|svg|mp4|mp3|docx?|xlsx?)(\?|$)/i.test(u.pathname);
+    } catch {
+      return false;
+    }
+  };
   try {
     await page.goto(o.url, { waitUntil: "domcontentloaded", timeout: 45_000 });
     await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
@@ -118,7 +163,8 @@ export async function exploreGoal(o: ExploreGoalOptions): Promise<ExploreResult>
         await page.goBack().catch(() => page.goto(o.url));
       }
       const seen = (await page.evaluate(EXPLORE_ELEMENTS_JS).catch(() => ({ elements: [], text: "" }))) as { elements: Element[]; text: string };
-      const shot = await page.screenshot({ type: "jpeg", quality: 55 }).catch(() => undefined);
+      const rules = o.brain.kind === "rules";
+      const shot = rules ? undefined : await page.screenshot({ type: "jpeg", quality: 55 }).catch(() => undefined);
       const prompt = `Goal: ${o.goal}
 You are on ${page.url()} ("${await page.title().catch(() => "")}"). Step ${n} of ${o.budget}.
 What you did so far:
@@ -134,12 +180,15 @@ Test files you can upload: "good" (one ${o.files?.family ?? "picture"}), "severa
 Pick ONE next action. Report a bug only when the screen proves it. A button marked (disabled) is not a bug: it waits for something to be chosen first (a page, a file, an option), so choose that before pressing it. Stay on this site. Never pay, place an order, delete, or contact real people.`;
       let step: z.infer<typeof Step>;
       try {
-        step = await o.brain.ask(Step, prompt, shot && o.brain.vision ? [{ data: shot, type: "image/jpeg" }] : undefined, { maxTokens: 3000 });
+        step = rules ? monkeyStep(seen.elements, tried, onSite) : await o.brain.ask(Step, prompt, shot && o.brain.vision ? [{ data: shot, type: "image/jpeg" }] : undefined, { maxTokens: 3000 });
       } catch (e) {
         o.log(`Explorer stopped: ${(e as Error).message}`);
         break;
       }
       const t0 = Date.now();
+      const errorsBefore = r.pageErrors.length;
+      const fivesBefore = r.failedRequests.length;
+      const urlBefore = page.url();
       const el = step.action.element !== null ? seen.elements.find((e) => e.n === step.action.element) : undefined;
       const loc = el ? page.locator(`[data-glv-x="${el.n}"]`).first() : undefined;
       const rec: StepRecord = { n, text: "", ok: true, ms: 0, thought: step.thought };
@@ -221,6 +270,16 @@ Pick ONE next action. Report a bug only when the screen proves it. A button mark
       history.push(`${n}. ${rec.text}${rec.ok ? "" : ` (failed: ${rec.error})`} -> now on ${page.url()}`);
       // A bug "seen" on a press of a disabled button is the tester's own order of steps, not a bug.
       if (step.bug && !/is disabled until/.test(rec.error ?? "")) r.bugs.push({ ...step.bug, step: n });
+      // The rules explorer reports only what the browser proves: a server error (5xx), or a
+      // JavaScript error after pressing or typing on the same page (not one a new page loads with:
+      // the page checks report those).
+      if (rules && rec.ok) {
+        const five = r.failedRequests.slice(fivesBefore)[0];
+        const samePage = page.url().split("#")[0] === urlBefore.split("#")[0];
+        const err = samePage && step.action.type !== "click" ? r.pageErrors.slice(errorsBefore)[0] : samePage ? r.pageErrors.slice(errorsBefore)[0] : undefined;
+        if (five) r.bugs.push({ title: `The server failed after: ${rec.text}`, severity: "high", expected: "Every call the page makes succeeds, whatever a visitor types or presses.", actual: `The server answered ${five}`, step: n });
+        else if (err) r.bugs.push({ title: `A JavaScript error after: ${rec.text}`, severity: "medium", expected: "The page keeps working, whatever a visitor types or presses.", actual: `The browser's error log: ${err.slice(0, 200)}`, step: n });
+      }
       if (step.verdict !== "continue" || step.action.type === "done") {
         r.verdict = step.verdict === "continue" ? "passed" : step.verdict;
         break;

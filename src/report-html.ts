@@ -21,7 +21,20 @@ import { wcagReport } from "./wcag.js";
 const esc = (s: unknown) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
-const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
+/**
+ * Round 7 (Lucky): no "…" cut-offs. A long text keeps its whole sentences up to the length (the
+ * first sentence always, whole), never half a sentence.
+ */
+const cut = (s: string, n: number) => {
+  if (s.length <= n) return s;
+  const sentences = s.match(/[^.!?]+[.!?]+(\s|$)|[^.!?]+$/g) ?? [s];
+  let out = "";
+  for (const x of sentences) {
+    if (out && (out + x).length > n) break;
+    out += x;
+  }
+  return out.trim();
+};
 const firstOf = (s: string) => {
   const m = /^(.{20,260}?[.!?])(\s|$)/.exec(s);
   return m ? m[1] : s;
@@ -73,6 +86,7 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e3e7ed;
 .mini-ea{font-size:11.5px;margin:3px 0}.mini-ea span{display:block}.parts{margin:6px 0;font-size:11.5px}.parts th{font-size:10px}
 .tag.still{border-color:#64748b;color:#475569}.tag.env{border-color:#7c3aed;color:#6d28d9}
 .capline{background:#fff7ed;border:1px solid #fdba74;border-radius:6px;padding:6px 10px}
+.signin-failed{background:#fef2f2;border:2px solid #dc2626;color:#7f1d1d;border-radius:6px;padding:8px 12px;margin:8px 0}
 .shot{max-width:100%;max-height:180px;border:1px solid #e3e7ed;border-radius:4px;margin-top:6px}.shot.phone{max-height:300px;max-width:150px}
 .partlist{margin:4px 0 4px 16px;padding:0;font-size:11.5px}.raw{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:10.5px;white-space:pre-wrap;word-break:break-all;background:#f6f8fa;border-radius:4px;padding:6px 8px;margin:4px 0}
 .trend{display:flex;align-items:center;gap:8px;font-size:11.5px;color:#3c4654;margin:4px 0}.minor td{padding:4px 6px}.minor .one{font-size:11.5px;color:#3c4654}
@@ -241,7 +255,7 @@ export function reportHtml(run: Run, projectName: string, brand = process.env.RE
     : "";
   const lastDate = earlier[0] ? new Date("at" in earlier[0] ? earlier[0].at : earlier[0].createdAt).toLocaleDateString("en-IN", { dateStyle: "medium" }) : "";
   const since = cmp
-    ? ` · since the last test of this site${lastDate ? ` (${esc(lastDate)})` : ""}: <b>${cmp.counts.new} new</b>, <b>${cmp.counts.still} still open</b>, <b>${cmp.counts.cameBack} came back</b>, <b>${cmp.counts.fixed} fixed</b>${cmp.counts.falseAlarms ? `, <b>${cmp.counts.falseAlarms} false alarm${cmp.counts.falseAlarms === 1 ? "" : "s"}</b>` : ""}${cmp.counts.unsure ? `, <b>${cmp.counts.unsure} could not be confirmed this time</b> (in "Needs manual check", not counted as fixed)` : ""} (matched by bug ID)`
+    ? ` · since the last test of this site${lastDate ? ` (${esc(lastDate)})` : ""}: <b>${cmp.counts.new} new</b>, <b>${cmp.counts.still} still open</b>, <b>${cmp.counts.cameBack} came back</b>, <b>${cmp.counts.fixed} fixed</b> (not found in 2 tests in a row)${cmp.counts.notFound ? `, <b>${cmp.counts.notFound} not found this time</b> (fixed if the next test agrees)` : ""}${cmp.counts.notRetested ? `, <b>${cmp.counts.notRetested} not re-tested</b> (this test did not open their pages)` : ""}${cmp.counts.falseAlarms ? `, <b>${cmp.counts.falseAlarms} removed</b> (marked as a false alarm)` : ""}${cmp.counts.unsure ? `, <b>${cmp.counts.unsure} could not be confirmed this time</b> (in "Needs manual check", not counted as fixed)` : ""} (matched by bug ID)`
     : " · first test of this site";
   const manualCount = r.manual?.length ?? 0;
   const marked = falseAlarmList(r, issues, cmp?.falseAlarm);
@@ -272,6 +286,7 @@ export function reportHtml(run: Run, projectName: string, brand = process.env.RE
 <style>${STYLE}</style></head><body>
 <header><div><div class="brand">${esc(brand)}</div><h1>${esc(projectName)}</h1><div class="muted">${esc(r.startUrl)} · tested ${esc(date)}</div></div>
 <div class="overall"><div><div class="big" style="color:${tone(shown.overall)}">${shown.overall}</div><div class="muted">overall score out of 100${partial.size ? " (partial)" : ""}</div></div></div></header>
+${r.signIn && !r.signIn.ok ? `<div class="signin-failed"><b>Sign-in failed: signed-in checks not run.</b> ${esc(cut(r.signIn.error ?? "", 300))} Only the public pages were tested; the signed-in pages, screens and checks are "Could not test", and the score is partial.</div>` : ""}
 <div class="scores">${scoreCards}</div>
 ${trend}
 ${capLine}
@@ -281,7 +296,8 @@ ${capLine}
 <p>${r.pages.length} ${isWeb ? "pages" : "items"} tested · ${esc(ranLine(outcomes.counts))} · <b>${bugs.length} bug${bugs.length === 1 ? "" : "s"}</b>, each counted once with the pages it is on${manualCount ? ` · <b>${manualCount} need${manualCount === 1 ? "s" : ""} a manual check</b> (not bugs, not in the score; see "Needs manual check")` : ""}${since}.</p>
 <h2>In short</h2><p>${esc(run.ai?.summary ?? plainSummary(r, isWeb ? "page" : "item", notTested.length))}</p>
 ${top ? `<h2>Fix these 5 first</h2><ol class="top">${top}</ol>` : ""}
-${marked.length ? `<p class="muted"><b>False alarm (${marked.length}), marked by your team and left out:</b> ${marked.slice(0, 10).map((m) => `${esc(m.title)}${m.reason ? ` (${esc(cut(m.reason, 120))})` : ""}`).join("; ")}${marked.length > 10 ? ` and ${marked.length - 10} more` : ""}</p>` : ""}
+${marked.length ? `<p class="muted"><b>Removed (${marked.length}): marked as a false alarm by your team and left out:</b> ${marked.slice(0, 10).map((m) => `${esc(m.title)}${m.reason ? ` (${esc(cut(m.reason, 120))})` : ""}`).join("; ")}${marked.length > 10 ? ` and ${marked.length - 10} more` : ""}</p>` : ""}
+${r.domainShared ? `<p class="muted"><b>Domain checks (${r.domainShared.count}) are in the ${esc(r.domainShared.host)} report</b> of ${esc(r.domainShared.at.slice(0, 10))}: ${esc(r.domainShared.titles.slice(0, 6).join("; "))}. They belong to ${esc(r.domainShared.domain)} (DNS, email records, lookalike domains, demo hosts), so they are shown once per domain and are not counted here.</p>` : ""}
 ${fixed.length ? `<p class="muted"><b>Fixed since the last test (${fixed.length}):</b> ${fixed.slice(0, 10).map((f) => `${esc(plainText(f.title))} (${esc(f.id)})`).join("; ")}${fixed.length > 10 ? ` and ${fixed.length - 10} more` : ""}</p>` : ""}
 <h2>What was not tested</h2>
 ${notTestedBox(r)}

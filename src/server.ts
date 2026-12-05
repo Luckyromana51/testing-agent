@@ -13,6 +13,7 @@ import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { zipSync, type Zippable } from "fflate";
 import { ALL_AGENTS, agentsFor, describeAgent } from "./agents/registry.js";
 import { aiEnabled, summariseWithClaude, summaryKey } from "./ai/triage.js";
+import { signIn } from "./runner/login.js";
 import { Auth, checkPasswordRules, fromOutside, hashPassword, loginTurnedOff, recordFailure, tooManyFailures } from "./auth.js";
 import { groupFindings } from "./group.js";
 import { bugId, ruleKeyOf, rulesOfGroup } from "./history.js";
@@ -53,6 +54,7 @@ import { cleanWatch, watchUrl, Watcher } from "./watch.js";
 import { appendixHtml, reportHtml, reportPdf } from "./report-html.js";
 import { bugList, bugsCsv, compareRuns, effectiveScore, falseAlarms, partialAreas, plainText } from "./bugs.js";
 import { checkOutcomes, notConnectedWhy } from "./outcomes.js";
+import { compareWithHuman, parseHumanList } from "./human-compare.js";
 import { validateTarget } from "./runner/urls.js";
 
 export { validateTarget } from "./runner/urls.js";
@@ -118,6 +120,9 @@ function runSummary({ result, ai, progress, ...run }: Run) {
     ...run,
     overallScore: result?.overallScore,
     pageCount: result?.pages.length,
+    // Round 7: which pages each test opened, and whether its sign-in worked.
+    pagesTested: result?.pages.filter((p) => !p.error && !p.blocked).map((p) => p.url).slice(0, 60),
+    ...(result?.signIn ? { signIn: { ok: result.signIn.ok } } : {}),
     findingCount: result ? groupFindings(result.findings).length : undefined,
     lastProgress: progress.at(-1),
   };
@@ -679,6 +684,30 @@ export async function createApp(opts: AppOptions) {
     return reply.code(204).send();
   });
 
+  // Round 7 (Lucky): "Test login" on the project page: a fresh browser signs in with the saved
+  // login and proves it (user name, sign-out button or account menu, and a new tab still signed in).
+  app.post<{ Params: { id: string } }>("/api/projects/:id/test-login", async (req) => {
+    const p = getProject(req.params.id);
+    const login = stores.vault.get(p.id);
+    if (!login || login.kind !== "web") throw new HttpError(400, "This project has no saved website login to test.");
+    const at = new Date().toISOString();
+    const { chromium } = await import("playwright");
+    const browser = await chromium.launch();
+    let lastSignIn: NonNullable<Project["lastSignIn"]>;
+    try {
+      const context = await browser.newContext({ viewport: { width: 1366, height: 900 } });
+      const s = await signIn(context, login, () => {});
+      lastSignIn = { ok: true, at, user: login.username, ...(s.proof ? { proof: s.proof } : {}) };
+    } catch (err) {
+      lastSignIn = { ok: false, at, user: login.username, error: (err as Error).message.split("\n")[0].slice(0, 400) };
+    } finally {
+      await browser.close().catch(() => {});
+    }
+    const now = stores.projects.get(p.id) ?? p;
+    stores.projects.save({ ...now, lastSignIn });
+    return lastSignIn;
+  });
+
   // ---- Signed-in apps: other accounts (roles), the webhook inbox, the step recorder ------------
   app.get<{ Params: { id: string } }>("/api/projects/:id/roles", async (req) => stores.vault.roleSummaries(getProject(req.params.id).id));
   app.post<{ Params: { id: string } }>("/api/projects/:id/roles", async (req, reply) => {
@@ -813,7 +842,7 @@ export async function createApp(opts: AppOptions) {
     if (!run) return reply.code(404).send({ error: "Run not found" });
     // Master control: what this test changed, in words, and which live switches it answers to.
     // Bugs compared with earlier tests of the same site by bug ID (kept even when a project was deleted).
-    let siteSince: { new: number; still: number; cameBack: number; fixed: number; runs: number } | null = null;
+    let siteSince: { new: number; still: number; cameBack: number; fixed: number; notFound: number; notRetested: number; falseAlarms: number; runs: number } | null = null;
     if (run.status === "done" && run.result) {
       const cmp = compareRuns(run, stores.runs.siteHistory(run), falseAlarms(run.projectId ? stores.issues.list(run.projectId) : []));
       siteSince = cmp ? { ...cmp.counts, runs: cmp.runs } : null;
@@ -1040,6 +1069,24 @@ export async function createApp(opts: AppOptions) {
     };
     stores.issues.save(next);
     return { ok: true, status: next.status };
+  });
+  // Round 7 (Lucky, item 18): the tool against one human tester on the same site.
+  app.get<{ Params: { id: string } }>("/api/runs/:id/human-compare", async (req) => {
+    const { run, bugs } = bugsOf(req.params.id);
+    return { compare: run.humanList ? compareWithHuman(run.humanList, bugs) : null };
+  });
+  app.post<{ Params: { id: string } }>("/api/runs/:id/human-compare", async (req) => {
+    const { run, bugs } = bugsOf(req.params.id);
+    const b = body<{ tester: string; text: string }>(req);
+    const list = parseHumanList(String(b.text ?? "").slice(0, 60_000));
+    const { humanList: _old, ...rest } = run;
+    if (!list.length) {
+      stores.runs.save(rest);
+      return { compare: null };
+    }
+    const humanList = { tester: String(b.tester ?? "").trim().slice(0, 80) || "Human tester", at: new Date().toISOString(), by: req.user?.name, bugs: list };
+    stores.runs.save({ ...rest, humanList });
+    return { compare: compareWithHuman(humanList, bugs) };
   });
   app.get<{ Params: { id: string } }>("/api/runs/:id/report.html", async (req, reply) => {
     const { html } = clientReport(req.params.id);

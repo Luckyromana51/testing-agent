@@ -13,5 +13,10 @@ describe("known-bug test site", () => {
     assert.deepEqual(card.missed, [], `missed: ${card.missed.join("; ")}`);
     assert.deepEqual(card.falseAlarms, [], `false alarms: ${card.falseAlarms.map((x) => `${x.trap} -> ${x.finding}`).join("; ")}`);
     assert.equal(card.found.length, card.planted);
+    // Round 7 (Lucky): a wrong password fails on the first test and on the re-test, with no
+    // signed-in screens, and the history after it calls nothing "Fixed" or "Came back".
+    const failed = (card.checks ?? []).filter((c) => !c.ok);
+    assert.ok((card.checks ?? []).length >= 4);
+    assert.deepEqual(failed, [], failed.map((c) => `${c.name}: ${c.detail}`).join("; "));
   });
 });

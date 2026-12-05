@@ -180,16 +180,20 @@ describe("signed-in testing of a web app", () => {
     assert.ok(isCrawlable(`${app.base}/orders/7/cancel`, app.base, false));
   });
 
-  it("says why a sign-in failed, without the password", async () => {
+  it("says why a sign-in failed, without the password, and tests signed out with a red banner", async () => {
     const wrong = "Wrong-Password-1";
-    await assert.rejects(
-      scanSite({ url: `${app.base}/`, maxPages: 1, agents: [], artifactsDir: dir, login: { ...WEB_LOGIN, password: wrong } }),
-      (err: Error) => err instanceof LoginError && /Invalid email or password/.test(err.message) && !err.message.includes(wrong),
-    );
-    await assert.rejects(
-      scanSite({ url: `${app.base}/`, maxPages: 1, agents: [], artifactsDir: dir, login: { ...WEB_LOGIN, usernameSelector: "#nope" } }),
-      /"#nope" was not found/,
-    );
+    // Round 7 (Lucky): a failed sign-in no longer stops the test. It goes on signed out, says
+    // "Sign-in failed: signed-in checks not run", and never claims a signed-in session.
+    const bad = await scanSite({ url: `${app.base}/`, maxPages: 1, agents: [], artifactsDir: dir, login: { ...WEB_LOGIN, password: wrong } });
+    assert.equal(bad.signIn?.ok, false);
+    assert.match(bad.signIn?.error ?? "", /Invalid email or password/);
+    assert.ok(!JSON.stringify(bad).includes(wrong), "the password is nowhere in the result");
+    assert.ok(!(bad.notes ?? []).some((n) => /Signed in as/.test(n)));
+    assert.ok(!bad.screens?.length);
+    assert.ok((bad.incomplete ?? []).some((n) => /^Sign-in failed: signed-in checks not run/.test(n)));
+    const nope = await scanSite({ url: `${app.base}/`, maxPages: 1, agents: [], artifactsDir: dir, login: { ...WEB_LOGIN, usernameSelector: "#nope" } });
+    assert.match(nope.signIn?.error ?? "", /"#nope" was not found/);
+    assert.ok(LoginError);
   });
 });
 

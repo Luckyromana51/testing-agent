@@ -1,6 +1,6 @@
 import { fixFor } from "./fixes.js";
 import { groupFindings, issueKey, SEVERITY_ORDER, type IssueGroup } from "./group.js";
-import { bugId, compareHistory, FalseAlarmSet, rulesOfGroup, snapOf, templateOf, type BugChange, type HistoryCompare, type SiteSnapshot } from "./history.js";
+import { bugId, compareHistory, FalseAlarmSet, rulesOfGroup, snapOf, templateOf, testedOf, type BugChange, type HistoryCompare, type SiteSnapshot } from "./history.js";
 import { isEnvDependent, scoreFindings } from "./runner/score.js";
 import { classifyReason } from "./outcomes.js";
 import { priorityOf } from "./priority.js";
@@ -91,6 +91,36 @@ function positive(title: string): string | undefined {
     .trim();
   // "Open to anyone: /debug" -> the part before the colon carries the meaning.
   if (/:\s/.test(t) && t.indexOf(":") > 8) t = t.slice(0, t.indexOf(":")).trim();
+  // Round 7 (Lucky): "Document doesn't have" read "doesn't do not have". Short forms first.
+  t = t.replace(/\bdoesn't\b/gi, "does not").replace(/\bdon't\b/gi, "do not").replace(/\bisn't\b/gi, "is not").replace(/\baren't\b/gi, "are not").replace(/\bcan't\b/gi, "cannot").replace(/\bwon't\b/gi, "will not");
+  // A rule stated as a requirement ("Buttons must have discernible text") is already the expected result.
+  if (/\b(must|should|needs? to)\b/i.test(t)) return `${t.charAt(0).toUpperCase()}${t.slice(1)}${/[.!?]$/.test(t) ? "" : "."}`;
+  const cap = (x: string) => `${x.charAt(0).toUpperCase()}${x.slice(1)}`;
+  const third = (v: string) => (/[^aeiou]y$/i.test(v) ? `${v.slice(0, -1)}ies` : /(s|sh|ch|x|z|o)$/i.test(v) ? `${v}es` : `${v}s`);
+  const noun = (x: string) => (/s$/i.test(x.split(/\s+/).pop() ?? "") && !/(ss|us|is)$/i.test(x) ? "are" : "is");
+  const early: [RegExp, (m: RegExpExecArray) => string][] = [
+    // An advice title (Lighthouse's "Reduce unused JavaScript"): the advice done.
+    [/^(?:reduce|minimi[sz]e|limit|shorten)\s+(.+)$/i, (m) => `${cap(m[1])} ${noun(m[1])} kept to a minimum`],
+    [/^(?:eliminate|avoid|remove|get rid of)\s+(.+)$/i, (m) => `No ${m[1]}`],
+    [/^properly\s+(\w+)\s+(.+)$/i, (m) => `The page ${third(m[1].toLowerCase())} ${m[2]} properly`],
+    [/^efficiently\s+(\w+)\s+(.+)$/i, (m) => `The page ${third(m[1].toLowerCase())} ${m[2]} efficiently`],
+    [/^(use|serve|enable|preload|preconnect|defer|minify|compress|ensure|add|set|provide|keep|make|optimi[sz]e|lazy-load|replace|include|specify|show|display|allow|uses?)\s+(.+)$/i, (m) => `The page ${third(m[1].toLowerCase().replace(/s$/, ""))} ${m[2]}`],
+    // "Only 144 words on the page" -> enough of them.
+    [/^only\s+(\d[\d,]*)\s+(.+)$/i, (m) => `Enough ${m[2]} (more than ${m[1]})`],
+    [/^(.*?)\b(leads?|goes|go|points?)\s+nowhere\b(.*)$/i, (m) => `${m[1]}${/s$/i.test(m[1].trim()) ? "lead" : "leads"} to a working page${m[3]}`],
+    [/^(.*?)\b(is|are) not (\w+) or (\w+)$/i, (m) => `${m[1]}${m[2]} ${m[3]}, not ${m[4]}`],
+    [/^(.*?)\b(is|are) missing\s+(.+)$/i, (m) => `${m[1]}${m[2] === "is" ? "has" : "have"} ${m[3]}`],
+    [/^(.*?)\b(has|have) no\s(\w+)(.*)$/i, (m) => (/\b(is|are|was|were|has|have|can|cannot|may|does|do)\b/i.test(m[1]) ? "" : `${m[1]}${m[2]} ${/s$|^(text|data|content|information|access|support|alt)$/i.test(m[3]) ? "" : /^([aeiou]|h\d)/i.test(m[3]) ? "an " : "a "}${m[3]}${m[4]}`)],
+  ];
+  for (const [re, make] of early) {
+    const m = re.exec(t);
+    if (m) {
+      const out = make(m).replace(/\s{2,}/g, " ").replace(/\s+([,.])/g, "$1").trim();
+      if (out) return `${cap(out)}${/[.!?]$/.test(out) ? "" : "."}`;
+    }
+  }
+  // A subject never ends with "or", "and" or a small word: "Buttons or links" is not "Buttons or" + "links".
+  const SMALL_END = /\b(or|and|of|the|a|an|to|with|in|on|for|by|at|from)$/i;
   const rules: [RegExp, (m: RegExpExecArray) => string][] = [
     [/^(.*?)\bdoes not (have|has)\b(.*)$/i, (m) => `${m[1]}has${m[3]}`],
     [/^(.*?)\bdoes not (\w+)\b(.*)$/i, (m) => `${m[1]}${m[2]}${/(s|sh|ch|x|o)$/.test(m[2]) ? "es" : "s"}${m[3]}`],
@@ -113,8 +143,8 @@ function positive(title: string): string | undefined {
     [/^(.*?)\bcan\s(.*)$/i, (m) => `${m[1]}cannot ${m[2]}`],
     [/^(.*?)\bmay\s(\w+)\b(.*)$/i, (m) => `${m[1]}does not ${m[2]}${m[3]}`],
     [/^(.*?)\b(has|have)\s(.*)$/i, (m) => `${m[1]}${m[2] === "has" ? "does" : "do"} not have ${m[3]}`],
-    [PLURAL, (m) => (/^(the|a|an|this|it)\s/i.test(m[1]) && !/s$/i.test(m[1].split(" ").pop() ?? "") ? "" : `${m[1]} do not ${m[2] && m[2] !== "still" ? `${m[2]} ` : ""}${m[3]}${m[4]}`)],
-    [SINGULAR, (m) => `${m[1]} does not ${m[2] && m[2] !== "still" ? `${m[2]} ` : ""}${m[3]}${/^carr$/i.test(m[3]) ? "y" : ""}${m[5]}`],
+    [PLURAL, (m) => (SMALL_END.test(m[1]) || (/^(the|a|an|this|it)\s/i.test(m[1]) && !/s$/i.test(m[1].split(" ").pop() ?? "")) ? "" : `${m[1]} do not ${m[2] && m[2] !== "still" ? `${m[2]} ` : ""}${m[3]}${m[4]}`)],
+    [SINGULAR, (m) => (SMALL_END.test(m[1]) ? "" : `${m[1]} does not ${m[2] && m[2] !== "still" ? `${m[2]} ` : ""}${m[3]}${/^carr$/i.test(m[3]) ? "y" : ""}${m[5]}`)],
     [new RegExp(`^(${VERB})(e?s)\\b(.*)$`, "i"), (m) => `It does not ${m[1].toLowerCase()}${m[3]}`],
     // A name, not a sentence ("Spelling mistakes on the page"): the page has none of it.
     [/^(?!.*\b(?:is|are|has|have|can|may|does|do)\b)(.+)$/i, (m) => (HAS_VERB.test(m[1]) ? "" : `No ${m[1].charAt(0).toLowerCase()}${m[1].slice(1)}`)],
@@ -166,6 +196,10 @@ const PARTS: [RegExp, string, string][] = [
   [/^heavy-page$/, "Page weight", "under 3 MB"],
   [/^perf:no-cdn$/, "CDN", "files served from a CDN"],
   [/^perf:no-http2$/, "HTTP/2", "on"],
+  [/^lighthouse:perf-unused-javascript$/, "Unused JavaScript", "under 20 KB per page"],
+  [/^lighthouse:perf-unused-css-rules$/, "Unused CSS", "under 20 KB per page"],
+  [/^lighthouse:perf-(uses-http2|modern-http-insight)$/, "Modern HTTP (HTTP/2 or HTTP/3)", "on for every file"],
+  [/^lighthouse:perf-legacy-javascript/, "Old-browser JavaScript sent to modern browsers", "none"],
 ];
 
 const NUM_UNIT = /(\d[\d,]*(?:\.\d+)?)\s?(ms|s|KB|MB|fps|px)\b/;
@@ -290,7 +324,7 @@ export function plainText(s: string): string {
     .replace(/^(testssl\.sh|nuclei|zap|nikto):\s*/i, "")
     .replace(/\b[\w-]+=[^;\s]{12,};(\s*(path|domain|expires|max-age|samesite|secure|httponly)[^;]*;?)+/gi, "(cookie details in the appendix)")
     .replace(/'?(sha(256|384|512)|nonce)-[A-Za-z0-9+/=]{4,}[.…]*'?/g, "(a script hash)")
-    .replace(/(^|[\s(])(?![a-z]+:\/\/)[A-Za-z0-9+_-]{48,}={0,2}/g, "$1…")
+    .replace(/(^|[\s(])(?![a-z]+:\/\/)[A-Za-z0-9+_-]{48,}={0,2}/g, "$1(a long code, in the appendix)")
     .replace(/\s{2,}/g, " ")
     .trim();
 }
@@ -406,7 +440,8 @@ function stepsOf(g: IssueGroup, rep: Finding, found: string | undefined, v: (typ
   const seen = plainText(rep.title).replace(/\.$/, "");
   // An element, a selector or an address can be found on the page; other text is quoted in the last step.
   const element = first && first.length <= 160 && /^([a-z][\w-]*([#.[ >:(]|$)|<|https?:\/\/|\/)/i.test(first) ? first : undefined;
-  const quote = first && !element && !similar(first, seen) ? ` (${first.length > 140 ? `${first.slice(0, 137)}…` : first})` : "";
+  // Round 7 (Lucky): no "…" cut-offs: a long quote is left out (it is in the appendix), a short one kept whole.
+  const quote = first && !element && !similar(first, seen) && first.length <= 140 && !/[A-Za-z0-9+/_-]{40,}/.test(first) ? ` (${first})` : "";
   if (element) return [open, `Find ${element} on the page`, should ? `Check that ${should}: it is not so (${seen})` : `It is not so: ${seen}`];
   return [open, should ? `Check that ${should}` : `Look for: ${seen}`, `It is not so: ${seen}${quote}`];
 }
@@ -571,10 +606,14 @@ const snapsOf = (r: Pick<Run, "result">) => groupFindings((r.result?.findings ??
  */
 export function compareRuns(current: Pick<Run, "result">, earlier: (Pick<Run, "result"> | SiteSnapshot)[], hidden: Set<string> = new Set()): HistoryCompare | null {
   if (!earlier.length || !current.result) return null;
-  const snaps: SiteSnapshot[] = earlier.map((e, i) => ("bugs" in e ? e : { runId: `earlier-${i}`, at: "", host: "", product: "", bugs: snapsOf(e) }));
+  const snaps: SiteSnapshot[] = earlier.map((e, i) => {
+    if ("bugs" in e) return e;
+    const t = e.result ? testedOf(e.result) : {};
+    return { runId: `earlier-${i}`, at: "", host: "", product: "", bugs: snapsOf(e), ...(t.pages ? { pages: [...t.pages] } : {}), ...(t.agents ? { agents: [...t.agents] } : {}) };
+  });
   // What this test could not confirm ("Needs manual check") is not "Fixed".
   const unsure = new Set((current.result.manual ?? []).map((m) => `${m.rule}@${templateOf(m.pageUrl)}`));
-  return compareHistory(snapsOf(current), snaps, hidden, unsure);
+  return compareHistory(snapsOf(current), snaps, hidden, unsure, testedOf(current.result));
 }
 
 /** What a person marked as a false alarm in this project: by key, and by the rules and page templates it was marked on. */

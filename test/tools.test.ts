@@ -301,7 +301,10 @@ describe("merging tools into one report", () => {
     const s2 = syncIssues(s1.project, { ...first, id: "r2", result: failed }, issues);
     assert.equal(s2.diff.fixed, 0, "not checked again, so not fixed");
     const s3 = syncIssues(s1.project, { ...first, id: "r3", result: result([], ["https://x/"]) }, issues);
-    assert.equal(s3.diff.fixed, 1, "the tool ran and did not find it: fixed");
+    // Round 7 (Lucky): "Fixed" only after 2 clean runs in a row.
+    assert.equal(s3.diff.fixed, 0, "the tool ran once and did not find it: not fixed yet");
+    const s3b = syncIssues(s3.project, { ...first, id: "r3b", result: result([], ["https://x/"]) }, issues.map((i) => s3.changed.find((c) => c.id === i.id) ?? i));
+    assert.equal(s3b.diff.fixed, 1, "the tool ran twice and did not find it: fixed");
     const s4 = syncIssues(s1.project, { ...first, id: "r4", tools: [], result: result([], ["https://x/"]) }, issues);
     assert.equal(s4.diff.fixed, 0, "the tool was turned off for this run");
   });

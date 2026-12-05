@@ -30,6 +30,7 @@ const NOT_CONNECTED =
   /connections tab|has no (an? )?(ssh|hostinger|mcp|kubernetes|database|log|backup)\b[^.]*connection|no (ssh|hostinger|mcp) connection|not connected|runs only with consent|no permission from the client|needs? (the owner's|written) permission/i;
 
 export function classifyReason(why: string): Exclude<Outcome, "passed" | "failed"> {
+  if (/^(Could not test \(sign-in failed\)|Sign-in failed)/.test(why)) return "could-not-test";
   return NOT_CONNECTED.test(why) ? "not-connected" : NOT_APPLICABLE.test(why) ? "not-applicable" : "could-not-test";
 }
 

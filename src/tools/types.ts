@@ -1,7 +1,7 @@
 import type { ConnectionKind, ResolvedConnection } from "../connections/types.js";
 import type { ModuleId } from "../modules.js";
 import type { PermissionKind } from "../permission.js";
-import type { AppJourney, AppSummary, Category, Finding, Login, ProductType, ProjectTarget } from "../types.js";
+import type { AppJourney, AppSummary, Category, Finding, Login, ProductType, ProjectTarget, RoleLogin } from "../types.js";
 
 /** Safe tools behave like a normal visitor. Permission tools load or attack a site, only with the client's written permission. */
 export type ToolSafety = "safe" | "permission";
@@ -102,6 +102,12 @@ export interface ToolContext {
   urls: string[];
   /** Cookie header of the signed-in session, for tools that test signed-in pages. */
   cookie?: string;
+  /** Round 7: the signed-in browser state (Playwright storageState), proven in this run. */
+  storageState?: unknown;
+  /** Round 7: the project's other accounts (roles), decrypted for this run. */
+  roles?: RoleLogin[];
+  /** Round 7: the test mailbox (Mailpit) address, when the test mailbox module is on. */
+  mailUrl?: string;
   /** The project's saved login (API key or Git token), decrypted for this run, for tools that use it. */
   login?: Login;
   /** Code tests: the project's files on disk (the clone, or the unpacked zip). */

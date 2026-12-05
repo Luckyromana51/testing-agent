@@ -204,7 +204,8 @@ describe("round 6: Needs manual check in the report, and false alarms remembered
     const list = falseAlarmList(run.result!, marked);
     assert.deepEqual(list, [{ title: "Broken link on your site", reason: "The link works in a browser", by: "Lucky" }]);
     const html = reportHtml(run, "Site", "GLV", { issues: marked });
-    assert.match(html, /False alarm \(1\)/);
+    // Round 7 (Lucky): false alarms are shown as "Removed".
+    assert.match(html, /Removed \(1\): marked as a false alarm/);
     assert.match(html, /The link works in a browser/);
   });
 
@@ -225,8 +226,12 @@ describe("round 6: Needs manual check in the report, and false alarms remembered
     const cmp = compareHistory([], earlier, new FalseAlarmSet([{ key: "fa" }]), new Set(["ai-tester:main-menu@/"]))!;
     assert.deepEqual(cmp.falseAlarm.map((b) => b.id), ["B-1"]);
     assert.deepEqual(cmp.unsure.map((b) => b.id), ["B-2"]);
-    assert.deepEqual(cmp.fixed.map((b) => b.id), ["B-3"]);
-    assert.equal(cmp.counts.fixed, 1);
+    // Round 7 (Lucky): one clean test is "Not found this time"; "Fixed" needs a second one.
+    assert.deepEqual(cmp.fixed.map((b) => b.id), []);
+    assert.deepEqual(cmp.notFound.map((b) => b.id), ["B-3"]);
+    const twice = compareHistory([], [{ ...earlier[0], runId: "r1", bugs: [] }, ...earlier], new FalseAlarmSet([{ key: "fa" }]), new Set(["ai-tester:main-menu@/"]))!;
+    assert.deepEqual(twice.fixed.map((b) => b.id), ["B-3"]);
+    assert.equal(twice.counts.fixed, 1);
     // compareRuns reads "Needs manual check" from the result itself.
     const viaRun = compareRuns({ result: { ...run.result!, findings: [] } }, earlier)!;
     assert.ok(!viaRun.fixed.some((b) => b.id === "B-2"));

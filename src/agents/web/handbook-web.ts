@@ -1,4 +1,5 @@
 import type { APIResponse, Page } from "playwright";
+import { isInfraCookie } from "../../infra-noise.js";
 import { countCases } from "../../runner/cases.js";
 import { finding } from "../../runner/finding.js";
 import { isUnsafeLink, sameSite } from "../../runner/urls.js";
@@ -417,7 +418,7 @@ export const cookiesAgent: SiteAgent = {
   products: WEB_PRODUCTS,
   stage: "site",
   async run({ browser, origin, pages }) {
-    const all = await browser.cookies().catch(() => []);
+    const all = (await browser.cookies().catch(() => [])).filter((c) => !isInfraCookie(c.name));
     if (!all.length) return [];
     const host = new URL(origin).hostname;
     const now = Date.now() / 1000;

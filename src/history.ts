@@ -22,6 +22,9 @@ export interface BugSnap {
   severity: Exclude<Severity, "info">;
   /** rule@template for every finding behind the bug: the fallback match across versions. */
   rules: string[];
+  /** Round 7: the pages it was seen on (pageKey) and the checks that saw it, to know whether a later test looked again. */
+  pages?: string[];
+  agents?: string[];
 }
 
 export interface SiteSnapshot {
@@ -32,7 +35,62 @@ export interface SiteSnapshot {
   bugs: BugSnap[];
   /** The overall score shown for that test (for the score trend line). Older snapshots have none. */
   score?: number;
+  /** Round 7: the pages this test opened (pageKey) and the checks that ran, so a bug on a page it did not open is "Not re-tested". */
+  pages?: string[];
+  agents?: string[];
+  /** false when the sign-in failed in that test (its signed-in pages were not tested). */
+  signedIn?: boolean;
 }
+
+/**
+ * A page's identity across tests: host, path and a hash route (#/attendance), without the query,
+ * a trailing slash or an in-page anchor (/#home is the home page, Lucky round 7).
+ */
+export function pageKey(url: string): string {
+  try {
+    const u = new URL(url);
+    const hash = /^#!?\//.test(u.hash) ? u.hash.replace(/\/+$/, "") : "";
+    return `${u.host.replace(/^www\./, "")}${u.pathname.replace(/\/+$/, "") || "/"}${hash}`.toLowerCase();
+  } catch {
+    return url;
+  }
+}
+
+/** What one test looked at: its pages and the checks that ran. Undefined parts mean "unknown" (older tests). */
+export interface Tested {
+  pages?: Set<string>;
+  agents?: Set<string>;
+}
+
+/** The address of a sign-in page. */
+const SIGN_IN_PAGE = /(^|\/)(log-?in|sign-?in|auth|session|account\/login|wp-login\.php)(\/|$|\.)/i;
+
+/** The pages and checks of a test's result. */
+export function testedOf(r: Pick<NonNullable<Run["result"]>, "pages" | "agentStats" | "tools">): Tested {
+  const pages = new Set<string>();
+  for (const p of r.pages ?? []) {
+    if (p.error || p.skipped || p.blocked || p.status === null || (p.status ?? 0) >= 400) continue;
+    pages.add(pageKey(p.url));
+    // Round 7 (Lucky): a page that sent the test to the sign-in page (a failed sign-in, a session
+    // that ended) was not tested; a page that moved (/old to /new) was.
+    if (p.redirectedFrom && !SIGN_IN_PAGE.test(new URL(p.url, "http://x").pathname)) pages.add(pageKey(p.redirectedFrom));
+  }
+  const agents = new Set<string>();
+  for (const a of r.agentStats ?? []) if (!a.untested && !a.skipped) agents.add(a.id);
+  for (const t of r.tools ?? []) if (t.status === "done") agents.add(`tool.${t.id}`);
+  return { pages: r.pages ? pages : undefined, agents: r.agentStats ? agents : undefined };
+}
+
+/** Whether a test looked again where the bug was: one of its checks ran, and one of its pages was opened. */
+export function lookedAgain(t: Tested | undefined, b: Pick<BugSnap, "pages" | "agents">): boolean {
+  if (!t) return true;
+  if (t.agents && b.agents?.length && !b.agents.some((a) => t.agents!.has(a))) return false;
+  if (t.pages && b.pages?.length && !b.pages.some((p) => t.pages!.has(p))) return false;
+  return true;
+}
+
+/** How many clean tests in a row (that looked again) before a missing bug counts as fixed. */
+export const FIXED_AFTER = 2;
 
 /** The page template of an address: "/" for the home page, "/contact", or "/insights/*" for pages under a section. */
 export function templateOf(url: string): string {
@@ -129,7 +187,8 @@ export class FalseAlarmSet extends Set<string> {
 const hiddenBy = (hidden: Set<string>, b: { key: string; rules?: string[] }) => (hidden instanceof FalseAlarmSet ? hidden.hides(b) : hidden.has(b.key));
 
 export function snapOf(g: IssueGroup): BugSnap {
-  return { id: bugId(g), key: g.key, title: g.first.title, severity: g.severity as BugSnap["severity"], rules: ruleKeys(g.items) };
+  const agents = [...new Set(g.items.map((i) => i.agent).filter(Boolean) as string[])];
+  return { id: bugId(g), key: g.key, title: g.first.title, severity: g.severity as BugSnap["severity"], rules: ruleKeys(g.items), pages: [...new Set(g.pages.map(pageKey))].slice(0, 30), ...(agents.length ? { agents } : {}) };
 }
 
 /** The bugs of a finished test, as kept in the site's history. */
@@ -138,8 +197,21 @@ export function snapshotOf(run: Pick<Run, "id" | "url" | "createdAt" | "product"
   const host = siteHost(run.result.startUrl ?? run.url);
   if (!host) return null;
   const groups = groupFindings(run.result.findings.filter((f) => f.severity !== "info" && f.rule !== "check-error"));
-  return { runId: run.id, at: run.createdAt, host, product: run.product ?? "website", bugs: groups.map(snapOf), score: run.result.overallScore };
+  const t = testedOf(run.result);
+  return {
+    runId: run.id,
+    at: run.createdAt,
+    host,
+    product: run.product ?? "website",
+    bugs: groups.map(snapOf),
+    score: run.result.overallScore,
+    ...(t.pages ? { pages: [...t.pages].slice(0, 2000) } : {}),
+    ...(t.agents ? { agents: [...t.agents] } : {}),
+    ...(run.result.signIn ? { signedIn: run.result.signIn.ok } : {}),
+  };
 }
+
+const testedOfSnap = (s: SiteSnapshot): Tested => ({ pages: s.pages ? new Set(s.pages) : undefined, agents: s.agents ? new Set(s.agents) : undefined });
 
 export type BugChange = "new" | "came-back" | "still";
 
@@ -151,7 +223,11 @@ export interface HistoryCompare {
   falseAlarm: { id: string; key: string; title: string }[];
   /** Bugs of the last test that this test could not confirm either way ("Needs manual check"): not "Fixed". */
   unsure: { id: string; key: string; title: string }[];
-  counts: { new: number; still: number; cameBack: number; fixed: number; falseAlarms: number; unsure: number };
+  /** Round 7: not found in this test, but only once: "Fixed" needs a second clean test. */
+  notFound: { id: string; key: string; title: string }[];
+  /** Round 7: this test did not open the bug's page or run its check (a failed sign-in, a smaller test): never "Fixed". */
+  notRetested: { id: string; key: string; title: string }[];
+  counts: { new: number; still: number; cameBack: number; fixed: number; notFound: number; notRetested: number; falseAlarms: number; unsure: number };
   /** How many earlier tests of the site were compared. */
   runs: number;
   /** By the bug's grouping key: how many tests in a row (this one included) the bug has been open. */
@@ -172,43 +248,72 @@ function matches(cur: BugSnap, curUnique: Set<string>, earlier: BugSnap[]): BugS
 /**
  * New, still open, came back and fixed, compared with earlier tests of the same site (newest
  * first). Bugs whose key is in `hidden` (false alarms) are left out on both sides, and listed as
- * false alarms. `unsure` holds the rule@template of this test's "Needs manual check" items: a bug of
- * the last test that this test could not confirm is not "Fixed".
+ * false alarms ("Removed"). `unsure` holds the rule@template of this test's "Needs manual check"
+ * items: a bug of the last test that this test could not confirm is not "Fixed".
+ *
+ * Round 7 (Lucky): a test that did not open a bug's page (a failed sign-in tested 2 pages of 20)
+ * says "Not re-tested", never "Fixed" or "Came back"; "Fixed" needs 2 clean tests in a row that
+ * looked again (after 1 it says "Not found this time"); "Came back" means found again after it
+ * was fixed that way, judged only against tests that opened its page. `tested` is what this test
+ * looked at.
  */
-export function compareHistory(current: BugSnap[], earlier: SiteSnapshot[], hidden: Set<string> = new Set(), unsure: Set<string> = new Set()): HistoryCompare | null {
+export function compareHistory(current: BugSnap[], earlier: SiteSnapshot[], hidden: Set<string> = new Set(), unsure: Set<string> = new Set(), tested?: Tested): HistoryCompare | null {
   if (!earlier.length) return null;
   const cur = current.filter((b) => !hiddenBy(hidden, b));
-  const last = earlier[0].bugs.filter((b) => !hiddenBy(hidden, b));
-  const older = earlier.slice(1).flatMap((s) => s.bugs.filter((b) => !hiddenBy(hidden, b)));
+  const snaps = earlier.map((s) => ({ bugs: s.bugs.filter((b) => !hiddenBy(hidden, b)), tested: testedOfSnap(s) }));
   // rule@template keys that belong to only one current bug, so the fallback match is never a guess.
   const owners = new Map<string, number>();
   for (const b of cur) for (const r of b.rules) owners.set(r, (owners.get(r) ?? 0) + 1);
   const unique = new Set([...owners.entries()].filter(([, n]) => n === 1).map(([r]) => r));
   const change = new Map<string, BugChange>();
-  const seenLast = new Set<BugSnap>();
-  for (const b of cur) {
-    const inLast = matches(b, unique, last);
-    for (const m of inLast) seenLast.add(m);
-    change.set(b.key, inLast.length ? "still" : matches(b, unique, older).length ? "came-back" : "new");
-  }
-  // Bug age: this test, plus each earlier test in a row (newest first) that had the same bug.
   const age = new Map<string, number>();
+  const matchedIds = new Set<string>();
   for (const b of cur) {
+    let clean = 0;
+    let c: BugChange = "new";
     let n = 1;
-    for (const snap of earlier) {
-      if (!matches(b, unique, snap.bugs.filter((x) => !hiddenBy(hidden, x))).length) break;
-      n++;
+    let streak = true;
+    for (const e of snaps) {
+      const m = matches(b, unique, e.bugs);
+      for (const x of m) matchedIds.add(x.id);
+      if (m.length) {
+        if (c === "new") c = clean >= FIXED_AFTER ? "came-back" : "still";
+        if (streak) n++;
+        continue;
+      }
+      if (lookedAgain(e.tested, b)) {
+        if (c === "new") clean++;
+        streak = false;
+      }
     }
+    change.set(b.key, c);
     age.set(b.key, n);
   }
   const brief = (b: BugSnap) => ({ id: b.id, key: b.key, title: b.title });
-  const gone = last.filter((b) => !seenLast.has(b));
-  const notSure = gone.filter((b) => b.rules.some((r) => unsure.has(bareRuleKey(r))));
-  const fixed = gone.filter((b) => !notSure.includes(b)).map(brief);
+  const fixed: BugSnap[] = [];
+  const notFound: BugSnap[] = [];
+  const notRetested: BugSnap[] = [];
+  const notSure: BugSnap[] = [];
+  const done = new Set<string>();
+  snaps.forEach((e, k) => {
+    for (const b of e.bugs) {
+      if (done.has(b.id) || matchedIds.has(b.id)) continue;
+      done.add(b.id);
+      // The same bug under an older wording, already counted from a newer test.
+      if (snaps.slice(0, k).some((x) => x.bugs.some((o) => o.key === b.key))) continue;
+      // Clean tests between its newest sighting and this one, that looked again.
+      const cleanBefore = snaps.slice(0, k).filter((x) => lookedAgain(x.tested, b)).length;
+      if (cleanBefore >= FIXED_AFTER) continue; // fixed in an earlier test already
+      if (b.rules.some((r) => unsure.has(bareRuleKey(r)))) notSure.push(b);
+      else if (!lookedAgain(tested, b)) notRetested.push(b);
+      else if (cleanBefore + 1 >= FIXED_AFTER) fixed.push(b);
+      else notFound.push(b);
+    }
+  });
   const marked = new Map<string, BugSnap>();
   for (const b of [...current, ...earlier[0].bugs]) if (hiddenBy(hidden, b) && !marked.has(b.id)) marked.set(b.id, b);
   const falseAlarm = [...marked.values()].map(brief);
-  const counts = { new: 0, still: 0, cameBack: 0, fixed: fixed.length, falseAlarms: falseAlarm.length, unsure: notSure.length };
+  const counts = { new: 0, still: 0, cameBack: 0, fixed: fixed.length, notFound: notFound.length, notRetested: notRetested.length, falseAlarms: falseAlarm.length, unsure: notSure.length };
   for (const c of change.values()) c === "new" ? counts.new++ : c === "still" ? counts.still++ : counts.cameBack++;
-  return { change, fixed, falseAlarm, unsure: notSure.map(brief), counts, runs: earlier.length, age };
+  return { change, fixed: fixed.map(brief), falseAlarm, unsure: notSure.map(brief), notFound: notFound.map(brief), notRetested: notRetested.map(brief), counts, runs: earlier.length, age };
 }

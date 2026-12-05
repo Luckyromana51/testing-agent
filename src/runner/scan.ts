@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
+import { isInfraCookie } from "../infra-noise.js";
 import path from "node:path";
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page, type Response } from "playwright";
 import { agentsFor, WEB_AGENTS } from "../agents/registry.js";
@@ -25,7 +27,7 @@ import { isCrawlable, isDemoPath, normaliseUrl, sameSite, siteOf } from "./urls.
 import { scoreFindings } from "./score.js";
 import { recheckSpeed } from "../agents/web/speed.js";
 import { bugPictures } from "../agents/web/shot.js";
-import { recheckSevere } from "./recheck.js";
+import { confirmAlone, recheckSevere } from "./recheck.js";
 import { couldNotAct, gateSevere, splitManual, toManual } from "../manual-checks.js";
 import { addressAllowed, controlScope, globMatch, NETWORKS, type RunControl } from "../control.js";
 
@@ -125,6 +127,16 @@ class AgentRunner {
       .filter((a) => skip(a))
       .map((a) => ({ id: a.id, name: a.name, findings: 0, ms: 0, errors: 0, category: a.category, runs: 0, skipped: skip(a) }));
     for (const a of this.agents) this.stats.set(a.id, { id: a.id, name: a.name, findings: 0, ms: 0, errors: 0, category: a.category, runs: 0 });
+  }
+
+  /**
+   * The sign-in failed (Round 7): the checks that need it do not run, and say "Could not test
+   * (sign-in failed)", which makes the score partial.
+   */
+  signInFailed(why: string): void {
+    const need = this.agents.filter((a) => a.needsLogin);
+    this.agents = this.agents.filter((a) => !a.needsLogin);
+    for (const a of need) this.notTested.set(a.id, `Could not test (sign-in failed): ${why.slice(0, 200)}`);
   }
 
   /** Every agent's numbers. An agent that failed everywhere it ran, or never got to run, is "not tested". */
@@ -504,6 +516,8 @@ async function scanPage(
     result.status = res?.status() ?? null;
     throttled ||= result.status === 429;
     result.title = (await page.title()).slice(0, 200);
+    const text = String(await page.evaluate("document.body ? document.body.innerText : ''").catch(() => ""));
+    result.textKey = createHash("sha1").update(text.replace(/\s+/g, " ").trim().slice(0, 20_000)).digest("hex").slice(0, 16);
   } catch (err) {
     result.error = (err as Error).message.split("\n")[0];
     const blocked = await blockedBy(page.context(), url);
@@ -729,6 +743,8 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
   /** Browsers signed in as the project's roles, for journeys that run as a role. */
   const roleContexts = new Map<string, Promise<RoleSession>>();
   let signedIn: SignedIn | undefined;
+  /** The sign-in of this run, checked in this run (Round 7): shown on the report and the project. */
+  let signInState: ScanResult["signIn"];
   let signOuts = 0;
   const loginOrigin = opts.login?.loginUrl ? new URL(opts.login.loginUrl).origin : "";
   const isLoginPage = (url: string) => {
@@ -810,6 +826,31 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
     await signingIn;
   };
 
+  /** #-links that showed the same page as one already tested (Round 7). */
+  const hashTwins: string[] = [];
+  /** The #-link left out, and the page that stands for it (its screen counts as tested through it). */
+  const hashTwinOf = new Map<string, string>();
+  /** A page tested before with the same address but for the # part, and the same text. */
+  const sameAsHashTwin = (p: PageResult) => {
+    if (!p.textKey || p.error) return undefined;
+    let u: URL;
+    try {
+      u = new URL(p.url);
+    } catch {
+      return undefined;
+    }
+    if (!u.hash) return undefined;
+    return done.find((d) => {
+      if (d.result.textKey !== p.textKey || d.result.url === p.url) return false;
+      try {
+        const o = new URL(d.result.url);
+        return o.origin === u.origin && o.pathname === u.pathname && o.search === u.search;
+      } catch {
+        return false;
+      }
+    });
+  };
+
   /** Tests one page. Returns false when it does not count towards the page limit (to be retried, or a repeat). */
   const testPage = async (url: string, slot: number, isFirst: boolean): Promise<boolean> => {
     // A page tested again keeps its number, so the report lists pages in the order they were found.
@@ -870,6 +911,18 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
       // Follow the site to where it really lives, e.g. http://example.com -> https://www.example.com.
       origin = new URL(r.result.url).origin;
       seen.add(r.result.url);
+    } else if (sameAsHashTwin(r.result)) {
+      // Round 7 (Lucky): /#home, /#work and /#projects showed the same page: one page, not three.
+      const twin = sameAsHashTwin(r.result)!;
+      hashTwins.push(`${r.result.url} = ${twin.result.url}`);
+      try {
+        hashTwinOf.set(normaliseUrl(r.result.url), twin.result.url);
+      } catch {
+        /* not an address */
+      }
+      log(`Left out ${r.result.url}: it shows the same page as ${twin.result.url} (only the # part differs)`);
+      release(index, r.result.url, []);
+      return false;
     } else if (r.result.redirectedFrom) {
       // Another link that redirects to a page already tested: keep the one found first, as one screen would.
       const same = done.find((d) => d.result.url === r.result.url);
@@ -926,15 +979,30 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
         }
       }
       live?.screen({ slot: 0, view: "desktop", doing: "Signing in", agents: [], state: "busy" });
-      signedIn = await signIn(context, opts.login, log, { mailUrl: opts.mailUrl, signal: opts.signal, hints: loginHints, ...liveSignIn(live, castScreen, opts.signal) });
-      if (isApp) {
+      // Round 7 (Lucky): a fresh sign-in on every test and re-test (this browser starts empty, no
+      // saved session is reused), proven in this run. When it does not work, the test goes on
+      // signed out: a red banner, no signed-in screens, and the signed-in checks are "Could not test".
+      const signInAt = new Date().toISOString();
+      try {
+        signedIn = await signIn(context, opts.login, log, { mailUrl: opts.mailUrl, signal: opts.signal, hints: loginHints, ...liveSignIn(live, castScreen, opts.signal) });
+        signInState = { ok: true, user: opts.login.username ?? "", at: signInAt, ...(signedIn.proof ? { proof: signedIn.proof } : {}) };
+      } catch (err) {
+        if (!(err instanceof LoginError)) throw err;
+        signInState = { ok: false, user: opts.login.username ?? "", at: signInAt, error: err.message };
+        site.loggedIn = false;
+        runner.signInFailed(err.message);
+        log(`Sign-in failed: ${err.message} Testing the public pages only; the signed-in checks are not run.`);
+      }
+      if (signedIn && isApp) {
         const cap = captureCalls(context, new URL(startUrl).origin);
         site.calls = cap.calls;
         site.sockets = cap.sockets;
         stopCalls = cap.stop;
       }
-      notes.push(`Signed in as ${opts.login.username} at ${opts.login.loginUrl} before testing, so the pages behind the login were tested too.`);
-      notes.push("While signed in, links that look like actions (log out, delete, cancel, archive and similar) were not opened, to keep the account and its data unchanged.");
+      if (signedIn) {
+        notes.push(`Signed in as ${opts.login.username} at ${opts.login.loginUrl} in this test (checked: ${signedIn.proof ?? "the sign-in form went away"}), so the pages behind the login were tested too.`);
+        notes.push("While signed in, links that look like actions (log out, delete, cancel, archive and similar) were not opened, to keep the account and its data unchanged.");
+      }
     }
     // The first page alone: it decides where the site lives and whether it can be tested at all.
     // The other screens say why they wait: they start on the links the first page finds.
@@ -1039,12 +1107,16 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
       notes.push(`${finishedEarly}: the test stopped opening new pages after ${done.length}, then ran the site-wide checks and scored what it tested.`);
       log(`${finishedEarly}: finishing with the pages tested so far`);
     }
+    if (hashTwins.length) notes.push(`${hashTwins.length} link${hashTwins.length === 1 ? "" : "s"} with a # showed the same page as one already tested, so ${hashTwins.length === 1 ? "it was" : "they were"} counted once: ${hashTwins.slice(0, 4).join("; ")}.`);
     if (outOfScope) notes.push(`${outOfScope} linked page${outOfScope === 1 ? " was" : "s were"} left out by master control's depth limit or address lists.`);
     const skippedPages = done.filter((d) => d.result.skipped).length;
     if (skippedPages) notes.push(`The tester skipped ${skippedPages} page${skippedPages === 1 ? "" : "s"} from master control before every check ran on ${skippedPages === 1 ? "it" : "them"}.`);
     notes.push(...testerNotes);
     await gate?.wait(opts.signal);
 
+    // Round 7 (Lucky): High and Critical from page checks, 3 times each on their own (nothing else
+    // loading now), then by a different method (another browser engine).
+    if (!opts.signal?.aborted) await confirmAlone(context, site, log, opts.signal).catch((e) => log(`Re-test of serious problems stopped: ${(e as Error).message.split("\n")[0]}`));
     done.sort((a, b) => a.index - b.index);
     // Site agents read the pages' notes in page order, as one screen would have written them.
     const order = new Map(done.map((d, i) => [d.result.url, i]));
@@ -1057,7 +1129,8 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
       // The outside tools (Lighthouse, ZAP...) test the signed-in pages with the same session,
       // taken before the site agents open it in other browsers.
       const cookies = await context.cookies(pages[0]?.url ?? startUrl);
-      if (cookies.length) opts.onSession(cookies.map((c) => `${c.name}=${c.value}`).join("; "));
+      const state = await context.storageState().catch(() => undefined);
+      if (cookies.length || state) opts.onSession(cookies.map((c) => `${c.name}=${c.value}`).join("; "), state);
     }
 
     // User journeys, while the session is still signed in, then the pictures against the approved ones.
@@ -1155,8 +1228,10 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
   // Pages a firewall kept the browser out of: "Could not test", with the reason, not a bug.
   const blockedPages = pages.filter((p) => p.blocked);
   if (blockedPages.length) score.incomplete = [...(score.incomplete ?? []), ...blockedPages.map((p) => `${p.url}: ${p.blocked}. Allow GLV's server address in the firewall, or test a copy without the bot check.`)];
+  if (signInState && !signInState.ok) score.incomplete = [`Sign-in failed: signed-in checks not run. ${signInState.error}`, ...(score.incomplete ?? [])];
   log(`Done: ${pages.length} pages, ${findings.length} findings`);
   return {
+    ...(signInState ? { signIn: signInState } : {}),
     startUrl,
     startedAt,
     finishedAt: new Date().toISOString(),
@@ -1168,7 +1243,7 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
     ...(notes.length ? { notes } : {}),
     ...(journeys ? { journeys } : {}),
     ...(cookies?.length ? { cookies } : {}),
-    ...(site.screens?.length ? { screens: site.screens.map((x) => ({ ...x, tested: pages.some((p) => normaliseUrl(p.url) === x.url || (p.redirectedFrom && normaliseUrl(p.redirectedFrom) === x.url)) })) } : {}),
+    ...(site.screens?.length ? { screens: site.screens.map((x) => ({ ...x, tested: hashTwinOf.has(x.url) || pages.some((p) => normaliseUrl(p.url) === x.url || (p.redirectedFrom && normaliseUrl(p.redirectedFrom) === x.url)) })) } : {}),
     ...(site.calls?.length ? { calls: site.calls.map(reportCall) } : {}),
     ...(site.sockets?.length ? { sockets: site.sockets.map((x) => ({ url: hideSocketSecrets(x.url), pageUrl: x.pageUrl })) } : {}),
     ...(site.access ? { access: site.access } : {}),
@@ -1185,6 +1260,7 @@ export function cookieList(list: { name: string; value: string; domain: string; 
   const host = new URL(origin).hostname;
   const site = siteOf(host);
   return list
+    .filter((c) => !isInfraCookie(c.name))
     .map((c) => {
       const domain = c.domain.replace(/^\./, "");
       return {

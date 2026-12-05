@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Bug } from "../../../src/bugs.ts";
 import { ranLine } from "../../../src/outcomes.ts";
 import { MANUAL_LABEL } from "../../../src/manual-checks.ts";
+import type { HumanCompare } from "../../../src/human-compare.ts";
 import { api, type BugsInfo } from "../api.ts";
 import { plural } from "../lib.ts";
 
@@ -50,8 +51,10 @@ export function BugsTab({ runId, hasProject }: { runId: string; hasProject: bool
             {data.since ? (
               <span className="muted">
                 {" "}
-                Since the last test of this site{data.lastTestAt ? ` (${new Date(data.lastTestAt).toLocaleDateString("en-IN", { dateStyle: "medium" })})` : ""}: {data.since.new} new, {data.since.still} still open, {data.since.cameBack} came back, {data.since.fixed} fixed
-                {data.since.falseAlarms ? `, ${plural(data.since.falseAlarms, "false alarm")}` : ""}
+                Since the last test of this site{data.lastTestAt ? ` (${new Date(data.lastTestAt).toLocaleDateString("en-IN", { dateStyle: "medium" })})` : ""}: {data.since.new} new, {data.since.still} still open, {data.since.cameBack} came back, {data.since.fixed} fixed (after 2 clean tests)
+                {data.since.notFound ? `, ${data.since.notFound} not found this time (fixed after one more clean test)` : ""}
+                {data.since.notRetested ? `, ${data.since.notRetested} not re-tested (this test did not open their page)` : ""}
+                {data.since.falseAlarms ? `, ${data.since.falseAlarms} removed (marked as a false alarm)` : ""}
                 {data.since.unsure ? `, ${data.since.unsure} could not be confirmed this time (not counted as fixed)` : ""} (matched by bug ID).
               </span>
             ) : (
@@ -164,14 +167,16 @@ export function BugsTab({ runId, hasProject }: { runId: string; hasProject: bool
         )}
       </div>
 
+      <HumanCompareCard runId={runId} />
+
       {data.falseAlarms.length > 0 && (
         <div className="card false-box">
-          <strong>False alarm ({data.falseAlarms.length})</strong>
+          <strong>Removed ({data.falseAlarms.length})</strong>
           <div className="muted small">Marked by your team: left out of the bug list, the score and the report, in this test and the next ones. They are never shown as "Fixed".</div>
           <ul>
             {data.falseAlarms.map((f) => (
               <li key={f.key}>
-                <span className="change-tag false">False alarm</span> {f.title} {f.ref && <span className="muted small">{f.ref}</span>}
+                <span className="change-tag false">Removed</span> {f.title} {f.ref && <span className="muted small">{f.ref}</span>}
                 <div className="muted small">
                   {f.reason ? `Why: ${f.reason}. ` : ""}
                   {f.pages.length ? `On ${f.pages.slice(0, 2).join(", ")}${f.pages.length > 2 ? ` and ${f.pages.length - 2} more` : ""}. ` : ""}
@@ -295,6 +300,144 @@ function BugCard({ b, runId, canMark, onChange }: { b: Bug; runId: string; canMa
             </div>
           )}
         </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Round 7 (Lucky, item 18): the tool against one human tester on the same site. Paste the human
+ * tester's bug list (one bug per line, with the page when they have it): the card shows what both
+ * found, what only the human found (the tool missed it) and what only the tool found.
+ */
+function HumanCompareCard({ runId }: { runId: string }) {
+  const [cmp, setCmp] = useState<HumanCompare | null>(null);
+  const [open, setOpen] = useState(false);
+  const [tester, setTester] = useState("");
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    api
+      .humanCompare(runId)
+      .then((r) => setCmp(r.compare))
+      .catch(() => {});
+  }, [runId]);
+  const save = (t: string) => {
+    setBusy(true);
+    setError("");
+    api
+      .saveHumanList(runId, tester, t)
+      .then((r) => {
+        setCmp(r.compare);
+        setOpen(false);
+      })
+      .catch((e: Error) => setError(e.message))
+      .finally(() => setBusy(false));
+  };
+  const edit = () => {
+    if (cmp) {
+      setTester(cmp.tester);
+      setText([...cmp.both.map((x) => x.human), ...cmp.onlyHuman].map((h) => (h.page ? `${h.text} ${h.page}` : h.text)).join("\n"));
+    }
+    setOpen(true);
+  };
+  return (
+    <div className="card human-compare">
+      <strong>Compare with a human tester</strong>
+      {!cmp && !open && (
+        <div className="muted small">
+          Paste the bug list a human tester wrote for the same site to see what both found, what the tool missed and what only the tool found.{" "}
+          <button className="btn small ghost" onClick={edit}>
+            Paste a bug list
+          </button>
+        </div>
+      )}
+      {open && (
+        <div className="human-form">
+          <label>
+            Tester's name
+            <input value={tester} onChange={(e) => setTester(e.target.value)} placeholder="Human tester" maxLength={80} />
+          </label>
+          <label>
+            Bug list, one bug per line (add the page address when you have it)
+            <textarea rows={8} value={text} onChange={(e) => setText(e.target.value)} placeholder={"Image has no alt text /images\nContact form fields have no name /form\nCountdown starts again on every visit https://example.com/offer"} />
+          </label>
+          {error && <div className="error small">{error}</div>}
+          <div className="row">
+            <button className="btn small" disabled={busy || !text.trim()} onClick={() => save(text)}>
+              {busy ? "Comparing…" : "Compare"}
+            </button>
+            <button className="btn small ghost" onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+      {cmp && !open && (
+        <>
+          <div className="human-counts">
+            <span>
+              <b>{cmp.counts.both}</b> found by both
+            </span>
+            <span className="bad">
+              <b>{cmp.counts.onlyHuman}</b> only {cmp.tester} found (the tool missed)
+            </span>
+            <span>
+              <b>{cmp.counts.onlyTool}</b> only the tool found
+            </span>
+          </div>
+          <div className="muted small">
+            {cmp.tester} listed {plural(cmp.counts.human, "bug")}, the tool {cmp.counts.tool}. Matched by meaning on the same page, not by exact words: check the pairs.
+            {cmp.by ? ` Pasted by ${cmp.by} on ${new Date(cmp.at).toLocaleDateString("en-IN", { dateStyle: "medium" })}.` : ""}{" "}
+            <button className="btn small ghost" onClick={edit}>
+              Change the list
+            </button>{" "}
+            <button className="btn small ghost" onClick={() => save("")} disabled={busy}>
+              Remove
+            </button>
+          </div>
+          {cmp.onlyHuman.length > 0 && (
+            <>
+              <div className="human-head">Only {cmp.tester} found (the tool missed)</div>
+              <ul>
+                {cmp.onlyHuman.map((h, i) => (
+                  <li key={i}>
+                    {h.text} {h.page && <span className="muted small">{h.page}</span>}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {cmp.both.length > 0 && (
+            <>
+              <div className="human-head">Found by both</div>
+              <ul>
+                {cmp.both.map((x, i) => (
+                  <li key={i}>
+                    {x.human.text} {x.human.page && <span className="muted small">{x.human.page}</span>}
+                    <div className="muted small">
+                      Tool: <span className={`sev-badge ${x.bug.severity}`}>{SEV[x.bug.severity as Bug["severity"]] ?? x.bug.severity}</span> {x.bug.title} ({x.bug.id})
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {cmp.onlyTool.length > 0 && (
+            <>
+              <div className="human-head">Only the tool found</div>
+              <ul>
+                {cmp.onlyTool.slice(0, 40).map((b) => (
+                  <li key={b.id}>
+                    <span className={`sev-badge ${b.severity}`}>{SEV[b.severity as Bug["severity"]] ?? b.severity}</span> {b.title} <span className="muted small">{b.id}</span>
+                  </li>
+                ))}
+                {cmp.onlyTool.length > 40 && <li className="muted">and {cmp.onlyTool.length - 40} more</li>}
+              </ul>
+            </>
+          )}
+        </>
       )}
     </div>
   );

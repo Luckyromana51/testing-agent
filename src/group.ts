@@ -36,7 +36,8 @@ export const FAMILIES: { key: string; title: string; rules: RegExp; titles?: Reg
   {
     key: "slow-load",
     title: "Pages load slowly",
-    rules: /^(perf:(lcp|ttfb|fcp|no-cdn|no-http2)|slow-page|heavy-page|lighthouse:perf-(lcp|tbt|fcp|si|mainthread-work-breakdown|bootup-time|server-response-time|render-blocking-resources|render-blocking-insight))$/,
+    // Round 7 (Lucky): "unused JavaScript", "unused CSS" and "Modern HTTP" are causes of the same slow load.
+    rules: /^(perf:(lcp|ttfb|fcp|no-cdn|no-http2)|slow-page|heavy-page|lighthouse:perf-(lcp|tbt|fcp|si|mainthread-work-breakdown|bootup-time|server-response-time|render-blocking-resources|render-blocking-insight|unused-javascript|unused-css-rules|uses-http2|modern-http-insight|legacy-javascript|legacy-javascript-insight))$/,
   },
   { key: "email-dns", title: "Email and DNS hardening", rules: /^(dns:.+|testssl:DNS_CAArecord)$/, titles: /\bCAA\b|\bDMARC\b|\bMTA-STS\b|\bDNSSEC\b/, anyRule: true },
   { key: "csp", title: "The Content-Security-Policy is missing or weak", rules: /^(sec:csp-weak|header:content-security-policy|missing-header:content-security-policy|sec:no-csp|lighthouse:csp-xss)$/, titles: /content.security.policy|\bCSP\b(?!.*violation)/i, anyRule: true },
@@ -45,6 +46,9 @@ export const FAMILIES: { key: string; title: string; rules: RegExp; titles?: Reg
   { key: "contrast", title: "Some text has too little contrast to read easily", rules: /^(low-contrast|axe:color-contrast|device:low-contrast)$/ },
   { key: "focus-visible", title: "Keyboard users cannot see which item is selected", rules: /^(a11y:focus-not-visible|screen:no-focus)$/ },
   { key: "small-text", title: "Text is too small to read on a phone", rules: /^(mobile-small-text|a11y2:tiny-font)$/ },
+  // Round 7: the AI tester's signed-in tasks and the app checks that see the same problem are one bug.
+  { key: "private-page-public", title: "A signed-in page opens without signing in", rules: /^(app:private-page-public|ai-tester:signed-out-blocked)$/ },
+  { key: "role-forbidden", title: "A role can open a screen it must not open", rules: /^(app:role-forbidden-screen|ai-tester:role-access)$/ },
   // Round 4 (Lucky, 2 December 2026): the missing items of one privacy notice are one bug, not six.
   { key: "privacy-notice", title: "The privacy notice is missing items India's DPDP Act asks for", rules: /^dpdp:(notice-no-.+|notice-gdpr-only|notice-too-long|english-only)$/ },
 ];

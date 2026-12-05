@@ -25,7 +25,7 @@ export interface EngineInput {
   /** Aborted when the run is cancelled or the server stops. */
   signal?: AbortSignal;
   /** Web tests signed in: gets the session's Cookie header, for the outside tools. */
-  onSession?: (cookie: string) => void;
+  onSession?: (cookie: string, state?: unknown) => void;
   /** Web tests: how many pages to test at the same time. */
   parallel?: number;
   /** Web tests: where the live screens go. */

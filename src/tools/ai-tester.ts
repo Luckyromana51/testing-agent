@@ -36,7 +36,11 @@ export const aiTesterTool: Tool = {
     "Act: real uploads, clicks and downloads in a browser, with a screenshot after every step",
     "Verify: opens the output file (PDF pages, order, blank pages, real file type, size) and re-runs each failure up to 3 times",
     "Report: steps, expected vs actual, screenshot, output file, network log and a confidence level",
-    "Exploratory agent: give it goals (\"try to break the sign-up form\") and a step budget",
+    "Exploratory agent: runs by default with its own goals, or the goals you give (\"try to break the sign-up form\")",
+    "After signing in: search, filters, open a record, signed-out pages stay closed, each role's screens, forgot password",
+    "Test copy: create, edit and delete a record, then clean up; emails and one-time codes in the test mailbox",
+    "Your requirements, one per line, as tasks with expected results",
+    "Form combinations, no connection, and a server error (made up in the browser)",
     "First-time-visitor review: purpose in 5 seconds, main button, menu, trust signals, broken or confusing layout (AI vision)",
     "Safe mode: never orders, pays, deletes or sends enquiries unless allowed",
   ],
@@ -55,9 +59,39 @@ export const aiTesterTool: Tool = {
       multiline: true,
       maxLength: 1500,
       placeholder: "Try to break the sign-up form\nConvert 5 images to one PDF and check the order",
-      hint: "Optional. Needs Claude (ANTHROPIC_API_KEY) or a local Ollama model (OLLAMA_URL). The built-in flows run either way.",
+      hint: "Optional. Left empty, the tool makes its own goals from what it finds (the home page, the forms, the signed-in app) and explores them. With Claude (ANTHROPIC_API_KEY) or a local Ollama model (OLLAMA_URL) it follows the goals' words; without one, GLV's rules explore and report only what the browser proves.",
       choices: [],
       default: "",
+    },
+    {
+      id: "explore",
+      label: "Exploratory agent",
+      choices: [
+        { value: "on", label: "On (its own goals when none are given)" },
+        { value: "off", label: "Off" },
+      ],
+      default: "on",
+    },
+    {
+      id: "requirements",
+      label: "Requirements to check (one per line)",
+      kind: "text",
+      multiline: true,
+      maxLength: 4000,
+      placeholder: 'The home page shows "Free PDF tools"\nSearch finds products by name\nStaff cannot open /admin\nForgot password sends a reset email',
+      hint: "Optional. Each line becomes a task with its expected result. Put the exact words the page must show in quotes. A line about a feature (search, sign-in, upload, contact, roles...) is checked by that feature's tasks; anything else needs an AI model or a manual check.",
+      choices: [],
+      default: "",
+    },
+    {
+      id: "testCopy",
+      label: "This is a test copy",
+      choices: [
+        { value: "off", label: "No: a live site (nothing is created, changed or deleted)" },
+        { value: "on", label: "Yes: a test server or a copy (create, edit and delete, then clean up)" },
+      ],
+      default: "off",
+      hint: "On a test copy the tool adds a record, changes it, deletes it, sends forms, and checks emails and one-time codes in the test mailbox. Orders and payments are never done. Anything it could not remove is listed in the report.",
     },
     {
       id: "budget",
@@ -119,6 +153,8 @@ export const aiTesterTool: Tool = {
       .then((t) => JSON.parse(t) as TesterReport)
       .catch(() => undefined);
     const login = ctx.login?.kind === "web" ? { loginUrl: ctx.login.loginUrl, username: ctx.login.username, password: ctx.login.password, successText: ctx.login.successText } : undefined;
+    // Round 7 (Lucky): "This is a test copy" on the tool, or the project is a test server.
+    const testCopy = ctx.options.testCopy === "on" || Boolean(ctx.target.testServer);
     const { report, findings } = await runAiTester({
       startUrl: ctx.startUrl,
       urls: ctx.urls.slice(0, 40),
@@ -136,6 +172,14 @@ export const aiTesterTool: Tool = {
       login,
       product: ctx.product,
       previous,
+      // Round 7: the sign-in this test proved (never an old session), or a fresh one proved here.
+      ...(ctx.storageState ? { storageState: ctx.storageState } : {}),
+      ...(ctx.login?.kind === "web" ? { fullLogin: ctx.login } : {}),
+      ...(ctx.roles?.length ? { roles: ctx.roles } : {}),
+      ...(ctx.mailUrl ? { mailUrl: ctx.mailUrl } : {}),
+      testCopy,
+      requirements: ctx.options.requirements ?? "",
+      explore: ctx.options.explore !== "off",
     });
     await writeFile(path.join(ctx.outDir, "tool-ai-tester.json"), JSON.stringify(report));
     await writeFile(path.join(ctx.outDir, "tool-ai-tester.html"), testerHtml(report));
@@ -153,7 +197,10 @@ export const aiTesterTool: Tool = {
         `${n("passed")} passed, ${n("failed")} failed, ${n("skipped") + n("blocked")} skipped`,
         `Brain: ${report.brain}`,
         ...(report.changes ? [`Since last time: ${report.changes.newFailures.length} new failure(s), ${report.changes.nowPassing.length} now passing`] : []),
-        report.safeMode ? "Safe mode: no orders, payments, deletes or real enquiries" : "Forms were sent (test or own site)",
+        report.safeMode ? "Safe mode: no orders, payments, deletes or real enquiries" : report.testCopy ? "Test copy: records were created, changed and deleted, then cleaned up (never orders or payments)" : "Forms were sent (test or own site)",
+        ...(report.signIn ? [report.signIn.ok ? `Signed in and checked${report.signIn.how ? ` (${report.signIn.how})` : ""}: ${report.signIn.pages ?? 0} signed-in page(s) tested` : `Sign-in failed: signed-in tasks not run (${report.signIn.error ?? "unknown reason"})`] : []),
+        ...(report.goalsBy === "tool" ? ["The exploratory agent made its own goals (none were given)"] : []),
+        ...(report.leftovers?.length ? [`Left on the test copy, clean up by hand: ${report.leftovers.join(" ")}`] : []),
       ],
       reports: [
         { file: "tool-ai-tester.html", label: "AI tester report (every case, step by step)" },

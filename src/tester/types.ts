@@ -54,7 +54,11 @@ export type ComponentKind =
   | "logout"
   | "main-cta"
   | "nav"
-  | "booking";
+  | "booking"
+  /** Round 7: a list or table of records with links (open one). */
+  | "record-list"
+  /** Round 7: "New", "Add" or "Create" (a record), for create, edit and delete on a test copy. */
+  | "add-record";
 
 export interface Component {
   kind: ComponentKind;
@@ -116,7 +120,24 @@ export type Action =
   /** The page that is open now answered without an error and is not a "page not found" screen. */
   | { do: "page-ok" }
   /** Switch to a phone-sized screen (390 x 844) and load the page again. */
-  | { do: "phone" };
+  | { do: "phone" }
+  /** Round 7: the browser loses its connection (until "online"). */
+  | { do: "offline" }
+  | { do: "online" }
+  /**
+   * Round 7: from now on, the site's own sends (POST, PUT...) get a made-up "500 server error" in
+   * the browser. Nothing reaches the site: it is how a tester sees the page handle a server failure.
+   */
+  | { do: "server-error" }
+  /** Something a person can see: a field, a button (a CSS selector or plain words). */
+  | { do: "visible"; target: string; label?: string }
+  /**
+   * Round 7: signed out, this signed-in page must ask for the sign-in (a sign-in form, a sign-in
+   * address, or 401/403), not show the page. heading: the page's heading when signed in.
+   */
+  | { do: "needs-login"; heading?: string }
+  /** Round 7: go on only when the form marks this field as required; otherwise the case is skipped. */
+  | { do: "if-required"; target: string; scope?: string };
 
 /** What the output file must be like. */
 export interface OutputExpectation {
@@ -158,7 +179,20 @@ export type CaseKind =
   | "form-formats"
   | "book-meeting"
   | "main-menu"
-  | "ai-goal";
+  | "ai-goal"
+  /** Round 7 (Lucky): tasks after signing in, per feature. */
+  | "open-record"
+  | "signed-out-blocked"
+  | "role-access"
+  | "create-edit-delete"
+  | "forgot-password-link"
+  /** Round 7: the owner's requirements, each with its expected result. */
+  | "requirement"
+  /** Round 7: form combinations and error handling. */
+  | "form-combos"
+  | "form-offline"
+  | "form-server-error"
+  | "email-arrives";
 
 export interface TestCase {
   id: string;
@@ -179,6 +213,10 @@ export interface TestCase {
   budget?: number;
   /** It sends a form or changes data: only with "Send forms" on (test site or own site). */
   sends?: boolean;
+  /** Round 7: runs in the signed-in browser (the sign-in proven in this test). */
+  signedIn?: boolean;
+  /** Round 7: a requirement's result comes from these cases (search, sign-in, upload...). */
+  linked?: CaseKind[];
   /**
    * Test mode (safe mode on a live site): the form is filled with real-looking details and sent,
    * but the request is stopped in the browser, so no enquiry reaches the site. What can be checked
@@ -247,6 +285,8 @@ export interface CaseResult {
   note?: string;
   /** How a second, different method confirmed the failure (round 6: needed for a High or Critical). */
   confirmedBy?: string;
+  /** Round 7: a requirement's result came from these cases (their own bug is reported once, by them). */
+  linkedTo?: string[];
 }
 
 /** An AI or rules opinion of how a page looks and reads, like a person seeing it for the first time. */
@@ -275,4 +315,12 @@ export interface TesterReport {
   changes?: { newFailures: string[]; nowPassing: string[]; stillFailing: string[] };
   safeMode: boolean;
   notes: string[];
+  /** Round 7: who wrote the exploratory agent's goals: the tester, or the tool itself. */
+  goalsBy?: "you" | "tool";
+  /** Round 7: the project is a test copy: data was created, changed and deleted, then cleaned up. */
+  testCopy?: boolean;
+  /** Round 7: what the test made on a test copy and could not remove: clean these up by hand. */
+  leftovers?: string[];
+  /** Round 7: the sign-in this test used (proven in this run), or why it failed. */
+  signIn?: { ok: boolean; how?: string; error?: string; pages?: number };
 }

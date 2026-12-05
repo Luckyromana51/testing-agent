@@ -1,4 +1,5 @@
 import type { Page, Request } from "playwright";
+import { isInfraUrl } from "../../infra-noise.js";
 import { mixedContentFinding } from "../../runner/checks/security.js";
 import { finding } from "../../runner/finding.js";
 import { WEB_PRODUCTS } from "../../products.js";
@@ -33,19 +34,21 @@ export function listen(page: Page): PageSignals {
     }
   };
   page.on("console", (msg) => {
-    if (msg.type() === "error") s.consoleErrors.push({ text: msg.text().slice(0, 300), source: msg.location().url });
+    if (msg.type() === "error" && !isInfraUrl(msg.location().url ?? "") && !/\/cdn-cgi\//.test(msg.text())) s.consoleErrors.push({ text: msg.text().slice(0, 300), source: msg.location().url });
   });
-  page.on("pageerror", (err) => s.pageErrors.push(err.message.slice(0, 300)));
+  page.on("pageerror", (err) => !/\/cdn-cgi\//.test(err.stack ?? "") && s.pageErrors.push(err.message.slice(0, 300)));
   page.on("requestfailed", (req) => {
+    if (isInfraUrl(req.url())) return; // Cloudflare's own files (Round 7)
     const reason = req.failure()?.errorText ?? "failed";
     if (reason.includes("ERR_ABORTED")) return; // navigation away, not a real failure
     if (isMainDocument(req)) return; // the page itself failing is reported once, by the crawler
     s.failedRequests.push(`${req.url()} (${reason})`);
   });
   page.on("response", (res) => {
-    if (res.status() >= 400 && !isMainDocument(res.request())) s.badResponses.push(`${res.status()} ${res.url()}`);
+    if (res.status() >= 400 && !isMainDocument(res.request()) && !isInfraUrl(res.url())) s.badResponses.push(`${res.status()} ${res.url()}`);
   });
   page.on("request", (req) => {
+    if (isInfraUrl(req.url())) return;
     s.requests.push(req.url());
     if (req.url().startsWith("http://") && !isMainDocument(req)) s.insecure.push(req.url());
   });
@@ -53,7 +56,7 @@ export function listen(page: Page): PageSignals {
   page.on("requestfinished", (req) => {
     void (async () => {
       const res = await req.response().catch(() => null);
-      if (!res || s.responses.length >= 1500) return;
+      if (!res || s.responses.length >= 1500 || isInfraUrl(req.url())) return;
       const sizes = await req.sizes().catch(() => null);
       s.responses.push({
         url: req.url(),

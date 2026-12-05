@@ -29,6 +29,16 @@ const FLOW_KINDS: CaseKind[] = [
   "form-formats",
   "book-meeting",
   "main-menu",
+  // Round 7: signed-in features, form combinations and error handling, emails.
+  "open-record",
+  "signed-out-blocked",
+  "role-access",
+  "create-edit-delete",
+  "forgot-password-link",
+  "form-combos",
+  "form-offline",
+  "form-server-error",
+  "email-arrives",
 ];
 
 const steps = (cs: CaseResult[]) => cs.reduce((n, c) => n + c.steps.length, 0);
@@ -91,12 +101,13 @@ export function proofOf(report: TesterReport): { types: TypeProof[]; tasks: Tool
   const types: TypeProof[] = [
     rowOf("AI task testing (human-like tester)", cs, { status: "not-applicable", why: "Not applicable: the tester found nothing a visitor could try on these pages (no forms, uploads, search, menu, chat or booking)." }),
     conversion,
-    rowOf("AI exploratory agent", goals, {
-      status: report.brain && !/rules/i.test(report.brain) ? "off" : "not-run",
-      why: report.brain && !/rules/i.test(report.brain) ? "Not part of this test: no goals were given to the exploratory agent." : "Could not test: the exploratory agent needs an AI model (set ANTHROPIC_API_KEY or OLLAMA_URL in .env).",
-    }),
+    // Round 7 (Lucky): the exploratory agent runs by default, with its own goals when none are given.
+    rowOf("AI exploratory agent", goals, { status: "off", why: "Not part of this test: the exploratory agent was switched off." }),
     rowOf("Auto-detected user flows", flows, { status: "not-applicable", why: "Not applicable: no sign-in, forms, search, menu, chat, booking, cart or pop-ups were found to try." }),
     review,
+    ...(cs.some((c) => c.kind === "requirement" || c.id.startsWith("req"))
+      ? [rowOf("Owner's requirements", cs.filter((c) => c.kind === "requirement" || c.id.startsWith("req")), { status: "not-applicable", why: "No requirements were given." })]
+      : []),
   ];
   const tasks: ToolTask[] = cs.map((c) => ({
     title: c.title,

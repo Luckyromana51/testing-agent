@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { domainOf, shareDomainBugs } from "./domain-level.js";
 import { copyFile, mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { agentsFor } from "./agents/registry.js";
@@ -16,6 +17,9 @@ import type { Stores } from "./store.js";
 import { moduleOn } from "./modules.js";
 import type { Project, Run } from "./types.js";
 import { controlAgents, controlScope, describeControl, extraOn, mergeControl, RunGate, verdictOf, type LiveAction, type RunControl } from "./control.js";
+
+/** Products tested as websites (their domain-level bugs are shown once per domain). */
+const WEB_TYPES = new Set(["website", "ecommerce", "webapp", "saas", "crm"]);
 
 /**
  * In-process job queue with a concurrency limit.
@@ -276,6 +280,7 @@ export class ScanQueue {
         }
         try {
         let cookie: string | undefined;
+        let storageState: unknown;
         // Tests without screens (API, code, apps) send their calls and problems to the code panel through liveFeed.
         const screenless = ["api", "code", "android", "ios"].includes(project.type);
         const start = () => runEngine({
@@ -292,7 +297,10 @@ export class ScanQueue {
           onProgress: (m) => {
             if (!signal.aborted) log(m);
           },
-          onSession: (c) => (cookie = c),
+          onSession: (c, st) => {
+            cookie = c;
+            storageState = st;
+          },
           parallel: control.parallel ?? settings.get().parallelPages,
           live,
           inspect: on("inspect", "inspect"),
@@ -351,7 +359,11 @@ export class ScanQueue {
             target: project.target,
             choices,
             cookie,
-            login,
+            storageState,
+            // Round 7: after a failed sign-in, the outside tools test the public pages only.
+            login: result.signIn && !result.signIn.ok ? undefined : login,
+            ...(result.signIn && !result.signIn.ok ? {} : { roles }),
+            mailUrl: on("mail", "mail") ? process.env.MAILPIT_URL : undefined,
             secrets: [...secretsOf(login, project.target.repoUrl), ...roles.flatMap((r) => secretsOf(r.login)), ...cookieValues, ...connectionSecrets(connections)],
             artifactsDir: this.artifactsDir(run.id),
             uploadsDir: this.uploadsDir(),
@@ -375,6 +387,9 @@ export class ScanQueue {
       } finally {
         await rm(workDir, { recursive: true, force: true });
       }
+      // Round 7 (Lucky): domain bugs (DNS, lookalike domains, demo hosts) once per domain.
+      const dom = WEB_TYPES.has(project.type) ? domainOf(result.startUrl) : undefined;
+      if (dom && !dom.main) result = shareDomainBugs(result, this.stores.runs.domainHistory(dom.domain, dom.host, new Date(Date.now() - 30 * 86_400_000).toISOString()));
       update({ result });
       // The first API test's file becomes the approved copy that later tests are compared with.
       if (project.type === "api" && result.api?.baselineSaved) await this.approveApiFile(project.id, run.id).catch(() => {});
@@ -390,6 +405,7 @@ export class ScanQueue {
         lastRunId: run.id,
         lastRunAt: new Date().toISOString(),
         lastScore: result.overallScore,
+        ...(result.signIn ? { lastSignIn: { ok: result.signIn.ok, at: result.signIn.at, user: result.signIn.user, runId: run.id, ...(result.signIn.proof ? { proof: result.signIn.proof } : {}), ...(result.signIn.error ? { error: result.signIn.error } : {}) } } : {}),
       });
       update({ diff: synced.diff });
       // Master control's pass-or-fail rules.

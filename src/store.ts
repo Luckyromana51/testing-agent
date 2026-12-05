@@ -136,6 +136,14 @@ export class RunStore {
     return [...live.values(), ...kept].sort((a, b) => b.at.localeCompare(a.at)).slice(0, limit);
   }
 
+  /** Round 7: snapshots of the other sites of a domain (team.example.com for example.com), newest first. */
+  domainHistory(domain: string, notHost: string, sinceIso: string, limit = 20): SiteSnapshot[] {
+    const rows = this.db
+      .prepare("SELECT data FROM site_history WHERE (host = ? OR host LIKE ?) AND host != ? AND created_at >= ? ORDER BY created_at DESC LIMIT ?")
+      .all(domain, `%.${domain}`, notHost, sinceIso, limit) as { data: string }[];
+    return rows.map((r) => JSON.parse(r.data) as SiteSnapshot);
+  }
+
   withoutProject(): Run[] {
     const rows = this.db.prepare("SELECT data FROM runs WHERE project_id IS NULL").all() as { data: string }[];
     return rows.map((r) => JSON.parse(r.data) as Run);

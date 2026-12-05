@@ -9,7 +9,7 @@ import { scoreFindings } from "../runner/score.js";
 import { gateSevere, splitManual } from "../manual-checks.js";
 import type { ConnectionKind } from "../connections/types.js";
 import { onByDefault } from "./defaults.js";
-import type { AgentStat, AppJourney, Category, Finding, Login, ProductType, ProjectTarget, ScanResult } from "../types.js";
+import type { AgentStat, AppJourney, Category, Finding, Login, ProductType, ProjectTarget, RoleLogin, ScanResult } from "../types.js";
 import { redact } from "../vault.js";
 import { byoTool } from "./byo.js";
 import { gitleaksTool } from "./gitleaks.js";
@@ -318,6 +318,12 @@ export interface ToolRunInput {
   choices: ToolChoice[];
   /** Cookie header of the signed-in session, when the test signed in. */
   cookie?: string;
+  /** Round 7: the signed-in browser state (cookies and local storage), proven in this run. */
+  storageState?: unknown;
+  /** Round 7: the project's other accounts (roles), for tools that check what each role can open. */
+  roles?: RoleLogin[];
+  /** Round 7: the test mailbox (Mailpit) address, for tools that read the emails a site sends. */
+  mailUrl?: string;
   /** The project's saved login, for tools that use it (API keys for Schemathesis, a Git token for history). */
   login?: Login;
   /** Secrets to hide from every tool's findings and reports. */
@@ -498,7 +504,10 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
             startUrl: place.startUrl,
             urls: place.urls,
             ...(input.cookie && tool.signedIn === "uses-login" ? { cookie: input.cookie } : {}),
+            ...(input.storageState && tool.signedIn === "uses-login" ? { storageState: input.storageState } : {}),
             ...(input.login && tool.signedIn === "uses-login" ? { login: input.login } : {}),
+            ...(input.roles?.length && tool.signedIn === "uses-login" ? { roles: input.roles } : {}),
+            ...(input.mailUrl ? { mailUrl: input.mailUrl } : {}),
             ...(sourceDir ? { sourceDir } : {}),
             ...(specFile ? { specFile } : {}),
             ...(permit && typeof permit !== "string" ? { permit: permit.ctx } : {}),
@@ -591,7 +600,10 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
     ...(manual.length ? { manual } : {}),
     ...score,
     ...(notTested ? { notTested } : {}),
-    ...(incomplete ? { incomplete } : {}),
+    // Round 7: a failed sign-in keeps the score partial, whatever the tools did.
+    ...(incomplete || (result.signIn && !result.signIn.ok)
+      ? { incomplete: [...(result.signIn && !result.signIn.ok ? [`Sign-in failed: signed-in checks not run. ${result.signIn.error ?? ""}`.trim()] : []), ...(incomplete ?? [])] }
+      : {}),
     agentStats,
     tools,
     finishedAt: new Date().toISOString(),

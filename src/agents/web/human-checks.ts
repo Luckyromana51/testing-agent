@@ -1,4 +1,5 @@
 import { finding } from "../../runner/finding.js";
+import { toManual } from "../../manual-checks.js";
 import { PUBLIC_WEB_PRODUCTS, WEB_PRODUCTS } from "../../products.js";
 import type { Finding } from "../../types.js";
 import { SECRET_PATTERNS } from "../code/secrets.js";
@@ -229,6 +230,12 @@ export const mediaPlaysAgent: PageAgent = {
         var m = els[i];
         var src = m.currentSrc || m.src || (m.querySelector("source") || {}).src || "";
         if (!src && !m.querySelector("source")) { out.push({ src: "(no source)", ok: false, why: "no file set" }); continue; }
+        // Round 7: the open-source test browser has no H.264, HEVC or AAC (a licence limit): a file
+        // in those formats that "does not play" here may play for every visitor.
+        var typ = ((m.querySelector("source") || {}).type || "").toLowerCase();
+        var ext = (src.split("?")[0].split(".").pop() || "").toLowerCase();
+        var licensed = /mp4|m4v|mov|m4a|aac|hevc|h264|avc|quicktime|mpeg/.test(typ + " " + ext);
+        var codecGap = licensed && (m.tagName === "VIDEO" ? m.canPlayType('video/mp4; codecs="avc1.42E01E"') === "" : m.canPlayType('audio/mp4; codecs="mp4a.40.2"') === "");
         try {
           m.muted = true;
           var t0 = m.currentTime;
@@ -236,27 +243,59 @@ export const mediaPlaysAgent: PageAgent = {
           if (p && p.catch) await Promise.race([p, new Promise(function (r) { setTimeout(r, 4000); })]);
           await new Promise(function (r) { setTimeout(r, 2500); });
           var moved = m.currentTime > t0;
-          if (m.error) out.push({ src: src, ok: false, why: "the file could not be played (error " + m.error.code + ")" });
-          else if (!moved && m.readyState < 2) out.push({ src: src, ok: false, why: "it did not start: the file did not load" });
+          if (m.error) out.push({ src: src, ok: false, codec: codecGap && (m.error.code === 3 || m.error.code === 4), why: "the file could not be played (error " + m.error.code + ")" });
+          else if (!moved && m.readyState < 2) out.push({ src: src, ok: false, codec: codecGap, why: "it did not start: the file did not load" });
           else out.push({ src: src, ok: true, why: "" });
           m.pause();
         } catch (e) { out.push({ src: src, ok: false, why: String(e && e.message || e).slice(0, 100) }); }
       }
       return out;
-    })()`).catch(() => [])) as { src: string; ok: boolean; why: string }[];
-    const broken = results.filter((r) => !r.ok);
-    if (!broken.length) return [];
-    return [
-      finding({
+    })()`).catch(() => [])) as { src: string; ok: boolean; why: string; codec?: boolean }[];
+    const failed = results.filter((r) => !r.ok);
+    if (!failed.length) return [];
+    // A second method: the file's own address. A missing file is a bug; a file that answers but is
+    // in a format the test browser cannot decode is "Could not test" (Round 7, Lucky).
+    const broken: { src: string; why: string; http?: number }[] = [];
+    const codecOnly: { src: string; why: string; http?: number }[] = [];
+    for (const r of failed) {
+      let http: number | undefined;
+      if (/^https?:/.test(r.src)) {
+        http = await page.request
+          .get(r.src, { headers: { range: "bytes=0-1023" }, timeout: 15_000, maxRedirects: 5 })
+          .then((x) => x.status())
+          .catch(() => undefined);
+      }
+      if (r.codec && http !== undefined && http < 400) codecOnly.push({ ...r, http });
+      else broken.push({ ...r, ...(http !== undefined ? { http } : {}) });
+    }
+    const out: Finding[] = [];
+    if (broken.length)
+      out.push(
+        finding({
+          category: "functional",
+          rule: "media:does-not-play",
+          severity: "medium",
+          title: `${broken.length} video or audio player(s) do not play`,
+          detail: "When pressed, the player does not start. Check the file address, and offer MP4 (H.264) for video and MP3/AAC for audio, which every browser plays.",
+          pageUrl: url,
+          evidence: list(broken.map((b) => `${b.src.slice(0, 120)}: ${b.why}${b.http ? ` (the file answers HTTP ${b.http})` : ""}`)),
+          ...(broken.some((b) => (b.http ?? 0) >= 400) ? { confirmedBy: "The file's own address answers with an error" } : {}),
+        }),
+      );
+    if (codecOnly.length) {
+      const f = finding({
         category: "functional",
         rule: "media:does-not-play",
         severity: "medium",
-        title: `${broken.length} video or audio player(s) do not play`,
-        detail: "When pressed, the player does not start. Check the file address, and offer MP4 (H.264) for video and MP3/AAC for audio, which every browser plays.",
+        title: `${codecOnly.length} video or audio player(s) could not be played by the test browser`,
+        detail: "The file loads, but it is in a format (H.264, HEVC or AAC) the open-source test browser cannot decode for licence reasons. Normal Chrome, Safari and Edge play it, so this is most likely fine.",
         pageUrl: url,
-        evidence: list(broken.map((b) => `${b.src.slice(0, 120)}: ${b.why}`)),
-      }),
-    ];
+        evidence: list(codecOnly.map((b) => `${b.src.slice(0, 120)}: the file answers HTTP ${b.http}, the test browser has no codec for it`)),
+      });
+      toManual(f, "could-not-test", "Could not test: the test browser has no H.264/AAC codec, and the file itself loads. Check it plays in a normal browser.", [`Open ${url} in Chrome or Safari`, "Press play on each video or audio player", "Check the time moves and there is picture and sound"]);
+      out.push(f);
+    }
+    return out;
   },
 };
 

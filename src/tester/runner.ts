@@ -1,9 +1,12 @@
 import { mkdir, writeFile } from "node:fs/promises";
+import { isInfraUrl, passChallenge } from "../infra-noise.js";
+import { TOAST_WATCH } from "../runner/verify-login.js";
 import path from "node:path";
 import type { Browser, BrowserContext, Download, Locator, Page } from "playwright";
 import { healLocator } from "../runner/heal.js";
 import { COMPONENTS_JS } from "./discover.js";
 import { checkOutput } from "./outputs.js";
+import { registrableDomain } from "../agents/web/domain.js";
 import { guard, NEVER_CLICK, type WriteMode } from "./safety.js";
 import type { Action, OutputCheck, OutputExpectation, StepRecord, TestCase } from "./types.js";
 
@@ -39,6 +42,10 @@ export interface RunData {
    * booking widgets in a frame. A "Book a meeting" panel that opens on the same page counts.
    */
   controls?: { dateTime: number; calendar: boolean; bookingFrame: string };
+  /** Round 7: what a second, different method saw (the raw page from the server, with no browser). */
+  proof?: string;
+  /** Round 7: the case made up a server error in the browser ("server-error"): those 500s are not the site's. */
+  simulated?: boolean;
 }
 
 export interface RunOptions {
@@ -84,8 +91,14 @@ const MESSAGES_JS = `(function () {
   }
   var bad = document.querySelectorAll("input:invalid, textarea:invalid, select:invalid");
   for (var j = 0; j < bad.length && j < 6; j++) { if (bad[j].validationMessage) out.push((bad[j].name || bad[j].type) + ": " + bad[j].validationMessage); }
+  // Round 7: short messages (toasts) that appeared and went away before the test looked.
+  var gone = window.__glvToasts || [];
+  for (var k = 0; k < gone.length && out.length < 16; k++) if (out.indexOf(gone[k]) < 0) out.push(gone[k]);
   return out;
 })()`;
+
+/** Cases whose result is a message: the test waits up to 5 s for one, toasts included (Round 7, Lucky). */
+const WAITS_FOR_MESSAGE = new Set(["login-wrong-password", "signup-validation", "contact-validation", "forgot-password", "newsletter", "upload-wrong-type", "upload-nothing", "form-combos", "form-offline", "form-server-error"]);
 
 /** Buttons that start the tool's work. */
 const ACTION_WORDS = /convert|create|make|merge|combine|compress|generate|start|process|upload|submit|resize|split|export|go\b|run|transform|save as/i;
@@ -168,6 +181,18 @@ function describeStep(a: Action, files: Record<string, string>): string {
       return "Check the page opened without an error";
     case "phone":
       return "Switch to a phone-sized screen (390 x 844)";
+    case "offline":
+      return "Cut the internet connection (as on a train or in a lift)";
+    case "online":
+      return "Turn the internet connection back on";
+    case "server-error":
+      return 'Make the site\'s server answer "500 server error" from now on (made up in the test browser: nothing reaches the site)';
+    case "visible":
+      return `Check ${a.label ?? `"${a.target}"`} shows`;
+    case "needs-login":
+      return "Check the page asks to sign in (signed out, it must not show the signed-in page)";
+    case "if-required":
+      return `Check the form marks the ${a.target.replace(/^@field:/, "")} field as required`;
   }
 }
 
@@ -200,6 +225,7 @@ export async function runCase(tc: TestCase, opts: RunOptions): Promise<RunData> 
     ...(opts.storageState ? { storageState: opts.storageState } : {}),
   });
   const g = await guard(context, opts.mode);
+  await context.addInitScript(TOAST_WATCH).catch(() => {});
   const data: RunData = {
     steps: [],
     outputs: [],
@@ -216,13 +242,15 @@ export async function runCase(tc: TestCase, opts: RunOptions): Promise<RunData> 
   };
   const page = await context.newPage();
   page.on("console", (m) => {
-    if (m.type() === "error" && data.consoleErrors.length < 30) data.consoleErrors.push(m.text().slice(0, 300));
+    if (m.type() === "error" && data.consoleErrors.length < 30 && !isInfraUrl(m.location().url ?? "")) data.consoleErrors.push(m.text().slice(0, 300));
   });
   page.on("pageerror", (e) => {
     if (data.pageErrors.length < 20) data.pageErrors.push(e.message.slice(0, 300));
   });
   context.on("response", (r) => {
-    if (r.status() >= 400 && data.failedRequests.length < 40) data.failedRequests.push(`${r.status()} ${r.request().method()} ${r.url().slice(0, 200)}`);
+    // A 500 the test made up in the browser ("server-error") is not the site's.
+    if (r.headers()["x-glv-simulated"]) return;
+    if (r.status() >= 400 && data.failedRequests.length < 40 && !isInfraUrl(r.url())) data.failedRequests.push(`${r.status()} ${r.request().method()} ${r.url().slice(0, 200)}`);
   });
   context.on("request", (r) => {
     const ev = trackingEvent(r.url());
@@ -239,6 +267,8 @@ export async function runCase(tc: TestCase, opts: RunOptions): Promise<RunData> 
 
   try {
     await page.goto(tc.url, { waitUntil: "domcontentloaded", timeout: 45_000 });
+    // Round 7: Cloudflare's bot check finishes by itself in a real browser; wait for it.
+    if (!(await passChallenge(page))) throw new Error("Could not test: Cloudflare's bot check (\"Just a moment...\") did not let the test browser in. Allow GLV's server address in Cloudflare.");
     await page.waitForLoadState("networkidle", { timeout: 6000 }).catch(() => {});
     // The explorer's marks (data-glv-c) are put on again, in the same order, in this fresh browser.
     await page.waitForTimeout(600);
@@ -274,6 +304,10 @@ export async function runCase(tc: TestCase, opts: RunOptions): Promise<RunData> 
       await page.waitForTimeout(pause);
     }
     data.messages = ((await page.evaluate(MESSAGES_JS).catch(() => [])) as string[]).slice(0, 12);
+    for (let waited = 0; !data.messages.length && WAITS_FOR_MESSAGE.has(tc.kind) && waited < 5000; waited += 500) {
+      await page.waitForTimeout(500);
+      data.messages = ((await page.evaluate(MESSAGES_JS).catch(() => [])) as string[]).slice(0, 12);
+    }
     data.controls = ((await page.evaluate(CONTROLS_JS).catch(() => undefined)) as RunData["controls"]) ?? undefined;
     data.finalUrl = page.url();
     data.finalText = ((await page.evaluate("document.body ? document.body.innerText : ''").catch(() => "")) as string).slice(0, 4000);
@@ -412,7 +446,83 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
     case "download":
       await download(page, context, a.target, a.expect ?? {}, data, tc, opts);
       return;
+    case "offline":
+      await context.setOffline(true);
+      return;
+    case "online":
+      await context.setOffline(false);
+      return;
+    case "server-error":
+      await context.route("**/*", async (route) => {
+        const req = route.request();
+        if (["GET", "HEAD", "OPTIONS"].includes(req.method()) || isInfraUrl(req.url())) return route.fallback();
+        let own = false;
+        try {
+          own = registrableDomain(new URL(req.url()).hostname) === registrableDomain(new URL(tc.url).hostname);
+        } catch {
+          own = false;
+        }
+        if (!own) return route.fallback();
+        data.simulated = true;
+        // A page the browser opens gets an error page; a call the page's script makes gets plain
+        // words, as most servers send, so a page that shows the answer shows readable text.
+        if (req.resourceType() === "document") return route.fulfill({ status: 500, contentType: "text/html", headers: { "x-glv-simulated": "1" }, body: "<!doctype html><title>500 Internal Server Error</title><h1>500 Internal Server Error</h1>" });
+        return route.fulfill({ status: 500, contentType: "text/plain", headers: { "x-glv-simulated": "1" }, body: "Internal Server Error" });
+      });
+      return;
+    case "visible": {
+      const { locator } = await locate(page, a.target, "click");
+      if (!(await locator.isVisible({ timeout: 3000 }).catch(() => false))) throw new Error(`Could not find ${a.label ?? `"${a.target}"`} on the page`);
+      return;
+    }
+    case "needs-login":
+      await needsLogin(page, a.heading, data);
+      return;
+    case "if-required": {
+      const kind = a.target.replace(/^@field:/, "") as FieldKind;
+      const field = await findField(page, kind, a.scope, 6000).catch(() => undefined);
+      if (!field) throw new Error(`Skip: the form has no ${kind} field`);
+      const required = (await field
+        .evaluate(`(function (el) {
+          if (el.required || el.getAttribute("aria-required") === "true") return true;
+          var l = (el.labels && el.labels[0] ? el.labels[0].innerText : "") + " " + (el.getAttribute("placeholder") || "");
+          return /\*|required/i.test(l);
+        })`)
+        .catch(() => false)) as boolean;
+      if (!required) throw new Error(`Skip: the form does not mark the ${kind} field as required, so leaving it empty may be allowed`);
+      return;
+    }
   }
+}
+
+/**
+ * Round 7: signed out, a signed-in page must ask for the sign-in: a sign-in form, a sign-in
+ * address, 401 or 403. When it shows the signed-in page's heading instead, the raw page from the
+ * server (no browser, no cookies) is read too: a second, different method.
+ */
+async function needsLogin(page: Page, heading: string | undefined, data: RunData): Promise<void> {
+  const status = (await page.evaluate("(performance.getEntriesByType('navigation')[0] || {}).responseStatus || 0").catch(() => 0)) as number;
+  if (status === 401 || status === 403) return;
+  for (let i = 0; i < 6; i++) {
+    if ((await page.locator('input[type="password"]').filter({ visible: true }).count().catch(() => 0)) > 0) return;
+    try {
+      const u = new URL(page.url());
+      if (/log-?in|sign-?in|\/auth\b|\/session\b/i.test(`${u.pathname}${u.hash}`)) return;
+    } catch {
+      /* about:blank */
+    }
+    await page.waitForTimeout(500);
+  }
+  const text = ((await page.evaluate("document.body ? document.body.innerText : ''").catch(() => "")) as string).replace(/\s+/g, " ");
+  const head = (heading ?? "").trim();
+  if (head.length >= 3 && text.toLowerCase().includes(head.toLowerCase())) {
+    const raw = await page.request.get(page.url(), { timeout: 15_000 }).catch(() => undefined);
+    const body = raw ? await raw.text().catch(() => "") : "";
+    if (raw && raw.status() === 200 && body.toLowerCase().includes(head.toLowerCase())) data.proof = `the raw page from the server (no browser, no sign-in) also has the signed-in heading "${head.slice(0, 60)}"`;
+    throw new Error(`Signed out, ${page.url()} still shows the signed-in page ("${head.slice(0, 60)}") with no sign-in form`);
+  }
+  if (/\b(log ?in|sign ?in)\b/i.test(text.slice(0, 3000))) return;
+  throw new Error(`Needs manual check: signed out, ${page.url()} shows neither a sign-in form nor the signed-in page's heading`);
 }
 
 /** Opens the phone menu: the menu button (☰), or nothing to do when the menu links already show. */

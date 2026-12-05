@@ -13,6 +13,8 @@ import type { CaseKind, CaseResult, TesterReport } from "./types.js";
 const CATEGORY: Partial<Record<CaseKind, Finding["category"]>> = {
   "login-wrong-password": "security",
   "signup-validation": "security",
+  "signed-out-blocked": "security",
+  "role-access": "security",
 };
 
 const cap = (s: Severity, max: Severity): Severity => {
@@ -80,7 +82,8 @@ function caseManual(c: CaseResult): Finding | null {
 }
 
 export function findingsFrom(r: TesterReport): Finding[] {
-  const out: Finding[] = r.cases.filter((c) => c.status === "failed").map(caseFinding);
+  // A requirement that failed because another task failed is that task's bug: reported once, by it.
+  const out: Finding[] = r.cases.filter((c) => c.status === "failed" && !c.linkedTo?.length).map(caseFinding);
   for (const c of r.cases) {
     const m = caseManual(c);
     if (m) out.push(m);
@@ -177,7 +180,9 @@ summary{cursor:pointer}.b{font-size:12px;font-weight:600;padding:2px 8px;border-
 .rev{display:flex;gap:12px;flex-wrap:wrap;border:1px solid var(--line);border-radius:8px;padding:10px;margin:8px 0}.rev img{width:320px;max-width:100%;border:1px solid var(--line)}.rev img.ph{width:120px}.rev>div{flex:1;min-width:240px}
 </style></head><body>
 <h1>Tested like a human</h1>
-<div class="m">${esc(r.site.startUrl)} · ${esc(r.site.purpose)} · brain: ${esc(r.brain)} · ${r.safeMode ? "safe mode (no real orders, enquiries or payments)" : "forms were sent (test or own site)"}</div>
+<div class="m">${esc(r.site.startUrl)} · ${esc(r.site.purpose)} · brain: ${esc(r.brain)} · ${r.safeMode ? "safe mode (no real orders, enquiries or payments)" : r.testCopy ? "test copy (records created, changed and deleted, then cleaned up; never orders or payments)" : "forms were sent (test or own site)"}</div>
+${r.signIn ? (r.signIn.ok ? `<p class="m"><b>Signed in and checked in this test</b>${r.signIn.how ? ` (${esc(r.signIn.how)})` : ""}: ${r.signIn.pages ?? 0} signed-in page(s) tested.</p>` : `<p class="err"><b>Sign-in failed: signed-in tasks not run.</b> ${esc(r.signIn.error ?? "")}</p>`) : ""}
+${r.leftovers?.length ? `<p class="err"><b>Left on the test copy, clean up by hand:</b> ${esc(r.leftovers.join(" "))}</p>` : ""}
 <div class="sum"><div><b>${count("failed")}</b> failed</div><div><b>${count("passed")}</b> passed</div><div><b>${count("skipped") + count("blocked")}</b> skipped</div><div><b>${r.site.pages.length}</b> pages explored</div></div>
 ${r.changes ? `<p><b>Since the last AI test:</b> ${r.changes.newFailures.length} new failure(s), ${r.changes.nowPassing.length} now passing, ${r.changes.stillFailing.length} still failing.</p>` : ""}
 ${r.notes.map((n) => `<p class="m">${esc(n)}</p>`).join("")}

@@ -347,7 +347,7 @@ export function ProjectView({ id, meta, user }: { id: string; meta: Meta; user: 
 
       {current === "overview" && (
       <>
-      {loginKind(p.type) && <ProjectLogin projectId={p.id} kind={loginKind(p.type)!} saved={p.login} onSaved={reload} />}
+      {loginKind(p.type) && <ProjectLogin projectId={p.id} kind={loginKind(p.type)!} saved={p.login} onSaved={reload} lastSignIn={p.lastSignIn} />}
 
       <h2 className="section-title">Test runs</h2>
       <div className="card table-card">
@@ -357,7 +357,7 @@ export function ProjectView({ id, meta, user }: { id: string; meta: Meta; user: 
               <th>When</th>
               <th>Started by</th>
               <th>Score</th>
-              <th>Pages</th>
+              <th>Pages tested</th>
               <th>Compared with the test before</th>
             </tr>
           </thead>
@@ -369,7 +369,23 @@ export function ProjectView({ id, meta, user }: { id: string; meta: Meta; user: 
                 <td>
                   <ScoreChip score={r.overallScore} status={r.status} />
                 </td>
-                <td>{r.pageCount ?? (r.status === "failed" ? "Failed" : r.status === "cancelled" ? "Cancelled" : r.lastProgress)}</td>
+                <td onClick={(e) => r.pagesTested?.length && e.stopPropagation()}>
+                  {r.pagesTested?.length ? (
+                    <details className="pages-tested">
+                      <summary>
+                        {r.pageCount}
+                        {r.signIn && !r.signIn.ok && <span className="signin-bad small"> · sign-in failed</span>}
+                      </summary>
+                      <ul className="small">
+                        {r.pagesTested.map((u) => (
+                          <li key={u} className="mono">{u.replace(/^https?:\/\//, "")}</li>
+                        ))}
+                      </ul>
+                    </details>
+                  ) : (
+                    (r.pageCount ?? (r.status === "failed" ? "Failed" : r.status === "cancelled" ? "Cancelled" : r.lastProgress))
+                  )}
+                </td>
                 <td>
                   {r.diff ? (
                     <span className="diff">

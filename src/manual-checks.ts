@@ -11,7 +11,7 @@ import type { Finding, ManualCheck, ManualKind, Severity } from "./types.js";
 
 /** Words that say the tool itself could not act: it found nothing to press, timed out, got no answer. */
 export const COULD_NOT_ACT =
-  /could not (find|fill|click|press|open|load|reach|read|get|see|type)|couldn't (find|fill|click|open|load|reach)|did not (find|answer|respond|load)|not find\b|no answer|no response|timed? ?out|timeout \d+ ?ms exceeded|waiting for (locator|selector|element)|element is not (visible|enabled|attached|editable)|not visible|outside of the viewport|intercepts pointer events|target (page, context or browser )?(has been )?closed|net::err_|econnreset|econnrefused|socket hang up|no menu button/i;
+  /could not (find|fill|click|press|open|load|reach|read|get|see|type|test)|couldn't (find|fill|click|open|load|reach)|did not (find|answer|respond|load)|not find\b|no answer|no response|timed? ?out|timeout \d+ ?ms exceeded|waiting for (locator|selector|element)|element is not (visible|enabled|attached|editable)|not visible|outside of the viewport|intercepts pointer events|target (page, context or browser )?(has been )?closed|net::err_|econnreset|econnrefused|socket hang up|no menu button/i;
 
 /** Whether a message says the tool could not act (as opposed to: it acted and saw a problem). */
 export const couldNotAct = (text: string | undefined): boolean => Boolean(text && COULD_NOT_ACT.test(text));
@@ -38,6 +38,7 @@ const TITLE_OF: Record<ManualKind, string> = {
   "could-not-test": "Could not test",
   "not-confirmed": "Not confirmed",
   "needs-confirmation": "Needs confirmation",
+  review: "Review",
 };
 export const MANUAL_LABEL = TITLE_OF;
 

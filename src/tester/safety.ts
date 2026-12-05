@@ -1,4 +1,5 @@
 import type { BrowserContext, Request } from "playwright";
+import { isInfraUrl } from "../infra-noise.js";
 import { registrableDomain } from "../agents/web/domain.js";
 
 /*
@@ -14,11 +15,20 @@ export type WriteMode =
   /** Uploads and conversions may be sent; orders, payments, deletes never. */
   | "uploads"
   /** Forms may be sent too (test site or own site, "Send forms" on); orders, payments, deletes never. */
-  | "forms";
+  | "forms"
+  /**
+   * Round 7 (Lucky): "This is a test copy". Forms are sent and the test's own records may be
+   * created, changed and deleted (then cleaned up). Orders, payments and closing accounts: never.
+   */
+  | "test-copy";
 
-/** Requests that are never sent in any mode. */
-export const NEVER =
-  /\/(checkout\/(place|complete|confirm|submit)|place-?order|submit-?order|orders?\/(create|place|submit|new)|payment(s)?\/(create|confirm|capture|process)|charge|capture|refund|delete|destroy|remove-?account|close-?account|unsubscribe|cancel-?(subscription|order|plan))\b|api\.stripe\.com\/v1\/(charges|payment_intents\/[^/]+\/confirm|payment_methods)|api\.razorpay\.com\/v1\/(payments|orders)|paypal\.com\/v\d\/(checkout\/orders|payments)|api\.cashfree|payu|instamojo|paytm\.in\/.*(transaction|order)/i;
+/** Requests that are never sent in any mode: orders, payments, closing an account. */
+export const NEVER_PAY =
+  /\/(checkout\/(place|complete|confirm|submit)|place-?order|submit-?order|orders?\/(create|place|submit|new)|payment(s)?\/(create|confirm|capture|process)|charge|capture|refund|remove-?account|close-?account|unsubscribe|cancel-?(subscription|order|plan))\b|api\.stripe\.com\/v1\/(charges|payment_intents\/[^/]+\/confirm|payment_methods)|api\.razorpay\.com\/v1\/(payments|orders)|paypal\.com\/v\d\/(checkout\/orders|payments)|api\.cashfree|payu|instamojo|paytm\.in\/.*(transaction|order)/i;
+/** Deletes: never sent, except on a test copy (where the test deletes only the record it made). */
+export const DELETES = /\/(delete|destroy)\b/i;
+/** Requests that are never sent outside a test copy. */
+export const NEVER = new RegExp(`${NEVER_PAY.source}|${DELETES.source}`, "i");
 
 /** Words on buttons that place orders or pay: the tester never clicks them. */
 export const NEVER_CLICK = /\b(place (my )?order|confirm (and )?pay|pay now|pay ₹|pay \$|complete (purchase|order)|buy now and pay|submit payment|delete (my )?account|close (my )?account|unsubscribe|cancel (my )?(subscription|plan|order))\b/i;
@@ -52,13 +62,17 @@ export async function guard(context: BrowserContext, mode: WriteMode): Promise<G
     const req = route.request();
     const method = req.method();
     const url = req.url();
-    if (method === "GET" || method === "HEAD" || method === "OPTIONS" || BEACON.test(url)) return route.continue();
+    // Round 7 (Lucky): Cloudflare's bot check (/cdn-cgi/challenge-platform/...) must answer, or the
+    // page never opens past "Just a moment...": it sends no data of the visitor's, so it always goes through.
+    if (method === "GET" || method === "HEAD" || method === "OPTIONS" || BEACON.test(url) || isInfraUrl(url)) return route.continue();
     const stop = (why: string) => {
       const line = `${describe(req)} — ${why}`;
       if (!g.stopped.includes(line)) g.stopped.push(line);
       return route.abort("blockedbyclient");
     };
-    if (NEVER.test(url)) return stop("never sent (order, payment or delete)");
+    if (NEVER_PAY.test(url)) return stop("never sent (order, payment or closing an account)");
+    if (g.mode === "test-copy") return route.continue();
+    if (DELETES.test(url)) return stop("never sent (a delete): only on a test copy");
     if (g.mode === "none") return stop("not sent: safe mode reads only in this test");
     if (g.mode === "uploads") {
       // The site's own tool requests go through (upload, convert, status checks): safe mode stops only

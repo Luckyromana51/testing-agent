@@ -245,6 +245,12 @@ export function Report({ id }: { id: string }) {
   return (
     <div className="page run">
       {header}
+      {result.signIn && !result.signIn.ok && (
+        <section className="card signin-failed" role="alert">
+          <b>Sign-in failed: signed-in checks not run.</b> {result.signIn.error}
+          <div className="small">Only the public pages were tested. The signed-in pages, screens and checks are "Could not test", and the score is partial. Check the saved login on the project page and press "Test login".</div>
+        </section>
+      )}
       <ControlCard run={run} />
 
       {run.siteSince ? (
@@ -253,7 +259,10 @@ export function Report({ id }: { id: string }) {
           <span className="diff-new">{run.siteSince.new} new</span>
           <span className="muted">{run.siteSince.still} still open</span>
           <span className="diff-reopened">{run.siteSince.cameBack} came back</span>
-          <span className="diff-fixed">{run.siteSince.fixed} fixed</span>
+          <span className="diff-fixed" title="Not found in 2 tests in a row that opened its page">{run.siteSince.fixed} fixed</span>
+          {Boolean(run.siteSince.notFound) && <span className="muted" title="Not found in this test only: it counts as fixed if the next test agrees">{run.siteSince.notFound} not found this time</span>}
+          {Boolean(run.siteSince.notRetested) && <span className="muted" title="This test did not open their pages or run their checks">{run.siteSince.notRetested} not re-tested</span>}
+          {Boolean(run.siteSince.falseAlarms) && <span className="muted" title="Marked as a false alarm by your team">{run.siteSince.falseAlarms} removed</span>}
           {run.diff && <a href={`#/issues?project=${run.projectId}`}>{plural(run.diff.open, "open issue")} on the board →</a>}
         </div>
       ) : (
@@ -276,6 +285,13 @@ export function Report({ id }: { id: string }) {
           <div className="muted small">
             These are not counted as passed, and issues they found before stay open until a test can check them again.
           </div>
+        </section>
+      )}
+
+      {result.domainShared && (
+        <section className="card muted small">
+          <b>Domain checks ({result.domainShared.count}) are in the {result.domainShared.host} report</b> of {result.domainShared.at.slice(0, 10)}: {result.domainShared.titles.slice(0, 6).join("; ")}. They belong to {result.domainShared.domain} (DNS, email records, lookalike domains, demo hosts), so they are shown once per domain and not counted in this score.{" "}
+          <a href={`#/run/${result.domainShared.runId}`}>Open that report →</a>
         </section>
       )}
 
@@ -364,7 +380,7 @@ export function Report({ id }: { id: string }) {
             {unit.tab} ({result.pages.length})
           </button>
         )}
-        {(result.screens?.length || result.access || result.calls?.length) && (
+        {(result.screens?.length || result.access || result.calls?.length) && result.signIn?.ok !== false && (
           <button className={tab === "app" ? "active" : ""} onClick={() => setTab("app")}>
             Signed-in app ({result.screens?.length ?? 0} screens)
           </button>

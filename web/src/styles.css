@@ -1924,6 +1924,20 @@ a.brand {
   color: var(--bad);
 }
 
+/* Round 7: a failed sign-in, in red, above everything */
+.signin-failed {
+  border: 2px solid #dc2626;
+  background: #fef2f2;
+  color: #7f1d1d;
+  margin-bottom: 16px;
+}
+.signin-ok { color: #15803d; }
+.signin-bad { color: #b91c1c; font-weight: 600; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .signin-failed { background: #3b0d0d; color: #fecaca; border-color: #f87171; }
+}
+:root[data-theme="dark"] .signin-failed { background: #3b0d0d; color: #fecaca; border-color: #f87171; }
+
 /* Not tested and incomplete */
 .incomplete-card {
   border-left: 4px solid #d97706;
@@ -6757,3 +6771,19 @@ code {
 @media (max-width: 860px) {
   .exp-act.three { grid-template-columns: 1fr; }
 }
+
+/* Round 7: the pages each test opened, on the project's run list */
+.pages-tested summary { cursor: pointer; }
+.pages-tested ul { margin: 4px 0 0; padding-left: 16px; max-height: 180px; overflow: auto; }
+
+/* Round 7: the tool against one human tester on the same site */
+.human-compare { border-style: dashed; }
+.human-compare ul { margin: 4px 0 6px 18px; padding: 0; overflow-wrap: anywhere; }
+.human-compare li { margin: 3px 0; }
+.human-form { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.human-form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.human-form textarea { width: 100%; font: inherit; }
+.human-form .row { display: flex; gap: 6px; flex-wrap: wrap; }
+.human-counts { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 8px 0 4px; }
+.human-counts .bad b { color: var(--bad, #b91c1c); }
+.human-head { font-weight: 600; margin-top: 10px; }

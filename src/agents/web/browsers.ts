@@ -6,6 +6,7 @@ import { WEB_PRODUCTS } from "../../products.js";
 import type { Finding, PageResult } from "../../types.js";
 import type { SiteAgent } from "../types.js";
 import { readOnly } from "./guard.js";
+import { isInfraUrl } from "../../infra-noise.js";
 
 /**
  * The cross-browser lab: the same pages in Firefox and in WebKit (the engine of Safari on Mac and
@@ -26,6 +27,8 @@ export interface BrowserView {
   overflow: number;
   /** Visible elements of each kind: images, buttons, links, form fields, headings, videos. */
   counts: Record<string, number>;
+  /** Round 7: the page shows a sign-in form (a visible password field): the session did not reach this browser. */
+  login?: boolean;
 }
 
 /** Counts what is visible on the page, and how far it scrolls sideways (also run in real Safari by the Mac helper). */
@@ -40,7 +43,9 @@ export const VIEW_JS = `(function () {
     }
     counts[k] = n;
   }
-  return { overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth, counts: counts };
+  var pw = document.querySelectorAll("input[type=password]"), login = false;
+  for (var j = 0; j < pw.length; j++) { var b = pw[j].getBoundingClientRect(); if (b.width >= 2 && b.height >= 2) login = true; }
+  return { overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth, counts: counts, login: login };
 })()`;
 
 const LABELS: Record<string, string> = { images: "images", buttons: "buttons", links: "links", fields: "form fields", headings: "headings", videos: "videos and frames" };
@@ -128,7 +133,7 @@ async function look(context: BrowserContext, url: string, shot?: string): Promis
   const errors: string[] = [];
   const failed: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message.split("\n")[0].slice(0, 200)));
-  page.on("requestfailed", (r) => failed.push(r.url()));
+  page.on("requestfailed", (r) => !isInfraUrl(r.url()) && failed.push(r.url()));
   // Requests the guard stopped (anything but GET, log-out links) fail in every browser alike.
   const real = () => {
     const stopped = new Set(guard.blocked.map((b) => b.slice(b.indexOf(" ") + 1)));
@@ -176,6 +181,8 @@ export function browserLab(engines: { name: string; slug: string; type: BrowserT
       const base = await own.newContext({ viewport: VIEW, storageState: state });
       const baseline = new Map<string, BrowserView>();
       const missing: string[] = [];
+      /** Round 7: pages a browser showed the sign-in screen on: "Could not test" there, never a bug. */
+      const signedOut: string[] = [];
       const found = new Map<string, Finding[]>();
       // Start the other browsers first: when none is installed there is nothing to compare with.
       const launched = await Promise.all(
@@ -210,7 +217,14 @@ export function browserLab(engines: { name: string; slug: string; type: BrowserT
                 const file = n < 2 ? `browser-${e.slug}-${n}.jpg` : undefined;
                 const view = await look(context, p.url, file ? path.join(artifactsDir, file) : undefined);
                 if (file && !view.error) addFile(p, `${e.name} screenshot`, file);
-                mine.push(...compareViews(e.name, p.url, baseline.get(p.url)!, view));
+                const before = baseline.get(p.url)!;
+                // Signed in, a browser that shows the sign-in form did not get the session: comparing
+                // its sign-in screen with the app would only report "missing parts".
+                if (site.loggedIn && (view.login || before.login) && !isLoginUrl(p.url, site.login?.loginUrl)) {
+                  signedOut.push(`${view.login && !before.login ? e.name : "Chromium"} on ${p.url}`);
+                  continue;
+                }
+                mine.push(...compareViews(e.name, p.url, before, view));
               }
             } finally {
               await other.close().catch(() => {});
@@ -223,6 +237,12 @@ export function browserLab(engines: { name: string; slug: string; type: BrowserT
       }
       // Browsers in the order they are listed, whichever finished first.
       const out = engines.flatMap((e) => found.get(e.slug) ?? []);
+      if (signedOut.length) {
+        throw new NotTestedError(
+          `Could not test while signed in: ${[...new Set(signedOut)].slice(0, 4).join("; ")} showed the sign-in screen, so the signed-in session did not reach that browser (the site may keep it only in one tab). Check those pages by hand in that browser.`,
+          out,
+        );
+      }
       if (missing.length) {
         const absent = engines.filter((e) => missing.includes(e.name));
         throw new NotTestedError(
@@ -245,3 +265,15 @@ export const browserLabAgent = browserLab([
   { name: "Firefox", slug: "firefox", type: firefox },
   { name: "Safari's engine (WebKit)", slug: "webkit", type: webkit },
 ]);
+
+/** Whether an address is the saved sign-in page itself (where a password field is expected). */
+function isLoginUrl(url: string, loginUrl?: string): boolean {
+  if (!loginUrl) return false;
+  try {
+    const a = new URL(url);
+    const b = new URL(loginUrl);
+    return a.origin === b.origin && a.pathname.replace(/\/+$/, "") === b.pathname.replace(/\/+$/, "");
+  } catch {
+    return false;
+  }
+}

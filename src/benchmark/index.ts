@@ -3,12 +3,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { chromium } from "playwright";
 import { issueKey } from "../group.js";
+import { compareHistory, snapshotOf, testedOf } from "../history.js";
 import { gateSevere, MANUAL_LABEL, splitManual } from "../manual-checks.js";
 import { scanSite } from "../runner/scan.js";
 import { runAiTester } from "../tester/index.js";
 import { rulesBrain } from "../tester/llm.js";
-import type { Finding, ManualCheck, ScanResult } from "../types.js";
-import { startKnownBugSite } from "./site.js";
+import type { Finding, Login, ManualCheck, ScanResult } from "../types.js";
+import { APP_USER, startKnownBugSite } from "./site.js";
 
 /*
  * The known-bug benchmark (Lucky, December 2026). The tool tests our own known-bug site, and the
@@ -38,7 +39,7 @@ export interface Trap {
 }
 
 /** Round 6: the pages the AI tester runs on (rules only, forms really sent: it is our own site), in groups that share one run. */
-export const TESTER_PAGES: string[][] = [["/phone-menu", "/book"], ["/late-form"], ["/spam-form"]];
+export const TESTER_PAGES: string[][] = [["/phone-menu", "/book"], ["/late-form"], ["/spam-form"], ["/app/login"]];
 
 export const PLANTED: Planted[] = [
   { page: "/terms", name: "\"I agree\" tick box covered by a bar on a phone", expect: /^(family:consent-agree|ui:consent-button-covered)$/ },
@@ -73,6 +74,9 @@ export const TRAPS: Trap[] = [
   { page: "/carousel", name: "Carousel: slides off the side of a phone, inside a clipped slider", forbid: /^(layout:|ui:text-cut-off$|ui:text-overlap)/, severe: true },
   { page: "/privacy-notice", name: "Slow network: the privacy notice answers a browser at once, a direct request after 20 s", forbid: /^dpdp:notice-broken$/, severe: true },
   { page: "/busy", name: "Slow under load: slow only while many pages load at once, layout jump only on scroll", forbid: /^(perf:lcp|perf:cls|perf:ttfb|slow-page)$/, severe: true },
+  // Round 7 (Lucky, December 2026): two more false alarms seen on real sites.
+  { page: "/", name: "Cloudflare's own cookie (__cf_bm) and files (/cdn-cgi/) are not the site's bugs", forbid: /^(sec:cookie-flags|broken-resource|failed-request|console-error)$/ },
+  { page: "/app/login", name: "Wrong password: the message is a toast that disappears after 2 s", forbid: /^ai-tester:login-wrong-password$/, severe: true },
 ];
 
 /** The checks the benchmark runs: the ones its planted bugs and traps are about. */
@@ -94,6 +98,9 @@ export const BENCHMARK_AGENTS = [
   // Round 6: the carousel and the privacy notice cases.
   "ui.visual-layout",
   "india.dpdp",
+  // Round 7: the Cloudflare case (its 403 file and its cookie must not be reported).
+  "web.resources",
+  "web.security-headers",
 ];
 
 export interface Scorecard {
@@ -106,7 +113,16 @@ export interface Scorecard {
   falseAlarms: { trap: string; finding: string }[];
   /** Round 6: what went to "Needs manual check" (not bugs, not false alarms), so a person can see it. */
   manual?: { page: string; title: string; kind: string }[];
+  /** Round 7: the sign-in checks (a right password, then a wrong one twice, and the history after them). */
+  checks?: Check[];
   ms: number;
+}
+
+/** One pass-or-fail check of the benchmark that is not a planted bug or a trap. */
+export interface Check {
+  name: string;
+  ok: boolean;
+  detail: string;
 }
 
 const pathOf = (url: string) => {
@@ -165,8 +181,75 @@ async function testerFindings(base: string, dir: string, log?: (m: string) => vo
   return { findings, manual };
 }
 
+/** The pages of the small signed-in app (/app/...) that only open once signed in. */
+export const SIGNED_IN_PAGES = ["/app/home", "/app/reports"];
+
+/** The pages a test really opened (not the sign-in page it was sent to instead). */
+const openedPaths = (r: ScanResult) => r.pages.filter((p) => p.status !== null && p.status < 400).map((p) => pathOf(p.url));
+
+/**
+ * Round 7 (Lucky: "a wrong password must fail the first run and fail again on the re-test, with no
+ * signed-in screens"). Three tests of the signed-in app, each in a fresh browser as a real test
+ * and re-test are: the right password, then a wrong one, then the same wrong one again. Then the
+ * history of the last test against the two before it must call nothing "Fixed" or "Came back":
+ * the bug behind the login was not looked at again, so it is "Not re-tested".
+ */
+const said = (error = "") => {
+  const m = /The page says: "([^"]+)"/.exec(error);
+  return m ? `the site said "${m[1]}"` : error.slice(0, 140);
+};
+
+export function judgeSignIn(good: ScanResult, bad1: ScanResult, bad2: ScanResult): Check[] {
+  const behind = (r: ScanResult) => openedPaths(r).filter((p) => SIGNED_IN_PAGES.includes(p));
+  const claims = (r: ScanResult) => (r.notes ?? []).filter((n) => /Signed in as/i.test(n));
+  const banner = (r: ScanResult) => (r.incomplete ?? []).some((n) => /^Sign-in failed: signed-in checks not run/.test(n));
+  const wrong = (r: ScanResult, which: string): Check => {
+    const problems = [
+      ...(r.signIn?.ok === false ? [] : [r.signIn ? "it said the sign-in worked" : "it did not try to sign in"]),
+      ...(behind(r).length ? [`it tested ${behind(r).join(", ")}, which only open once signed in`] : []),
+      ...(r.screens?.length ? [`it showed ${r.screens.length} signed-in screen(s)`] : []),
+      ...(claims(r).length ? [`it wrote "${claims(r)[0]}"`] : []),
+      ...(banner(r) ? [] : ['no "Sign-in failed: signed-in checks not run" banner']),
+    ];
+    return {
+      name: `Wrong password, ${which}: the sign-in fails and nothing behind the login is tested`,
+      ok: problems.length === 0,
+      detail: problems.length ? problems.join("; ") : `Sign-in failed (${said(r.signIn?.error)}); ${openedPaths(r).length} public page(s) tested, no signed-in screens.`,
+    };
+  };
+  const checks: Check[] = [
+    {
+      name: "Right password: signs in and tests the pages behind the login",
+      ok: good.signIn?.ok === true && behind(good).includes("/app/home"),
+      detail: good.signIn?.ok ? `Signed in; tested ${behind(good).join(", ") || "no page behind the login"}.` : `Sign-in did not work: ${good.signIn?.error ?? "no sign-in was tried"}`,
+    },
+    wrong(bad1, "first test"),
+    wrong(bad2, "re-test"),
+  ];
+  const run = (id: string, r: ScanResult, at: string) => ({ id, url: r.startUrl, createdAt: at, product: "website" as const, result: r });
+  const [g, b1, b2] = [run("good", good, "2026-01-01T10:00:00Z"), run("bad1", bad1, "2026-01-01T11:00:00Z"), run("bad2", bad2, "2026-01-01T12:00:00Z")].map((x) => snapshotOf(x));
+  const history = g && b1 && b2 ? compareHistory(b2.bugs, [b1, g], new Set(), new Set(), testedOf(bad2)) : null;
+  const goodBugs = g?.bugs.filter((b) => (b.pages ?? []).some((p) => SIGNED_IN_PAGES.some((s) => p.includes(s)))).length ?? 0;
+  checks.push({
+    name: "History after the wrong-password re-test: nothing \"Fixed\" or \"Came back\", the signed-in pages say \"Not re-tested\"",
+    ok: Boolean(history) && history!.counts.fixed === 0 && history!.counts.cameBack === 0 && (goodBugs === 0 || history!.counts.notRetested >= 1),
+    detail: history ? `${history.counts.fixed} fixed, ${history.counts.cameBack} came back, ${history.counts.notRetested} not re-tested (${goodBugs} bug(s) behind the login in the first test).` : "No history to compare.",
+  });
+  return checks;
+}
+
+async function signInChecks(base: string, dir: string, log?: (m: string) => void): Promise<Check[]> {
+  const login = (password: string): Login => ({ kind: "web", loginUrl: new URL("/app/login", base).href, username: APP_USER.email, password });
+  const scan = (password: string, n: string) =>
+    scanSite({ url: new URL("/app/home", base).href, maxPages: 4, agents: ["web.accessibility"], artifactsDir: path.join(dir, `signin-${n}`), login: login(password), onProgress: log });
+  const good = await scan(APP_USER.password, "good");
+  const bad1 = await scan("Wrong-Password-2026", "bad1");
+  const bad2 = await scan("Wrong-Password-2026", "bad2");
+  return judgeSignIn(good, bad1, bad2);
+}
+
 /** Runs the tool against the known-bug site and returns the scorecard (and the full result). */
-export async function runBenchmark(opts: { log?: (m: string) => void; version?: string; tester?: boolean } = {}): Promise<{ card: Scorecard; result: ScanResult }> {
+export async function runBenchmark(opts: { log?: (m: string) => void; version?: string; tester?: boolean; signIn?: boolean } = {}): Promise<{ card: Scorecard; result: ScanResult }> {
   const site = await startKnownBugSite();
   const dir = await mkdtemp(path.join(tmpdir(), "glv-benchmark-"));
   const before = { allow: process.env.ALLOW_PRIVATE_TARGETS, tools: process.env.DEFAULT_TOOLS };
@@ -177,6 +260,7 @@ export async function runBenchmark(opts: { log?: (m: string) => void; version?: 
   try {
     const result = await scanSite({ url: site.url, maxPages: 45, agents: BENCHMARK_AGENTS, artifactsDir: dir, parallel: 4, onProgress: opts.log });
     const tester = opts.tester === false ? { findings: [], manual: [] } : await testerFindings(site.url, dir, opts.log);
+    const checks = opts.signIn === false ? [] : await signInChecks(site.url, dir, opts.log);
     result.findings.push(...tester.findings);
     const manual = [...(result.manual ?? []), ...tester.manual];
     if (manual.length) result.manual = manual;
@@ -185,6 +269,7 @@ export async function runBenchmark(opts: { log?: (m: string) => void; version?: 
       ...(opts.version ? { version: opts.version } : {}),
       ...scoreBenchmark(result.findings),
       manual: manual.map((m) => ({ page: pathOf(m.pageUrl), title: m.title, kind: m.kind })),
+      ...(checks.length ? { checks } : {}),
       ms: Date.now() - started,
     };
     return { card, result };
@@ -240,6 +325,10 @@ export function describeCard(card: Scorecard, history: Scorecard[] = []): string
     ...card.missed.map((m) => `  MISSED   ${m}`),
     ...card.falseAlarms.map((x) => `  FALSE    ${x.trap}: reported "${x.finding}"`),
   ];
+  if (card.checks?.length) {
+    lines.push(`Sign-in checks: ${card.checks.filter((c) => c.ok).length} of ${card.checks.length} passed`);
+    for (const c of card.checks) lines.push(`  ${c.ok ? "PASS" : "FAIL"}     ${c.name}: ${c.detail}`);
+  }
   if (card.manual?.length) {
     lines.push(`Needs manual check (not bugs, not false alarms): ${card.manual.length}`);
     for (const m of card.manual) lines.push(`  MANUAL   ${m.page}: ${m.title} (${MANUAL_LABEL[m.kind as keyof typeof MANUAL_LABEL] ?? m.kind})`);

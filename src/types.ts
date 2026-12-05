@@ -81,7 +81,7 @@ export interface Finding {
  * - not-confirmed: one method saw a problem, a second, different method did not confirm it;
  * - needs-confirmation: two measurements disagree a lot (our speed numbers and PageSpeed Insights).
  */
-export type ManualKind = "could-not-test" | "not-confirmed" | "needs-confirmation";
+export type ManualKind = "could-not-test" | "not-confirmed" | "needs-confirmation" | "review";
 
 /** One item of the report's "Needs manual check" section: never a bug, never in the score. */
 export interface ManualCheck {
@@ -117,6 +117,8 @@ export interface PageResult {
   skipped?: string;
   /** A firewall or bot check (Cloudflare...) stopped the test browser: "Could not test", not a bug. */
   blocked?: string;
+  /** Round 7: a short fingerprint of the page's visible text, to spot #-links that show the same page. */
+  textKey?: string;
   /** Speed numbers from the browser's timing data (lab measurement). */
   metrics?: {
     ttfbMs: number;
@@ -233,7 +235,8 @@ export interface ScanOptions {
   /** Stops the test (closes the browser) when the run is cancelled or the server stops. */
   signal?: AbortSignal;
   /** Called with the signed-in session's Cookie header at the end, for the outside tools. */
-  onSession?: (cookie: string) => void;
+  /** The signed-in session (proven in this run): the cookie header, and the browser state (cookies and local storage) for tools that open a browser. */
+  onSession?: (cookie: string, state?: unknown) => void;
   /** How many pages are tested at the same time (1 to 16). Defaults to PARALLEL_PAGES, or 4. */
   parallel?: number;
   /** Where the live view of the test goes (screens and what each agent is doing). */
@@ -362,6 +365,16 @@ export interface ScanResult {
   manual?: ManualCheck[];
   /** The user journeys followed in this run. */
   journeys?: JourneyResult[];
+  /**
+   * The sign-in of this test, checked in this test (Round 7). ok false: the test went on signed
+   * out, with a red banner, no signed-in screens, and the signed-in checks "Could not test".
+   */
+  signIn?: { ok: boolean; user: string; at: string; proof?: string; error?: string };
+  /**
+   * Round 7: domain-level bugs (DNS, email records, lookalike domains, demo hosts) another site of the
+   * same domain already reported: listed once, not repeated in this site's bugs and score.
+   */
+  domainShared?: { domain: string; host: string; at: string; runId: string; count: number; titles: string[] };
   /** Every cookie the site set during the test (never their values). */
   cookies?: CookieInfo[];
   /** Signed-in app: the screens found (links and menus). */
@@ -674,6 +687,8 @@ export interface Run {
   finishedAt?: string;
   progress: string[];
   result?: ScanResult;
+  /** Round 7: the bug list a human tester wrote for the same site, to compare with the tool's. */
+  humanList?: import("./human-compare.js").HumanList;
   ai?: AiSummary;
   aiError?: string;
   error?: string;
@@ -864,6 +879,8 @@ export interface Project {
   lastRunId?: string;
   lastRunAt?: string;
   lastScore?: number;
+  /** The last sign-in (Round 7): from the last test, or the "Test login" button. Shown on the project page. */
+  lastSignIn?: { ok: boolean; at: string; user?: string; proof?: string; error?: string; runId?: string };
   /** Last issue number used. */
   issueSeq: number;
   /** Outside tools turned on for this project's tests. Unset: every safe tool installed on the server. */

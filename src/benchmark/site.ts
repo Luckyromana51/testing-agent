@@ -58,7 +58,9 @@ const DPDP_NOTICE = [
 
 /** The pages, by path. Planted bugs and traps are listed in benchmark/index.ts. */
 export const PAGES: Record<string, string> = {
-  "/": `${head("Known-bug test site")}<body>${nav}<main><h1>Known-bug test site</h1><p>Every page below has one planted bug or one trap.</p><ul>${LINKS.map((l) => `<li><a href="${l}">${l}</a></li>`).join("")}</ul></main></body></html>`,
+  // Round 7 (Lucky): the home page loads Cloudflare's own bot-check file (it answers 403) and gets
+  // Cloudflare's __cf_bm cookie, as a site behind Cloudflare does: neither is the site's bug.
+  "/": `${head("Known-bug test site")}<body>${nav}<main><h1>Known-bug test site</h1><p>Every page below has one planted bug or one trap.</p><ul>${LINKS.map((l) => `<li><a href="${l}">${l}</a></li>`).join("")}</ul></main><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js" async></script></body></html>`,
 
   // Planted: on a phone, a fixed bottom bar covers the "I agree" tick box.
   "/terms": `${head("Terms of service", `<style>.bar{position:fixed;left:0;right:0;bottom:0;height:120px;background:#123;color:#fff;padding:10px;z-index:10}main{padding-bottom:0}@media(min-width:700px){.bar{display:none}}</style>`)}<body>${nav}<main><h1>Terms of service</h1><p>Please read and accept the terms and conditions before you continue.</p>${policy}<label style="display:block;margin:0 0 30px"><input type="checkbox" name="agree"> I agree to the Terms &amp; Conditions</label></main><div class="bar">Questions? Call us any time.</div></body></html>`,
@@ -149,6 +151,32 @@ export const PAGES: Record<string, string> = {
   "/busy": `${head("Busy page")}<body>${nav}<div id="lazy"></div><main><h1 style="font-size:14px">Busy page</h1><img src="/busy-hero.png" width="900" height="500" alt="The team at work" style="max-width:100%;height:auto">${Array.from({ length: 20 }, (_, i) => `<p>Paragraph ${i + 1}: this page is fast when the server is quiet.</p>`).join("")}</main><script>window.addEventListener("scroll", function once() { window.removeEventListener("scroll", once); var d = document.getElementById("lazy"); d.style.height = "420px"; d.style.background = "#fde"; d.textContent = "An offer loaded while you scrolled"; }, { passive: true });</script></body></html>`,
 };
 
+/** Round 7: the test account of the small signed-in app (/app/...), for the wrong-password test. */
+export const APP_USER = { email: "staff@known-bug.test", password: "Known-Bug-2026!" };
+
+/*
+ * Round 7 (Lucky): a small app behind a sign-in. The sign-in sends with JavaScript, and a wrong
+ * password shows only a short message that disappears after 2 seconds (a toast). The signed-in
+ * pages say who is signed in and have a sign-out link; /app/home has a planted bug (an image with
+ * no alt text), so the history can be checked after a failed sign-in.
+ */
+const APP_LOGIN = `${head("Sign in")}<body><main><h1>Sign in to the team app</h1><form id="f"><label>Email <input type="email" name="email" autocomplete="username"></label><label>Password <input type="password" name="password" autocomplete="current-password"></label><button type="submit">Sign in</button></form><div id="toasts"></div></main><script>
+document.getElementById("f").addEventListener("submit", function (e) {
+  e.preventDefault();
+  fetch("/app/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: this.email.value, password: this.password.value }) })
+    .then(function (r) {
+      if (r.ok) { location.href = "/app/home"; return; }
+      var t = document.createElement("div"); t.className = "toast"; t.setAttribute("role", "alert"); t.textContent = "Email or password is incorrect.";
+      document.getElementById("toasts").appendChild(t); setTimeout(function () { t.remove(); }, 2000);
+    });
+});
+</script></body></html>`;
+const appPage = (title: string, body: string) => `${head(title)}<body><header><a href="/app/home">Dashboard</a> · <a href="/app/reports">Reports</a> · <span>Signed in as ${APP_USER.email}</span> · <a href="/app/logout">Sign out</a></header><main><h1>${title}</h1>${body}</main></body></html>`;
+const APP_PAGES: Record<string, string> = {
+  "/app/home": appPage("Dashboard", `<p>Five tasks are waiting for you today.</p><img src="/pixel.png" width="120" height="60">`),
+  "/app/reports": appPage("Reports", "<p>Attendance this month: 96%.</p>"),
+};
+
 /** A 1x1 PNG. */
 const PIXEL = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
 
@@ -225,6 +253,30 @@ export async function startKnownBugSite(port = 0): Promise<{ server: Server; url
       return;
     }
     if (path === "/pixel.png") return void res.writeHead(200, { "content-type": "image/png" }).end(PIXEL);
+    // Round 7: Cloudflare's own files answer 403 to a test browser (the bot check).
+    if (path.startsWith("/cdn-cgi/")) return void res.writeHead(403, { "content-type": "text/plain" }).end("Forbidden");
+    // Round 7: the small signed-in app.
+    if (path === "/app/api/login" && req.method === "POST") {
+      let raw = "";
+      req.on("data", (c: Buffer) => (raw += c.toString("utf8").slice(0, 4000)));
+      req.on("end", () => {
+        let body: { email?: string; password?: string } = {};
+        try {
+          body = JSON.parse(raw);
+        } catch {
+          /* empty */
+        }
+        if (body.email === APP_USER.email && body.password === APP_USER.password) return void res.writeHead(200, { "content-type": "application/json", "set-cookie": "kb_sid=signed-in; Path=/app; HttpOnly; SameSite=Lax" }).end('{"ok":true}');
+        res.writeHead(401, { "content-type": "application/json" }).end('{"error":"Email or password is incorrect."}');
+      });
+      return;
+    }
+    if (path === "/app/login") return void res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(APP_LOGIN);
+    if (path === "/app/logout") return void res.writeHead(302, { location: "/app/login", "set-cookie": "kb_sid=; Path=/app; Max-Age=0" }).end();
+    if (path === "/app" || path === "/app/" || APP_PAGES[path]) {
+      if (!/(^|;\s*)kb_sid=signed-in/.test(req.headers.cookie ?? "")) return void res.writeHead(302, { location: "/app/login" }).end();
+      return void res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(APP_PAGES[path] ?? APP_PAGES["/app/home"]);
+    }
     if (path === "/slow-hero.png") {
       setTimeout(() => res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" }).end(HERO), 3500);
       return;
@@ -236,6 +288,7 @@ export async function startKnownBugSite(port = 0): Promise<{ server: Server; url
     if (!page) return void res.writeHead(404, { "content-type": "text/html" }).end(`${head("Page not found")}<body>${nav}<h1>Page not found</h1><a href="/">Home</a></body></html>`);
     const headers: Record<string, string> = { "content-type": "text/html; charset=utf-8" };
     if (path === "/strict-csp") headers["content-security-policy"] = "default-src 'self'; style-src 'self'; script-src 'self'";
+    if (path === "/") headers["set-cookie"] = "__cf_bm=known-bug-test-cloudflare; Path=/";
     res.writeHead(200, headers).end(page);
   });
   await new Promise<void>((ok) => server.listen(port, "127.0.0.1", ok));

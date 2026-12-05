@@ -166,7 +166,7 @@ export function syncIssues(
       history: [...prev.history],
     };
     const timing = isTimingRule(prev.rule);
-    if (timing && prev.missedRuns) issue.missedRuns = 0;
+    if (prev.missedRuns) issue.missedRuns = 0;
     if ((prev.status === "fixed" || CLOSED.includes(prev.status)) && timing && (prev.backRuns ?? 0) + 1 < SETTLE_RUNS) {
       issue.backRuns = (prev.backRuns ?? 0) + 1;
       issue.history.push({
@@ -198,8 +198,9 @@ export function syncIssues(
     const agentRan = !prev.agent || ((!ranAgents || ranAgents.has(prev.agent)) && !notRun.has(prev.agent));
     const lookedAgain =
       result.complete ||
-      // Site-wide agents and the outside tools check the whole site again on every run.
-      (prev.agent && (SITE_AGENTS.has(prev.agent) || prev.agent.startsWith("tool.")) && looked.length > 0) ||
+      // Site-wide agents and the outside tools check the whole site again on every run, except
+      // after a failed sign-in (Round 7): then only the public pages were looked at.
+      (result.signIn?.ok !== false && prev.agent && (SITE_AGENTS.has(prev.agent) || prev.agent.startsWith("tool.")) && looked.length > 0) ||
       prev.occurrences.some((o) => scanned.has(o.pageUrl));
     // A tool that checks only some pages looked again only if it checked one of the issue's pages.
     const toolPages = prev.agent ? toolChecked.get(prev.agent) : undefined;
@@ -213,14 +214,20 @@ export function syncIssues(
       if (timing && prev.backRuns) changed.push({ ...prev, backRuns: 0, updatedAt: now });
       continue;
     }
-    if (timing && (prev.missedRuns ?? 0) + 1 < SETTLE_RUNS) {
+    // Round 7 (Lucky): "Fixed" only after 2 clean tests in a row that looked again, for every check.
+    if ((prev.missedRuns ?? 0) + 1 < SETTLE_RUNS) {
       changed.push({
         ...prev,
         missedRuns: (prev.missedRuns ?? 0) + 1,
         updatedAt: now,
         history: [
           ...prev.history,
-          { at: now, type: "seen", text: "Not slow in this run. Speed changes from run to run, so it is verified once the next test agrees.", runId: run.id },
+          {
+            at: now,
+            type: "seen",
+            text: timing ? "Not slow in this run. Speed changes from run to run, so it is verified once the next test agrees." : "Not found this time. It counts as fixed once the next test agrees (2 clean tests in a row).",
+            runId: run.id,
+          },
         ],
       });
       continue;
@@ -228,10 +235,10 @@ export function syncIssues(
     changed.push({
       ...prev,
       fingerprint: key,
-      ...(timing ? { missedRuns: 0 } : {}),
+      missedRuns: 0,
       status: "verified",
       updatedAt: now,
-      history: [...prev.history, { at: now, type: "verified", text: "Not found in the re-test: fixed and verified", runId: run.id }],
+      history: [...prev.history, { at: now, type: "verified", text: "Not found in 2 tests in a row: fixed and verified", runId: run.id }],
     });
     diff.fixed++;
   }
