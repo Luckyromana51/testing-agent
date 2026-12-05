@@ -135,6 +135,8 @@ export const messagingTool: Tool = {
     "Checks SMS and WhatsApp message templates for the things that get them blocked or cost extra: length over a single SMS part, missing opt-out wording, India DLT template ids, and empty variable placeholders.",
   checks: ["SMS length vs 160 (or 70 for Unicode) per part", "Opt-out wording (Reply STOP)", "India DLT template id noted", "Variable placeholders present and filled"],
   products: ["website", "ecommerce", "webapp", "saas", "crm", "api"],
+  // A company website rarely sends its own SMS or WhatsApp messages: off by default there.
+  defaultFor: ["ecommerce", "webapp", "saas", "crm", "api"],
   category: "functional",
   safety: "safe",
   takes: "under a minute",

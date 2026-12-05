@@ -1,7 +1,7 @@
 import type { ConnectionKind, ResolvedConnection } from "../connections/types.js";
 import type { ModuleId } from "../modules.js";
 import type { PermissionKind } from "../permission.js";
-import type { AppJourney, AppSummary, Category, Finding, Login, ProductType, ProjectTarget } from "../types.js";
+import type { AppJourney, AppSummary, Category, Finding, Login, ProductType, ProjectTarget, RoleLogin } from "../types.js";
 
 /** Safe tools behave like a normal visitor. Permission tools load or attack a site, only with the client's written permission. */
 export type ToolSafety = "safe" | "permission";
@@ -44,6 +44,11 @@ export interface ToolInfo {
   /** What it adds to the platform's own checks, as short lines. */
   checks: string[];
   products: ProductType[];
+  /**
+   * The project types it is switched on for by default (Lucky, December 2026). Not set: every type in
+   * products, unless it is manual. For the other types in products it can still be switched on by hand.
+   */
+  defaultFor?: ProductType[];
   /** The score category its findings count towards. */
   category: Category;
   safety: ToolSafety;
@@ -97,6 +102,12 @@ export interface ToolContext {
   urls: string[];
   /** Cookie header of the signed-in session, for tools that test signed-in pages. */
   cookie?: string;
+  /** Round 7: the signed-in browser state (Playwright storageState), proven in this run. */
+  storageState?: unknown;
+  /** Round 7: the project's other accounts (roles), decrypted for this run. */
+  roles?: RoleLogin[];
+  /** Round 7: the test mailbox (Mailpit) address, when the test mailbox module is on. */
+  mailUrl?: string;
   /** The project's saved login (API key or Git token), decrypted for this run, for tools that use it. */
   login?: Login;
   /** Code tests: the project's files on disk (the clone, or the unpacked zip). */
@@ -175,6 +186,37 @@ export interface ToolOutput {
   checked?: string[];
   /** A small table for the report, such as a load test's steps. */
   table?: ToolTable;
+  /** What it proves for testing types of the handbook, with the log that backs each "Passed". */
+  types?: TypeProof[];
+  /** The tasks it did, step by step, for the main report (the AI tester's tasks). */
+  tasks?: ToolTask[];
+}
+
+/**
+ * A tool's result for one testing type of the handbook (Lucky, December 2026): "Passed" only with
+ * a log of what was done (which tasks, how many steps, what was checked, pictures), and "Not
+ * applicable" when the site has nothing for it (no file conversion on a company site).
+ */
+export interface TypeProof {
+  /** The testing type, by its handbook name ("File conversion output checks"). */
+  type: string;
+  status: "passes" | "fails" | "not-applicable" | "not-run" | "off";
+  /** The log in one or two lines: tasks, steps and what was checked; or why it does not apply. */
+  proof: string;
+  /** Step pictures that back it. */
+  shots?: string[];
+}
+
+/** One task a tool did, as the main report lists it. */
+export interface ToolTask {
+  title: string;
+  status: "passed" | "failed" | "blocked" | "skipped";
+  /** Steps done. */
+  steps: number;
+  /** What was checked, or why it could not be. */
+  checked: string;
+  /** The last step's picture. */
+  screenshot?: string;
 }
 
 export interface ToolTable {
@@ -207,6 +249,8 @@ export interface ToolStat {
   /** Findings dropped because a platform check already reported the same problem. */
   merged?: number;
   table?: ToolTable;
+  types?: TypeProof[];
+  tasks?: ToolTask[];
   /** For a load or attack test: the client's permission it ran under. */
   permit?: { id: string; grantedBy: string; reference: string; recordedBy: string; until: string; hosts: string[] };
 }

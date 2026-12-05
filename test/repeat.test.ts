@@ -147,9 +147,12 @@ describe("repeat runs of an unchanged site", () => {
     st = step(st, r2, r1);
     assert.equal(st.diff.fixed, 0);
     assert.equal(st.issues[0].status, "open");
-    // When it did check the page and the error is gone, it is fixed.
+    // When it did check the page and the error is gone, twice in a row (Round 7), it is fixed.
     const r3 = run("3", [], { tools: [{ id: "vnu" }] }, { tools: [{ id: "vnu", name: "W3C", status: "done", ms: 1, findings: 0, checked: pages }] });
     st = step(st, r3, r2);
+    assert.equal(st.diff.fixed, 0);
+    const r4 = run("4", [], { tools: [{ id: "vnu" }] }, { tools: [{ id: "vnu", name: "W3C", status: "done", ms: 1, findings: 0, checked: pages }] });
+    st = step(st, r4, r3);
     assert.equal(st.diff.fixed, 1);
   });
 });
@@ -263,7 +266,8 @@ describe("scanning the same site twice gives the same issues and score", () => {
     // A real change is still seen.
     siteState.redesigned = true;
     const third = await scan(3);
-    assert.equal(third.findings.filter((x) => x.rule === "visual:changed" && x.title.includes("desktop")).length, 3);
+    // Round 7 (Lucky): the pictures were approved the same day, so the change is "Review" (not a bug).
+    assert.equal((third.manual ?? []).filter((x) => x.rule === "visual:changed" && x.kind === "review" && x.title.includes("desktop")).length, 3);
   });
 });
 

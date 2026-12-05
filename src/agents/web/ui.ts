@@ -2,6 +2,7 @@ import { finding } from "../../runner/finding.js";
 import { WEB_PRODUCTS } from "../../products.js";
 import type { Finding } from "../../types.js";
 import type { PageAgent } from "../types.js";
+import { MARK_JS } from "./shot.js";
 import { DESCRIBE_JS } from "./guard.js";
 
 /**
@@ -23,6 +24,7 @@ const MOVING = `'[class*="carousel"], [class*="slider"], [class*="swiper"], [cla
  */
 export const OVERLAP_JS = `(function () {
   var describe = ${DESCRIBE_JS};
+  var MARK = ${MARK_JS};
   var vw = innerWidth;
   var clipCache = new Map();
   var alpha = function (c) { var m = /rgba?\\(([^)]+)\\)/.exec(c); if (!m) return 1; var p = m[1].split(/[ ,\\/]+/).filter(Boolean); return p.length > 3 ? parseFloat(p[3]) : 1; };
@@ -37,6 +39,16 @@ export const OVERLAP_JS = `(function () {
     return o;
   };
   var faded = function (el) { return opacityOf(el) < 0.3 || alpha(getComputedStyle(el).color) < 0.3; };
+  var pinCache = new Map();
+  /** Inside a bar that stays on screen (position: fixed or sticky): page text scrolls under it by design. */
+  var pinned = function (el) {
+    if (!el || el === document.body || el === document.documentElement) return false;
+    if (pinCache.has(el)) return pinCache.get(el);
+    var pos = getComputedStyle(el).position;
+    var v = pos === "fixed" || pos === "sticky" || pinned(el.parentElement);
+    pinCache.set(el, v);
+    return v;
+  };
   /** The part of the page an element may draw on: its ancestors that hide overflow cut it. */
   var clipOf = function (el) {
     if (clipCache.has(el)) return clipCache.get(el);
@@ -65,7 +77,7 @@ export const OVERLAP_JS = `(function () {
     if (!el || /^(SCRIPT|STYLE|NOSCRIPT|OPTION|TEXTAREA|TITLE)$/.test(el.tagName)) continue;
     scanned++;
     if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
-    if (el.closest(${MOVING}) || faded(el)) continue;
+    if (el.closest(${MOVING}) || faded(el) || pinned(el)) continue;
     var clip = clipOf(el);
     var range = document.createRange();
     range.selectNodeContents(node);
@@ -101,7 +113,10 @@ export const OVERLAP_JS = `(function () {
       if (w * h < 0.3 * smaller || w * h < 60) return;
       if (Math.max(p.size, q.size) > 2 * Math.min(p.size, q.size)) return;
       var name = describe(q.el) + "  overlaps  " + describe(p.el);
-      if (!pairs.has(name)) pairs.set(name, true);
+      if (!pairs.has(name)) {
+        pairs.set(name, true);
+        if (pairs.size <= 3) { MARK(q.el, "overlap"); MARK(p.el, "overlap"); }
+      }
     });
     for (var x = x0; x <= x1; x++) for (var y = y0; y <= y1; y++) {
       var k = key(x, y);
@@ -124,6 +139,7 @@ const overlapFinding = (pairs: string[], url: string, phone: boolean): Finding[]
           pageUrl: url,
           evidence: list(pairs),
           count: pairs.length,
+          marked: "overlap",
         }),
       ]
     : [];
@@ -164,6 +180,7 @@ export const overlapPhoneAgent: PageAgent = {
  */
 const CUT_JS = `(function () {
   var describe = ${DESCRIBE_JS};
+  var MARK = ${MARK_JS};
   var out = [];
   var els = document.querySelectorAll("button, a, label, h1, h2, h3, h4, h5, h6, th, td, li, dt, dd, [role=button], [role=tab], [role=menuitem], span, div, p");
   var inline = /^(B|I|EM|STRONG|SMALL|SPAN|SVG|IMG|ABBR|CODE|SUB|SUP|MARK|BR|WBR)$/;
@@ -183,7 +200,10 @@ const CUT_JS = `(function () {
     if (el.closest(${MOVING})) continue;
     var wide = hides(cs.overflowX) && el.scrollWidth > el.clientWidth + 3;
     var tall = hides(cs.overflowY) && el.scrollHeight > el.clientHeight + 3 && el.clientHeight < 2.2 * (parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.3);
-    if (wide || tall) out.push(describe(el) + (wide ? "  (cut at the side)" : "  (cut at the bottom)"));
+    if (wide || tall) {
+      out.push(describe(el) + (wide ? "  (cut at the side)" : "  (cut at the bottom)"));
+      if (out.length <= 4) MARK(el, "cut-text");
+    }
   }
   return out;
 })()`;
@@ -212,6 +232,7 @@ export const cutTextAgent: PageAgent = {
         pageUrl: url,
         evidence: list(cut),
         count: cut.length,
+        marked: "cut-text",
       }),
     ];
   },
@@ -413,6 +434,7 @@ export const tabletAgent: PageAgent = {
   products: WEB_PRODUCTS,
   stage: "tablet",
   skipErrorPages: true,
+  recheck: true,
   async run({ page, url }) {
     const out: Finding[] = [];
     const r = (await page.evaluate(TABLET_JS)) as { overflow: number; navLinks: number; toggles: number; hiddenNav: number; small: string[] };
@@ -427,7 +449,7 @@ export const tabletAgent: PageAgent = {
     }
     const pairs = (await page.evaluate(OVERLAP_JS)) as string[];
     if (pairs.length) {
-      out.push(finding({ category: "mobile", rule: "ui:text-overlap-tablet", severity: "medium", title: `Text is drawn over other text in ${pairs.length} place${pairs.length === 1 ? "" : "s"} on a tablet`, detail: "At a tablet's width (820 px) text that fitted on a desktop wraps and runs into other text. Look for fixed heights and position: absolute.", pageUrl: url, evidence: list(pairs), count: pairs.length }));
+      out.push(finding({ category: "mobile", rule: "ui:text-overlap-tablet", severity: "medium", title: `Text is drawn over other text in ${pairs.length} place${pairs.length === 1 ? "" : "s"} on a tablet`, detail: "At a tablet's width (820 px) text that fitted on a desktop wraps and runs into other text. Look for fixed heights and position: absolute.", pageUrl: url, evidence: list(pairs), count: pairs.length, marked: "overlap" }));
     }
     return out;
   },

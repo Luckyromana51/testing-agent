@@ -1,4 +1,5 @@
 import { groupFindings } from "../group.js";
+import { classifyReason } from "../outcomes.js";
 import { CATEGORIES, type AgentStat, type Category, type Finding, type Severity } from "../types.js";
 
 const PENALTY: Record<Severity, number> = {
@@ -12,6 +13,8 @@ const PENALTY: Record<Severity, number> = {
 /**
  * Which categories had no check that could run, and which checks could not run at all.
  * A category is only "not tested" when every agent assigned to it was left out or could not run.
+ * A check that does not fit the site ("Not applicable": no game on a website) or needs an optional
+ * connection is not "incomplete": it never makes the score partial (Lucky, December 2026).
  */
 export function coverage(stats: AgentStat[], categories: Category[]) {
   const notTested: Partial<Record<Category, string>> = {};
@@ -20,7 +23,7 @@ export function coverage(stats: AgentStat[], categories: Category[]) {
     if (!own.length || own.some((s) => !s.untested && !s.skipped)) continue;
     notTested[cat] = own.find((s) => s.untested)?.untested ?? own[0].skipped ?? "No check could run.";
   }
-  const incomplete = stats.filter((s) => s.untested).map((s) => `${s.name}: ${s.untested}`);
+  const incomplete = stats.filter((s) => s.untested && classifyReason(s.untested) === "could-not-test").map((s) => `${s.name}: ${s.untested}`);
   return { notTested, incomplete };
 }
 
@@ -32,6 +35,18 @@ export function coverage(stats: AgentStat[], categories: Category[]) {
  * With the agents' stats, categories that could not be tested get no score (never a free 100),
  * and the overall score averages only the categories that were tested.
  */
+export const CAP = 69;
+
+/** Frame rate and other numbers that depend on the test machine: shown, never scored. */
+export function isEnvDependent(f: Pick<Finding, "rule" | "envDependent">): boolean {
+  return Boolean(f.envDependent) || /^(game:low-fps|.+:low-fps|perf:fps.*)$/.test(f.rule);
+}
+
+/** Critical findings the test is sure of: reproduced or marked high confidence (checks that read a fact, like no HTTPS, are). */
+export function verifiedCriticals(findings: Finding[]): Finding[] {
+  return findings.filter((f) => f.severity === "critical" && (f.confidence ?? "high") === "high" && (!f.reproduced || f.reproduced.failed >= 2));
+}
+
 export function scoreFindings(
   findings: Finding[],
   pageCount: number,
@@ -42,12 +57,14 @@ export function scoreFindings(
   overallScore: number;
   notTested?: Partial<Record<Category, string>>;
   incomplete?: string[];
+  cap?: { score: number; by: string[] };
 } {
   const { notTested, incomplete } = coverage(stats, categories);
   const tested = categories.filter((c) => !(c in notTested));
   const pages = Math.max(1, pageCount);
   const penalty = Object.fromEntries(tested.map((c) => [c, 0])) as Record<Category, number>;
-  for (const g of groupFindings(findings)) {
+  // Results that depend on the test machine (frame rate on a server with no graphics card) are shown, never scored.
+  for (const g of groupFindings(findings.filter((f) => !isEnvDependent(f)))) {
     if (!(g.first.category in penalty)) continue;
     const spread = Math.min(1, g.pages.length / pages);
     penalty[g.first.category] += PENALTY[g.severity] * (0.5 + 0.5 * spread);
@@ -55,11 +72,15 @@ export function scoreFindings(
   const scores: Partial<Record<Category, number>> = {};
   for (const cat of tested) scores[cat] = Math.max(0, Math.round(100 - penalty[cat]));
   let overallScore = tested.length ? Math.round(tested.reduce((s, c) => s + (scores[c] ?? 100), 0) / tested.length) : 0;
-  // A single critical issue (site down, no HTTPS, unusable for screen readers) caps the grade.
-  if (findings.some((f) => f.severity === "critical")) overallScore = Math.min(overallScore, 69);
+  // A single verified critical issue (site down, no HTTPS, unusable for screen readers) caps the
+  // grade. Only verified ones: a critical the test is not sure of (low or medium confidence) never caps.
+  const capping = verifiedCriticals(findings);
+  const uncapped = overallScore;
+  if (capping.length && overallScore > CAP) overallScore = CAP;
   return {
     scores,
     overallScore,
+    ...(overallScore !== uncapped ? { cap: { score: uncapped, by: capping.map((f) => f.title) } } : {}),
     ...(Object.keys(notTested).length ? { notTested } : {}),
     ...(incomplete.length ? { incomplete } : {}),
   };

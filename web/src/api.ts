@@ -38,7 +38,7 @@ import type {
 } from "../../src/types.ts";
 
 /** A run as its report page gets it: with master control's settings in words and its live switches. */
-export type RunDetail = Run & { controlSummary?: string[]; liveActions?: LiveAction[] };
+export type RunDetail = Run & { controlSummary?: string[]; liveActions?: LiveAction[]; siteSince?: { new: number; still: number; cameBack: number; fixed: number; notFound?: number; notRetested?: number; falseAlarms?: number; runs: number } | null };
 
 export interface ControlMeta {
   sections: { id: SectionId; name: string; about: string }[];
@@ -51,6 +51,9 @@ export type RunSummary = Omit<Run, "result" | "ai" | "progress"> & {
   pageCount?: number;
   findingCount?: number;
   lastProgress?: string;
+  /** Round 7: the pages the test opened, and whether its sign-in worked. */
+  pagesTested?: string[];
+  signIn?: { ok: boolean };
 };
 
 export interface IssueCounts {
@@ -341,7 +344,31 @@ export interface ConnectionDraft {
   token?: string;
 }
 
+export interface BugsInfo {
+  bugs: import("../../src/bugs.ts").Bug[];
+  fixed: { ref: string; title: string }[];
+  /** Bugs a person marked as a false alarm: with the rule, pages and reason remembered (round 6). */
+  falseAlarms: { key: string; ref: string; title: string; issueId: string; reason: string; pages: string[]; at?: string; by?: string; rule: string }[];
+  /** What the test could not confirm: not bugs, not in the score, with steps for a person (round 6). */
+  manual: import("../../src/types.ts").ManualCheck[];
+  outcomes: {
+    total: number;
+    counts: Record<import("../../src/outcomes.ts").Outcome, number>;
+    notTested: import("../../src/outcomes.ts").CheckOutcome[];
+    notConnected: import("../../src/outcomes.ts").CheckOutcome[];
+    notApplicable: import("../../src/outcomes.ts").CheckOutcome[];
+  };
+  /** When the last earlier test of the site ran, for the "since the last test" line. */
+  lastTestAt: string | null;
+  since: { new: number; still: number; cameBack: number; fixed: number; notFound?: number; notRetested?: number; falseAlarms?: number; unsure?: number; runs: number } | null;
+  score: { overall: number; scores: Record<string, number>; cap?: { score: number; by: string[] }; partial: string[] };
+}
+
 export const api = {
+  bugs: (runId: string) => call<BugsInfo>("GET", `/api/runs/${runId}/bugs`),
+  falseAlarm: (runId: string, key: string, reason: string, undo = false) => call<{ ok: boolean }>("POST", `/api/runs/${runId}/false-alarm`, { key, reason, undo }),
+  humanCompare: (runId: string) => call<{ compare: import("../../src/human-compare.ts").HumanCompare | null }>("GET", `/api/runs/${runId}/human-compare`),
+  saveHumanList: (runId: string, tester: string, text: string) => call<{ compare: import("../../src/human-compare.ts").HumanCompare | null }>("POST", `/api/runs/${runId}/human-compare`, { tester, text }),
   draftJourney: (text: string, startUrl?: string) => call<{ steps: string; by: "claude" | "rules"; notes: string[] }>("POST", "/api/journeys/draft", { text, startUrl }),
   connections: (id: string) => call<ConnectionsInfo>("GET", `/api/projects/${id}/connections`),
   addConnection: (id: string, b: ConnectionDraft) => call<ConnectionsInfo & { id: string }>("POST", `/api/projects/${id}/connections`, b),
@@ -361,6 +388,7 @@ export const api = {
   projects: () => call<ProjectSummary[]>("GET", "/api/projects"),
   saveRole: (id: string, b: Partial<Omit<RoleLogin, "login">> & { login: Partial<Login> }) => call<RoleSummary>("POST", `/api/projects/${id}/roles`, b),
   deleteRole: (id: string, rid: string) => call("DELETE", `/api/projects/${id}/roles/${rid}`),
+  testLogin: (id: string) => call<NonNullable<ProjectSummary["lastSignIn"]>>("POST", `/api/projects/${id}/test-login`, {}),
   hooks: (id: string) => call<{ address: string | null; messages: HookMessageView[] }>("GET", `/api/projects/${id}/hooks`),
   openHooks: (id: string, b: { fresh?: boolean; clear?: boolean } = {}) => call<{ address: string; messages: HookMessageView[] }>("POST", `/api/projects/${id}/hooks`, b),
   closeHooks: (id: string) => call("DELETE", `/api/projects/${id}/hooks`),

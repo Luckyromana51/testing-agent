@@ -194,17 +194,23 @@ export const formsAgent: PageAgent = {
         var f = forms[i];
         var actionAttr = f.getAttribute("action");
         var fields = f.querySelectorAll("input, select, textarea");
-        var unnamed = 0, password = false, emailAsText = [];
+        var unnamed = 0, unnamedList = [], password = false, emailAsText = [];
+        // Forms sent by a script (page builders, React, HubSpot, Contact Form 7 with Ajax) read the
+        // fields themselves, so a missing name may not lose anything.
+        var scripted = !!(f.getAttribute("onsubmit") || f.matches("[data-ajax], [data-react], .elementor-form, .wpcf7-form, .hs-form, .hbspt-form, .wpforms-form, .gform_wrapper form, [x-data], [data-action]"));
         for (var j = 0; j < fields.length; j++) {
           var el = fields[j];
           var type = (el.getAttribute("type") || "text").toLowerCase();
           if (/^(submit|button|reset|image|hidden)$/.test(type)) continue;
           if (type === "password") password = true;
-          if (!el.getAttribute("name")) unnamed++;
+          // Fields a browser would not send anyway (disabled, hidden honeypots, fields of another
+          // form) are not counted; the rest are listed so the exact element can be checked.
+          var gone = el.disabled || (el.getAttribute("form") && el.getAttribute("form") !== f.id) || !(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+          if (!el.getAttribute("name") && !gone) { unnamed++; if (unnamedList.length < 6) unnamedList.push(el.tagName.toLowerCase() + "[type=" + type + "]" + (el.id ? "#" + el.id : "") + (el.getAttribute("placeholder") ? ' placeholder="' + el.getAttribute("placeholder").slice(0, 40) + '"' : "") + (el.getAttribute("aria-label") ? ' aria-label="' + el.getAttribute("aria-label").slice(0, 40) + '"' : "")); }
           var hint = ((el.getAttribute("name") || "") + " " + (el.id || "") + " " + (el.getAttribute("placeholder") || "") + " " + (el.getAttribute("autocomplete") || "")).toLowerCase();
           if (el.tagName === "INPUT" && type === "text" && /e-?mail/.test(hint)) emailAsText.push(el.getAttribute("name") || el.id || "email");
         }
-        out.push({ action: actionAttr ? f.action : "", hasAction: !!actionAttr && !/^(#|javascript:)/i.test(actionAttr), method: (f.getAttribute("method") || "get").toLowerCase(), unnamed: unnamed, fields: fields.length, password: password, emailAsText: emailAsText, id: f.id || f.getAttribute("name") || ("form " + (i + 1)) });
+        out.push({ action: actionAttr ? f.action : "", hasAction: !!actionAttr && !/^(#|javascript:)/i.test(actionAttr), method: (f.getAttribute("method") || "get").toLowerCase(), unnamed: unnamed, unnamedList: unnamedList, scripted: scripted, fields: fields.length, password: password, emailAsText: emailAsText, id: f.id || f.getAttribute("name") || ("form " + (i + 1)) });
       }
       return out;
     })()`)) as {
@@ -212,6 +218,8 @@ export const formsAgent: PageAgent = {
       hasAction: boolean;
       method: string;
       unnamed: number;
+      unnamedList: string[];
+      scripted: boolean;
       fields: number;
       password: boolean;
       emailAsText: string[];
@@ -231,7 +239,16 @@ export const formsAgent: PageAgent = {
         add("security", "sec:form-over-http", "high", "Form sends data over plain HTTP", "The page is secure but the form posts to an http:// address, so what visitors type is sent unencrypted. Change the form action to https://.", `${f.id}: ${f.action}`);
       }
       if (f.hasAction && f.method === "post" && f.unnamed > 0) {
-        add("functional", "forms:unnamed-fields", "medium", `${f.unnamed} form field(s) have no name and will not be sent`, "Browsers only submit fields that have a name attribute, so whatever visitors type in these is lost.", f.id);
+        add(
+          "functional",
+          "forms:unnamed-fields",
+          f.scripted ? "low" : "medium",
+          `${f.unnamed} form field(s) have no name and will not be sent`,
+          f.scripted
+            ? "These fields have no name attribute. The form looks like it is sent by a script, which may read them anyway: send a test entry and check it arrives complete before changing anything."
+            : "Browsers only submit fields that have a name attribute, so whatever visitors type in these is lost. Send a test entry to confirm, then add a name to each field.",
+          `Form "${f.id}" → ${f.action}\nFields with no name: ${f.unnamedList.join("; ")}`,
+        );
       }
       if (f.emailAsText.length) {
         add("mobile", "forms:email-type", "low", "Email field uses a plain text box", 'Use <input type="email"> so phones show the @ keyboard and the browser checks the address.', f.emailAsText.join(", "));

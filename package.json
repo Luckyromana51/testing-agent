@@ -13,6 +13,7 @@
     "start": "node dist/server.js",
     "scan": "tsx src/cli.ts",
     "demo-site": "tsx test/fixtures/demo-site.ts",
+    "benchmark": "tsx src/benchmark/cli.ts",
     "test": "node --import tsx --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit"
   },

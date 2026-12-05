@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { toManual } from "../manual-checks.js";
 import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { BrowserContext } from "playwright";
@@ -214,18 +215,21 @@ export async function compareVisuals(
           result.diff = diff;
           changedPages++;
           const pct = result.changed!;
-          findings.push(
-            finding({
+          // Round 7 (Lucky): a picture changed against one approved the same day is a "Review" for a
+          // person (the page is being worked on), never a High bug. A change on its own is at most Medium.
+          const sameDay = Boolean(result.approvedAt && result.approvedAt.slice(0, 10) === new Date().toISOString().slice(0, 10));
+          const f = finding({
               category: "functional",
               rule: "visual:changed",
-              severity: pct >= 20 ? "high" : pct >= 3 ? "medium" : "low",
+              severity: pct >= 3 ? "medium" : "low",
               title: `The page looks different from its approved picture (${view === "desktop" ? "desktop" : "phone"})`,
               detail: `${pct}% of the ${view === "desktop" ? "desktop" : "phone"} picture changed since it was approved${result.approvedAt ? ` on ${result.approvedAt.slice(0, 10)}` : ""}.${answer.moving >= 0.01 ? ` Parts that move by themselves (sliders, videos), shown in blue, were left out.` : ""} Open the page in the report to see the old picture, the new one and the changes in red. If the change is wanted, press Approve so it becomes the new picture.`,
               pageUrl: p.url,
               evidence: `page ${i + 1}, ${view}`,
               agent: "visual",
-            }),
-          );
+            });
+          if (sameDay) toManual(f, "review", `${pct}% of the picture changed since it was approved earlier today: the page is probably being worked on. Review the change and press Approve if it is wanted.`, [`Open ${p.url} in the report's Visual tab`, "Compare the approved picture with the new one (changes in red)", "Press Approve if the change is wanted, or report the bug"]);
+          findings.push(f);
         }
         p.visual = { ...p.visual, [view]: result };
       }

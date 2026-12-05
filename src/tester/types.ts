@@ -1,0 +1,326 @@
+import type { Severity } from "../types.js";
+
+/*
+ * The AI tester works like a human tester: it explores the site, writes its own test cases, does
+ * them in a real browser (uploads, clicks, downloads), checks what came out, and reports each case
+ * as passed or failed with the steps, screenshots and output file as proof.
+ */
+
+/** What kind of page it is, as a tester would name it. */
+export type PageKind =
+  | "home"
+  | "tool"
+  | "login"
+  | "signup"
+  | "forgot-password"
+  | "contact"
+  | "search"
+  | "listing"
+  | "product"
+  | "cart"
+  | "checkout"
+  | "pricing"
+  | "blog"
+  | "article"
+  | "about"
+  | "policy"
+  | "account"
+  | "error"
+  | "other";
+
+/** Something on a page a tester would try. */
+export type ComponentKind =
+  | "file-upload"
+  | "login-form"
+  | "signup-form"
+  | "forgot-form"
+  | "contact-form"
+  | "newsletter-form"
+  | "search-form"
+  | "filters"
+  | "sort"
+  | "pagination"
+  | "add-to-cart"
+  | "cart-link"
+  | "checkout-button"
+  | "cookie-banner"
+  | "chat-widget"
+  | "modal-trigger"
+  | "video"
+  | "audio"
+  | "iframe"
+  | "social-links"
+  | "share-buttons"
+  | "logout"
+  | "main-cta"
+  | "nav"
+  | "booking"
+  /** Round 7: a list or table of records with links (open one). */
+  | "record-list"
+  /** Round 7: "New", "Add" or "Create" (a record), for create, edit and delete on a test copy. */
+  | "add-record";
+
+export interface Component {
+  kind: ComponentKind;
+  /** A short description a person would understand ("Upload form: Choose images (jpg, png)"). */
+  label: string;
+  /** Selector the test made for it on that page (data-glv-c="n"), valid while the page is open. */
+  selector?: string;
+  /** Extra facts: the accept list of a file input, whether it takes several files, the form's button. */
+  meta?: Record<string, string | number | boolean>;
+}
+
+export interface PageInfo {
+  url: string;
+  title: string;
+  kind: PageKind;
+  /** One line on what the page is for, in plain words. */
+  purpose: string;
+  components: Component[];
+  /** The main heading and a short piece of the text, for the planner. */
+  heading: string;
+  excerpt: string;
+  /** Desktop screenshot file name in the artifacts folder. */
+  screenshot?: string;
+}
+
+export interface SiteMap {
+  startUrl: string;
+  /** What the whole site does ("Converts images to PDF files in the browser"). */
+  purpose: string;
+  pages: PageInfo[];
+  /** How the purpose and kinds were worked out. */
+  understoodBy: "ai" | "rules";
+}
+
+/** One thing to do in the browser. Targets are plain words (a button's text, a field's label) or a CSS selector. */
+export type Action =
+  | { do: "open"; url: string }
+  /** label: what a person calls it ("the menu link About"), for the steps in the report. */
+  | { do: "click"; target: string; label?: string; scope?: string }
+  /**
+   * target may be "@field:name", "@field:email", "@field:message", "@field:phone" or "@field:subject":
+   * the field is found the way a person would (label, placeholder, role), also when it loads late,
+   * sits in a pop-up or an iframe (round 6). scope: the form it should be in, when known.
+   */
+  | { do: "fill"; target: string; value: string; scope?: string }
+  | { do: "select"; target: string; value: string }
+  | { do: "check"; target: string }
+  | { do: "press"; key: string }
+  | { do: "upload"; target: string; files: string[] }
+  | { do: "wait"; ms?: number; text?: string }
+  | { do: "see"; text: string }
+  /** After opening the phone menu: wait for its animation, then look for the text in the whole open menu (drawer, overlay, accessibility tree), any case. */
+  | { do: "menu-has"; text: string }
+  | { do: "not-see"; text: string }
+  | { do: "url-has"; text: string }
+  | { do: "hidden"; target: string }
+  | { do: "download"; target: string; expect?: OutputExpectation }
+  | { do: "screenshot"; label?: string }
+  /** The page that is open now answered without an error and is not a "page not found" screen. */
+  | { do: "page-ok" }
+  /** Switch to a phone-sized screen (390 x 844) and load the page again. */
+  | { do: "phone" }
+  /** Round 7: the browser loses its connection (until "online"). */
+  | { do: "offline" }
+  | { do: "online" }
+  /**
+   * Round 7: from now on, the site's own sends (POST, PUT...) get a made-up "500 server error" in
+   * the browser. Nothing reaches the site: it is how a tester sees the page handle a server failure.
+   */
+  | { do: "server-error" }
+  /** Something a person can see: a field, a button (a CSS selector or plain words). */
+  | { do: "visible"; target: string; label?: string }
+  /**
+   * Round 7: signed out, this signed-in page must ask for the sign-in (a sign-in form, a sign-in
+   * address, or 401/403), not show the page. heading: the page's heading when signed in.
+   */
+  | { do: "needs-login"; heading?: string }
+  /** Round 7: go on only when the form marks this field as required; otherwise the case is skipped. */
+  | { do: "if-required"; target: string; scope?: string };
+
+/** What the output file must be like. */
+export interface OutputExpectation {
+  /** "pdf", "png", "jpg", "zip", "docx"... (checked from the file's own bytes, not its name). */
+  type?: string;
+  pages?: number;
+  /** For an image-to-PDF tool: the colours of the uploaded pictures, in order, one per page. */
+  pageColours?: [number, number, number][];
+  minBytes?: number;
+  maxBytes?: number;
+  /** Must be smaller than this many bytes (a compressor). */
+  smallerThan?: number;
+  /** Each page must have something on it. */
+  noBlankPages?: boolean;
+}
+
+export type CaseKind =
+  | "upload-convert"
+  | "upload-wrong-type"
+  | "upload-nothing"
+  | "upload-several"
+  | "login"
+  | "login-wrong-password"
+  | "logout"
+  | "forgot-password"
+  | "signup-validation"
+  | "contact-validation"
+  | "contact-submit"
+  | "contact-spam"
+  | "newsletter"
+  | "search"
+  | "search-nothing"
+  | "filters-sort"
+  | "pagination"
+  | "cart-checkout"
+  | "cookie-banner"
+  | "chat-widget"
+  | "modal"
+  | "form-formats"
+  | "book-meeting"
+  | "main-menu"
+  | "ai-goal"
+  /** Round 7 (Lucky): tasks after signing in, per feature. */
+  | "open-record"
+  | "signed-out-blocked"
+  | "role-access"
+  | "create-edit-delete"
+  | "forgot-password-link"
+  /** Round 7: the owner's requirements, each with its expected result. */
+  | "requirement"
+  /** Round 7: form combinations and error handling. */
+  | "form-combos"
+  | "form-offline"
+  | "form-server-error"
+  | "email-arrives";
+
+export interface TestCase {
+  id: string;
+  kind: CaseKind;
+  title: string;
+  /** Why a tester would run it, from what was found ("The page has an upload form"). */
+  why: string;
+  /** Where it starts. */
+  url: string;
+  steps: Action[];
+  /** In plain words, what should happen. */
+  expected: string;
+  severity: Severity;
+  /** Written by the AI planner, or by GLV's built-in flow rules. */
+  by: "ai" | "rules";
+  /** For an AI goal case: the goal and step budget the explorer works with. */
+  goal?: string;
+  budget?: number;
+  /** It sends a form or changes data: only with "Send forms" on (test site or own site). */
+  sends?: boolean;
+  /** Round 7: runs in the signed-in browser (the sign-in proven in this test). */
+  signedIn?: boolean;
+  /** Round 7: a requirement's result comes from these cases (search, sign-in, upload...). */
+  linked?: CaseKind[];
+  /**
+   * Test mode (safe mode on a live site): the form is filled with real-looking details and sent,
+   * but the request is stopped in the browser, so no enquiry reaches the site. What can be checked
+   * is that the form takes the details and tries to send them.
+   */
+  testMode?: boolean;
+}
+
+export interface StepRecord {
+  n: number;
+  /** What was done, in plain words. */
+  text: string;
+  ok: boolean;
+  ms: number;
+  /** Screenshot file after the step. */
+  screenshot?: string;
+  error?: string;
+  /** For an AI step: what the tester was thinking. */
+  thought?: string;
+  url?: string;
+}
+
+export interface OutputCheck {
+  /** The file as it was downloaded (in the artifacts folder). */
+  file: string;
+  name: string;
+  bytes: number;
+  type: string;
+  pages?: number;
+  pageSizes?: string[];
+  /** One line per check: "4 pages, as uploaded" / "Page 2 is blank". */
+  checks: { ok: boolean; text: string }[];
+  /** Pictures of the output's pages (page-by-page preview). */
+  previews?: string[];
+}
+
+export type CaseStatus = "passed" | "failed" | "blocked" | "skipped";
+
+export interface CaseResult {
+  id: string;
+  kind: CaseKind;
+  title: string;
+  url: string;
+  why: string;
+  expected: string;
+  actual: string;
+  status: CaseStatus;
+  severity: Severity;
+  by: "ai" | "rules";
+  steps: StepRecord[];
+  outputs: OutputCheck[];
+  consoleErrors: string[];
+  failedRequests: string[];
+  /** The network log of the case (HAR), in the artifacts folder. */
+  har?: string;
+  /** The page's accessibility tree at the end of the case. */
+  tree?: string;
+  /** Tracking events seen during the case (GA4 page_view, Meta Lead...). */
+  tracking?: string[];
+  /** How many times it ran and failed (a failure is re-run to rule out a one-off). */
+  tries: number;
+  failures: number;
+  confidence: "high" | "medium" | "low";
+  ms: number;
+  /** Why it was blocked or skipped (safe mode, no login given...). */
+  note?: string;
+  /** How a second, different method confirmed the failure (round 6: needed for a High or Critical). */
+  confirmedBy?: string;
+  /** Round 7: a requirement's result came from these cases (their own bug is reported once, by them). */
+  linkedTo?: string[];
+}
+
+/** An AI or rules opinion of how a page looks and reads, like a person seeing it for the first time. */
+export interface PageReview {
+  url: string;
+  by: "ai" | "rules";
+  looksBroken: boolean;
+  purposeClear: boolean | null;
+  ctaObvious: boolean | null;
+  navClear: boolean | null;
+  trust: { contact: boolean; about: boolean; reviews: boolean; policies: boolean };
+  issues: { title: string; severity: Severity; why: string; fix: string }[];
+  /** One sentence, the way a first-time visitor would put it. */
+  firstImpression: string;
+}
+
+export interface TesterReport {
+  version: 1;
+  startedAt: string;
+  finishedAt: string;
+  site: SiteMap;
+  brain: string;
+  cases: CaseResult[];
+  reviews: PageReview[];
+  /** Compared with the last AI test of the same project. */
+  changes?: { newFailures: string[]; nowPassing: string[]; stillFailing: string[] };
+  safeMode: boolean;
+  notes: string[];
+  /** Round 7: who wrote the exploratory agent's goals: the tester, or the tool itself. */
+  goalsBy?: "you" | "tool";
+  /** Round 7: the project is a test copy: data was created, changed and deleted, then cleaned up. */
+  testCopy?: boolean;
+  /** Round 7: what the test made on a test copy and could not remove: clean these up by hand. */
+  leftovers?: string[];
+  /** Round 7: the sign-in this test used (proven in this run), or why it failed. */
+  signIn?: { ok: boolean; how?: string; error?: string; pages?: number };
+}

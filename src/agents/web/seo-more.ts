@@ -39,6 +39,11 @@ async function localSeoFindings({ browser, origin, pages, log }: SiteContext): P
     log("Local SEO: no page could be read");
     return out;
   }
+  // Not a business with a physical place (no address, map, business profile or LocalBusiness data): not applicable.
+  if (!anyAddress && !hasMap && !hasGbp && !hasLocalBusiness) {
+    log("Local SEO: not applicable (no physical address on the site)");
+    return out;
+  }
   if (!hasLocalBusiness) add("seo:no-localbusiness-schema", "medium", "No LocalBusiness schema", "A business with a physical place should add LocalBusiness JSON-LD (name, address, phone, opening hours, geo) so Google and maps show it correctly and it can appear in the local pack.", naps[0].url);
   const phoneSets = naps.filter((n) => n.phones.length).map((n) => n.phones[0]);
   const distinct = new Set(phoneSets);

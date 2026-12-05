@@ -146,6 +146,20 @@ const SECRET_KEYS = /^(password|passwd|pwd|pass|password_?hash|hashed_?password|
 const TOKEN_KEYS = /^(api_?key|access_?token|refresh_?token|auth_?token|session_?token|bearer)$/i;
 const EMAIL = /[\w.+-]+@[\w-]+\.[\w.-]{2,}/g;
 /** Calls whose answers are public by nature (settings for the screen, translations...). */
+/**
+ * Round 7 (Lucky): stylesheets, scripts, pictures and fonts are public by design (the app's own
+ * /attendance-rules.css was reported as "answers the same with no login"). Never compared.
+ */
+export const STATIC_FILE = /\.(css|js|mjs|cjs|map|png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|mp4|webm|mp3|ogg|wav|pdf|txt|xml)$/i;
+export const STATIC_TYPE = /^(text\/css|(application|text)\/(x-)?javascript|application\/ecmascript|image\/|font\/|application\/(font|x-font)|audio\/|video\/)/i;
+export const isStaticCall = (c: { url: string; type?: string }) => {
+  try {
+    return STATIC_FILE.test(new URL(c.url).pathname) || STATIC_TYPE.test(c.type ?? "");
+  } catch {
+    return false;
+  }
+};
+
 const PUBLIC_CALL = /\/(config|settings\/public|i18n|locales?|translations?|lang|health|status|version|csrf|csrf-token|sanctum\/csrf-cookie|manifest|countries|currencies|timezones|static)\b/i;
 
 interface Seen {
@@ -326,7 +340,7 @@ export const appCallsAgent: SiteAgent = {
 
     // The same calls with no login: a stranger's view. POST calls that only read (GraphQL queries,
     // Odoo reads) are sent again with the same question.
-    const replay = calls.filter((c) => (c.method === "GET" || c.request) && c.status >= 200 && c.status < 300 && c.body && !PUBLIC_CALL.test(new URL(c.url).pathname)).slice(0, 40);
+    const replay = calls.filter((c) => (c.method === "GET" || c.request) && c.status >= 200 && c.status < 300 && c.body && !PUBLIC_CALL.test(new URL(c.url).pathname) && !isStaticCall(c)).slice(0, 40);
     const graphql = [...new Set(calls.filter((c) => c.read?.startsWith("GraphQL")).map((c) => c.url))].slice(0, 2);
     if (replay.length || graphql.length) {
       log(`Calling ${replay.length} app calls again without the login`);

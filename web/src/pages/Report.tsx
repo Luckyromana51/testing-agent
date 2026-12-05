@@ -15,6 +15,10 @@ import { Inspect, VisualCompare } from "./Inspect.tsx";
 import { is17802Clause, is17802Report, wcagReport, type CriterionStatus } from "../../../src/wcag.ts";
 import { handbookReport, type HandbookStatus } from "../../../src/handbook.ts";
 import { setView, useSimple } from "../view.ts";
+import { plainSummary, topFixes } from "../../../src/priority.ts";
+import { checkOutcomes, classifyReason, ranLine } from "../../../src/outcomes.ts";
+import { BugsTab } from "./BugsTab.tsx";
+import { HumanTab } from "./HumanTab.tsx";
 
 /** Products tested in a browser, which can be watched live. */
 const BROWSER_PRODUCTS = new Set(["website", "webapp", "saas", "crm", "ecommerce"]);
@@ -58,7 +62,7 @@ export function Report({ id }: { id: string }) {
   );
   const [actionError, setError] = useState("");
   const simple = useSimple();
-  const [tab, setTab] = useState<"summary" | "issues" | "pages" | "api" | "app" | "journeys" | "visual" | "wcag" | "types" | "cookies" | "changes" | "seo" | "agents" | "tools">("summary");
+  const [tab, setTab] = useState<"summary" | "bugs" | "issues" | "human" | "pages" | "api" | "app" | "journeys" | "visual" | "wcag" | "types" | "cookies" | "changes" | "seo" | "agents" | "tools">("summary");
   const error = loadError || actionError;
   // Simple view hides the detail tabs; one that was open goes back to "Fix first".
   useEffect(() => {
@@ -116,8 +120,20 @@ export function Report({ id }: { id: string }) {
             <summary className="btn ghost">Download</summary>
             <div className="download-list">
               <a href={`/api/runs/${run.id}/report.pdf`} download>
-                <strong>PDF report</strong>
-                <span className="muted small">For the client: scores, major issues with fixes, WCAG table, cookies</span>
+                <strong>PDF report (short)</strong>
+                <span className="muted small">For the client, about 3 pages: score, bugs by severity, top 5 fixes, Critical/High in detail, Medium/Low table</span>
+              </a>
+              <a href={`/api/runs/${run.id}/appendix.pdf`} download>
+                <strong>Appendix PDF</strong>
+                <span className="muted small">The long tables: testing types, WCAG 2.2, cookies, journeys, every check's result</span>
+              </a>
+              <a href={`/api/runs/${run.id}/bugs.csv`} download>
+                <strong>Bugs as CSV</strong>
+                <span className="muted small">Import into Jira or Linear: title, description with steps, priority, labels</span>
+              </a>
+              <a href={`/api/runs/${run.id}/bugs.json`} download>
+                <strong>Bugs as JSON</strong>
+                <span className="muted small">The same bug list for scripts and other trackers</span>
               </a>
               <a href={`/api/runs/${run.id}/report.html`} target="_blank" rel="noreferrer">
                 <strong>Printable page</strong>
@@ -221,33 +237,48 @@ export function Report({ id }: { id: string }) {
   const major = groups.filter((g) => isMajor(g.severity));
   const unit = unitOf(run);
   const notTested = result.notTested ?? {};
+  // Older tests listed checks that do not fit the site here too; only real "could not test" ones make a test incomplete.
+  const incomplete = (result.incomplete ?? []).filter((n) => classifyReason(n) === "could-not-test");
   const categories = (Object.keys(CATEGORY_LABEL) as Category[]).filter((c) => result.scores[c] !== undefined || c in notTested);
+  const hasHuman = (result.tools ?? []).some((t) => t.id === "ai-tester" && t.status === "done");
   const untestedIn = (c: Category) => (result.agentStats ?? []).filter((s) => s.category === c && s.untested).length;
   return (
     <div className="page run">
       {header}
+      {result.signIn && !result.signIn.ok && (
+        <section className="card signin-failed" role="alert">
+          <b>Sign-in failed: signed-in checks not run.</b> {result.signIn.error}
+          <div className="small">Only the public pages were tested. The signed-in pages, screens and checks are "Could not test", and the score is partial. Check the saved login on the project page and press "Test login".</div>
+        </section>
+      )}
       <ControlCard run={run} />
 
-      {run.diff && (
+      {run.siteSince ? (
         <div className="diff-banner">
-          <span className="diff-label">Compared with the last test</span>
-          <span className="diff-new">{run.diff.new - (run.diff.firstChecked ?? 0)} new</span>
-          {(run.diff.firstChecked ?? 0) > 0 && (
-            <span className="muted" title="Found by a check that could not run or finish in the test before, so they are new to the board, not new on the site">
-              {run.diff.firstChecked} checked for the first time
-            </span>
-          )}
-          <span className="diff-fixed">{run.diff.fixed} fixed and verified</span>
-          <span className="diff-reopened">{run.diff.reopened} came back</span>
-          <a href={`#/issues?project=${run.projectId}`}>{plural(run.diff.open, "open issue")} on the board →</a>
+          <span className="diff-label">Compared with the last test of this site (by bug ID)</span>
+          <span className="diff-new">{run.siteSince.new} new</span>
+          <span className="muted">{run.siteSince.still} still open</span>
+          <span className="diff-reopened">{run.siteSince.cameBack} came back</span>
+          <span className="diff-fixed" title="Not found in 2 tests in a row that opened its page">{run.siteSince.fixed} fixed</span>
+          {Boolean(run.siteSince.notFound) && <span className="muted" title="Not found in this test only: it counts as fixed if the next test agrees">{run.siteSince.notFound} not found this time</span>}
+          {Boolean(run.siteSince.notRetested) && <span className="muted" title="This test did not open their pages or run their checks">{run.siteSince.notRetested} not re-tested</span>}
+          {Boolean(run.siteSince.falseAlarms) && <span className="muted" title="Marked as a false alarm by your team">{run.siteSince.falseAlarms} removed</span>}
+          {run.diff && <a href={`#/issues?project=${run.projectId}`}>{plural(run.diff.open, "open issue")} on the board →</a>}
         </div>
+      ) : (
+        run.status === "done" && (
+          <div className="diff-banner">
+            <span className="diff-label">First test of this site</span>
+            {run.diff && <a href={`#/issues?project=${run.projectId}`}>{plural(run.diff.open, "open issue")} on the board →</a>}
+          </div>
+        )
       )}
 
-      {result.incomplete && result.incomplete.length > 0 && (
+      {incomplete.length > 0 && (
         <section className="card incomplete-card">
-          <div className="incomplete-title">Incomplete test: {plural(result.incomplete.length, "check")} could not run</div>
+          <div className="incomplete-title">Incomplete test: {plural(incomplete.length, "check")} could not run</div>
           <ul>
-            {result.incomplete.map((n, i) => (
+            {incomplete.map((n, i) => (
               <li key={i}>{n}</li>
             ))}
           </ul>
@@ -257,10 +288,25 @@ export function Report({ id }: { id: string }) {
         </section>
       )}
 
+      {result.domainShared && (
+        <section className="card muted small">
+          <b>Domain checks ({result.domainShared.count}) are in the {result.domainShared.host} report</b> of {result.domainShared.at.slice(0, 10)}: {result.domainShared.titles.slice(0, 6).join("; ")}. They belong to {result.domainShared.domain} (DNS, email records, lookalike domains, demo hosts), so they are shown once per domain and not counted in this score.{" "}
+          <a href={`#/run/${result.domainShared.runId}`}>Open that report →</a>
+        </section>
+      )}
+
+      <FirstThings run={run} groups={groups} unit={unit} onAll={() => setTab("issues")} />
+
       <section className="scores">
         <div className={`overall ${scoreTone(result.overallScore)}`}>
           <div className="overall-num">{result.overallScore}</div>
-          <div className="overall-label">{result.incomplete?.length ? "Overall score (incomplete)" : "Overall score"}</div>
+          <div className="overall-label">{incomplete.length ? "Overall score (partial)" : "Overall score"}</div>
+          <div className="overall-ran small">{ranLine(checkOutcomes(result).counts)}</div>
+          {result.cap && (
+            <div className="overall-cap small">
+              Score {result.cap.score}, capped to {result.overallScore} because of {result.cap.by.length} verified Critical bug{result.cap.by.length === 1 ? "" : "s"}
+            </div>
+          )}
         </div>
         <div className="score-grid">
           {categories.map((c) => {
@@ -313,9 +359,17 @@ export function Report({ id }: { id: string }) {
         <button className={tab === "summary" ? "active" : ""} onClick={() => setTab("summary")}>
           Fix first {major.length > 0 && <span className="tab-count bad">{major.length}</span>}
         </button>
-        <button className={tab === "issues" ? "active" : ""} onClick={() => setTab("issues")}>
-          All issues ({groups.length})
+        <button className={tab === "bugs" ? "active" : ""} onClick={() => setTab("bugs")}>
+          Bug list
         </button>
+        <button className={tab === "issues" ? "active" : ""} onClick={() => setTab("issues")}>
+          All issues ({groups.filter((g) => g.severity !== "info").length})
+        </button>
+        {hasHuman && (
+          <button className={tab === "human" ? "active" : ""} onClick={() => setTab("human")}>
+            Tested like a human
+          </button>
+        )}
         {result.api && (
           <button className={tab === "api" ? "active" : ""} onClick={() => setTab("api")}>
             API ({result.api.calls.length} calls)
@@ -326,7 +380,7 @@ export function Report({ id }: { id: string }) {
             {unit.tab} ({result.pages.length})
           </button>
         )}
-        {(result.screens?.length || result.access || result.calls?.length) && (
+        {(result.screens?.length || result.access || result.calls?.length) && result.signIn?.ok !== false && (
           <button className={tab === "app" ? "active" : ""} onClick={() => setTab("app")}>
             Signed-in app ({result.screens?.length ?? 0} screens)
           </button>
@@ -399,7 +453,7 @@ export function Report({ id }: { id: string }) {
               <div className="card good-card">Nothing critical or high was found. The other issues are in All issues, and are polish.</div>
             )}
             {major.map((g) => (
-              <MajorCard key={g.key} g={g} unit={unit.many} />
+              <MajorCard key={g.key} g={g} unit={unit.many} runId={run.id} />
             ))}
             {groups.length > major.length && (
               <button className="btn ghost see-all" onClick={() => setTab("issues")}>
@@ -410,7 +464,9 @@ export function Report({ id }: { id: string }) {
           <AiPanel run={run} />
         </>
       )}
-      {tab === "issues" && <IssueList groups={groups} categories={categories} unit={unit.many} />}
+      {tab === "issues" && <IssueList groups={groups} categories={categories} unit={unit.many} runId={run.id} />}
+      {tab === "bugs" && <BugsTab runId={run.id} hasProject={!!run.projectId} />}
+      {tab === "human" && <HumanTab runId={run.id} />}
       {tab === "pages" && <Pages run={run} onRunChange={reload} />}
       {tab === "api" && <ApiReport run={run} onRunChange={reload} />}
       {tab === "app" && <AppReport result={result} />}
@@ -427,7 +483,108 @@ export function Report({ id }: { id: string }) {
   );
 }
 
-function MajorCard({ g, unit }: { g: IssueGroup; unit: string }) {
+/** The first thing on the report: what it means in plain words, and the five fixes to do first. */
+function FirstThings({ run, groups, unit, onAll }: { run: Run; groups: IssueGroup[]; unit: { one: string; many: string }; onAll: () => void }) {
+  const result = run.result!;
+  const top = topFixes(groups, 5);
+  return (
+    <section className="card first-things">
+      <div className="first-summary">
+        <div className="eyebrow">In short</div>
+        <p>{run.ai?.summary ?? plainSummary(result, unit.one)}</p>
+      </div>
+      <div className="top-fixes">
+        <div className="top-fixes-head">
+          <h2 className="section-title">{top.length ? `Fix these ${top.length === 1 ? "first" : `${top.length} first`}` : "Nothing urgent to fix"}</h2>
+          {groups.length > top.length && (
+            <button className="btn ghost small" onClick={onAll}>
+              All {groups.length} issues →
+            </button>
+          )}
+        </div>
+        {top.length === 0 && <p className="muted">No critical, high, medium or low issues were found.</p>}
+        <ol className="top-fix-list">
+          {top.map((t) => (
+            <li key={t.group.key} className={`top-fix sev-border-${t.group.severity}`}>
+              <div className="top-fix-title">
+                <strong>{t.group.first.title}</strong>
+              </div>
+              <div className="muted small">
+                <Sev s={t.group.severity} /> {CATEGORY_LABEL[t.group.first.category]} ·{" "}
+                {t.group.pages.length > 1 ? `on ${t.group.pages.length} ${unit.many}` : pathOf(t.group.first.pageUrl)}
+                {t.group.first.confidence && ` · ${t.group.first.confidence} confidence`}
+                {t.group.first.reproduced && t.group.first.reproduced.tries > 1 && ` (failed ${t.group.first.reproduced.failed} of ${t.group.first.reproduced.tries} tries)`}
+              </div>
+              <div className="top-fix-why">{t.why}</div>
+            </li>
+          ))}
+        </ol>
+      </div>
+    </section>
+  );
+}
+
+/** The proof a human tester attaches: steps, expected vs actual, screenshot, output files, confidence. */
+function Evidence({ f, runId }: { f: Finding; runId: string }) {
+  if (!f.steps?.length && !f.expected && !f.screenshot && !f.files?.length) return null;
+  return (
+    <div className="evidence-box">
+      {f.steps && f.steps.length > 0 && (
+        <div>
+          <div className="stat-label">Steps to reproduce</div>
+          <ol className="evidence-steps">
+            {f.steps.map((s, i) => (
+              <li key={i}>{s}</li>
+            ))}
+          </ol>
+        </div>
+      )}
+      {(f.expected || f.actual) && (
+        <div className="exp-act">
+          {f.expected && (
+            <div>
+              <div className="stat-label">Expected</div>
+              <div>{f.expected}</div>
+            </div>
+          )}
+          {f.actual && (
+            <div>
+              <div className="stat-label">Actual</div>
+              <div className="bad">{f.actual}</div>
+            </div>
+          )}
+        </div>
+      )}
+      <div className="evidence-media">
+        {f.screenshot && (
+          <a href={api.artifact(runId, f.screenshot)} target="_blank" rel="noreferrer">
+            <img src={api.artifact(runId, f.screenshot)} alt="Screenshot when it went wrong" loading="lazy" />
+          </a>
+        )}
+        {f.files && f.files.length > 0 && (
+          <ul className="evidence-files">
+            {f.files.map((x) => (
+              <li key={x.file}>
+                <a href={api.artifact(runId, x.file)} target="_blank" rel="noreferrer" download={/\.(jpe?g|png)$/i.test(x.file) ? undefined : x.file}>
+                  {x.label}
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      {(f.confidence || f.priority) && (
+        <div className="muted small">
+          {f.confidence && `Confidence: ${f.confidence}`}
+          {f.reproduced && f.reproduced.tries > 1 && ` · failed ${f.reproduced.failed} of ${f.reproduced.tries} tries`}
+          {f.confidence === "low" && " · an opinion or a one-off: check it by eye"}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MajorCard({ g, unit, runId }: { g: IssueGroup; unit: string; runId: string }) {
   const [open, setOpen] = useState(false);
   const f = g.first;
   return (
@@ -445,6 +602,7 @@ function MajorCard({ g, unit }: { g: IssueGroup; unit: string }) {
         </button>
       </div>
       <p>{f.detail}</p>
+      <Evidence f={f} runId={runId} />
       <FixBox fix={fixFor(f)} />
       {open && <Occurrences g={g} unit={unit} />}
     </div>
@@ -557,7 +715,7 @@ function AiPanel({ run: initial }: { run: Run }) {
   );
 }
 
-function IssueList({ groups, categories, unit }: { groups: IssueGroup[]; categories: Category[]; unit: string }) {
+function IssueList({ groups, categories, unit, runId }: { groups: IssueGroup[]; categories: Category[]; unit: string; runId: string }) {
   const [cat, setCat] = useState<Category | "all">("all");
   const [minSev, setMinSev] = useState<Severity>("low");
   const [open, setOpen] = useState<string | null>(null);
@@ -617,6 +775,7 @@ function IssueList({ groups, categories, unit }: { groups: IssueGroup[]; categor
               {open === key && (
                 <div className="finding-body">
                   <p>{f.detail}</p>
+                  <Evidence f={f} runId={runId} />
                   <FixBox fix={fixFor(f)} />
                   <Occurrences g={g} unit={unit} />
                 </div>
@@ -907,8 +1066,8 @@ function WcagTab({ run }: { run: Run }) {
   );
 }
 
-const TYPE_TEXT: Record<HandbookStatus, string> = { fails: "Problems found", passes: "Tested, no problems", platform: "Done by the platform", "not-run": "Not run this time", manual: "Needs a person" };
-const TYPE_CLASS: Record<HandbookStatus, string> = { fails: "fails", passes: "passes", platform: "passes", "not-run": "not-tested", manual: "manual" };
+const TYPE_TEXT: Record<HandbookStatus, string> = { fails: "Problems found", passes: "Tested, no problems", platform: "Done by the platform", "not-run": "Could not test this time", "not-connected": "Not connected (optional)", "not-applicable": "Not applicable", off: "Not part of this test", manual: "Needs a person" };
+const TYPE_CLASS: Record<HandbookStatus, string> = { fails: "fails", passes: "passes", platform: "passes", "not-run": "not-tested", "not-connected": "manual", "not-applicable": "manual", off: "manual", manual: "manual" };
 
 /** Every testing type of the testing handbook for this product, with what this test did for it. */
 function TypesTab({ run }: { run: Run }) {
@@ -921,7 +1080,7 @@ function TypesTab({ run }: { run: Run }) {
   return (
     <div>
       <div className="wcag-summary">
-        {(["fails", "passes", "platform", "not-run", "manual"] as HandbookStatus[]).map((st) => (
+        {(["fails", "passes", "platform", "not-run", "not-connected", "not-applicable", "off", "manual"] as HandbookStatus[]).map((st) => (
           <button key={st} className={`card wcag-tile st-${TYPE_CLASS[st]}${show === st ? " active" : ""}`} onClick={() => setShow(show === st ? "all" : st)}>
             <b>{report.counts[st]}</b>
             <span>{TYPE_TEXT[st]}</span>
@@ -929,7 +1088,7 @@ function TypesTab({ run }: { run: Run }) {
         ))}
       </div>
       <p className="muted small">
-        {report.rows.length} testing types of the Software Testing Handbook apply to this kind of product. This test ran {plural(report.checks, "check")}
+        {report.rows.length} testing types apply to this kind of product. This test ran {plural(report.checks, "check")}
         {report.cases > 0 && (
           <>
             {" "}and counted {report.cases.toLocaleString("en-IN")} test cases, {report.casesFailed.toLocaleString("en-IN")} of them failed
@@ -965,8 +1124,9 @@ function TypesTab({ run }: { run: Run }) {
                     </td>
                     <td className="small">
                       {r.problems.length > 0 && <div>{r.problems.join(" · ")}</div>}
+                      {r.proof && <div>{r.proof}</div>}
                       {r.ranBy.length > 0 && <div className="muted">Checked by: {r.ranBy.join(", ")}</div>}
-                      {r.status !== "fails" && r.status !== "passes" && <div className="muted">{r.platform ?? r.manual ?? "Its checks are turned off for this test."}</div>}
+                      {!r.proof && r.status !== "fails" && r.status !== "passes" && <div className="muted">{r.platform ?? r.manual ?? "Its checks are turned off for this test."}</div>}
                     </td>
                   </tr>
                 ))}

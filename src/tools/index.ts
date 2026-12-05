@@ -1,3 +1,4 @@
+import { aiTesterTool } from "./ai-tester.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { CONNECTION_TOOLS } from "../connections/tools.js";
 import path from "node:path";
@@ -5,7 +6,10 @@ import { checkProof, hasPermission, permitFor, PERMISSION_KINDS, type Permission
 import { moduleOn, MODULES } from "../modules.js";
 import { finding } from "../runner/finding.js";
 import { scoreFindings } from "../runner/score.js";
-import type { AgentStat, AppJourney, Category, Finding, Login, ProductType, ProjectTarget, ScanResult } from "../types.js";
+import { gateSevere, splitManual } from "../manual-checks.js";
+import type { ConnectionKind } from "../connections/types.js";
+import { onByDefault } from "./defaults.js";
+import type { AgentStat, AppJourney, Category, Finding, Login, ProductType, ProjectTarget, RoleLogin, ScanResult } from "../types.js";
 import { redact } from "../vault.js";
 import { byoTool } from "./byo.js";
 import { gitleaksTool } from "./gitleaks.js";
@@ -70,7 +74,8 @@ export type { ToolChoice, ToolInfo, ToolStat } from "./types.js";
 
 /** Every outside tool the platform can run, in the order of their tabs. Add new tools here. */
 export const TOOLS: Tool[] = [
-  // Websites and web apps
+  // Websites and web apps. The AI tester first: it tests what the product does, like a person.
+  aiTesterTool,
   lighthouseTool,
   vnuTool,
   zapTool,
@@ -276,12 +281,35 @@ export function cleanChoices(product: ProductType, input: unknown, permissions?:
  * The tools a test runs when the tester did not choose: every safe tool for the product that is
  * installed. DEFAULT_TOOLS=none in .env turns this off (the tool tabs still work).
  */
-export async function defaultChoices(product: ProductType): Promise<ToolChoice[]> {
+export async function defaultChoices(product: ProductType, connections: ConnectionKind[] = []): Promise<ToolChoice[]> {
   if (process.env.DEFAULT_TOOLS === "none") return [];
   const status = await toolStatus();
   return toolsFor(product)
-    .filter((t) => t.safety === "safe" && !t.needsMac && !t.needsDevice && !t.needsConnection && status[t.id] === null && !t.manual && !(t.options ?? []).some((o) => o.required))
+    .filter((t) => onByDefault(t, product, { ready: status[t.id] === null, connections }))
     .map((t) => ({ id: t.id }));
+}
+
+/**
+ * The tools a test really runs (Lucky, December 2026): only those for the project's type; a check
+ * that reads a client system only when the project has that connection, and then by itself, even
+ * when the saved list does not name it (its connection's "checks" switch turns it off).
+ */
+export function fitChoices(product: ProductType, choices: ToolChoice[], connections: { kind: ConnectionKind; checks: boolean }[]): { choices: ToolChoice[]; dropped: string[] } {
+  const kinds = connections.map((c) => c.kind);
+  const dropped: string[] = [];
+  const out: ToolChoice[] = [];
+  for (const c of choices) {
+    const t = toolById(c.id);
+    if (!t) continue;
+    if (!t.products.includes(product) || (t.needsConnection && !kinds.includes(t.needsConnection))) dropped.push(t.name);
+    else out.push(c);
+  }
+  for (const c of connections.filter((x) => x.checks)) {
+    for (const t of TOOLS.filter((x) => x.needsConnection === c.kind && onByDefault(x, product, { ready: true, connections: [c.kind] }))) {
+      if (!out.some((x) => x.id === t.id)) out.push({ id: t.id });
+    }
+  }
+  return { choices: out, dropped };
 }
 
 export interface ToolRunInput {
@@ -290,6 +318,12 @@ export interface ToolRunInput {
   choices: ToolChoice[];
   /** Cookie header of the signed-in session, when the test signed in. */
   cookie?: string;
+  /** Round 7: the signed-in browser state (cookies and local storage), proven in this run. */
+  storageState?: unknown;
+  /** Round 7: the project's other accounts (roles), for tools that check what each role can open. */
+  roles?: RoleLogin[];
+  /** Round 7: the test mailbox (Mailpit) address, for tools that read the emails a site sends. */
+  mailUrl?: string;
   /** The project's saved login, for tools that use it (API keys for Schemathesis, a Git token for history). */
   login?: Login;
   /** Secrets to hide from every tool's findings and reports. */
@@ -470,7 +504,10 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
             startUrl: place.startUrl,
             urls: place.urls,
             ...(input.cookie && tool.signedIn === "uses-login" ? { cookie: input.cookie } : {}),
+            ...(input.storageState && tool.signedIn === "uses-login" ? { storageState: input.storageState } : {}),
             ...(input.login && tool.signedIn === "uses-login" ? { login: input.login } : {}),
+            ...(input.roles?.length && tool.signedIn === "uses-login" ? { roles: input.roles } : {}),
+            ...(input.mailUrl ? { mailUrl: input.mailUrl } : {}),
             ...(sourceDir ? { sourceDir } : {}),
             ...(specFile ? { specFile } : {}),
             ...(permit && typeof permit !== "string" ? { permit: permit.ctx } : {}),
@@ -523,6 +560,8 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
         ...(out.tested ? { tested: out.tested } : {}),
         ...(out.checked ? { checked: out.checked } : {}),
         ...(out.table ? { table: out.table } : {}),
+        ...(out.types?.length ? { types: out.types } : {}),
+        ...(out.tasks?.length ? { tasks: out.tasks } : {}),
       });
       log(`${tool.name}: ${stat.findings} findings${merged ? `, ${merged} already found by the platform's checks` : ""}`);
     } else {
@@ -548,15 +587,23 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
   const ownCategories = input.choices.map((c) => toolById(c.id)).filter((t): t is Tool => Boolean(t?.ownCategory)).map((t) => t.category);
   const categories = [...new Set([...Object.keys(result.scores), ...Object.keys(result.notTested ?? {}), ...ownCategories])] as Category[];
   const findings = [...own, ...added.filter((f) => categories.includes(f.category))];
+  // Round 6: the AI tester's High and Critical need a second, different method too; what it could not
+  // do or confirm goes to "Needs manual check" with the scan's own items.
+  gateSevere(findings, (f) => f.agent === "tool.ai-tester");
+  const manual = [...(result.manual ?? []), ...splitManual(findings)];
   const agentStats = [...(result.agentStats ?? []), ...stats];
   const { notTested, incomplete, ...score } = scoreFindings(findings, result.pages.length, categories, agentStats);
-  const { notTested: _n, incomplete: _i, ...rest } = result;
+  const { notTested: _n, incomplete: _i, cap: _c, manual: _m, ...rest } = result;
   return {
     ...rest,
     findings,
+    ...(manual.length ? { manual } : {}),
     ...score,
     ...(notTested ? { notTested } : {}),
-    ...(incomplete ? { incomplete } : {}),
+    // Round 7: a failed sign-in keeps the score partial, whatever the tools did.
+    ...(incomplete || (result.signIn && !result.signIn.ok)
+      ? { incomplete: [...(result.signIn && !result.signIn.ok ? [`Sign-in failed: signed-in checks not run. ${result.signIn.error ?? ""}`.trim()] : []), ...(incomplete ?? [])] }
+      : {}),
     agentStats,
     tools,
     finishedAt: new Date().toISOString(),

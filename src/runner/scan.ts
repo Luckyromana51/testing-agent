@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
+import { isInfraCookie } from "../infra-noise.js";
 import path from "node:path";
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page, type Response } from "playwright";
 import { agentsFor, WEB_AGENTS } from "../agents/registry.js";
@@ -21,8 +23,12 @@ import { exploreApp } from "../app/explore.js";
 import { chosenSystem, detectSystem, profileOf } from "../app/systems.js";
 import type { RoleSession } from "./journeys.js";
 import { categoriesFor } from "../products.js";
-import { isCrawlable, normaliseUrl, siteOf } from "./urls.js";
+import { isCrawlable, isDemoPath, normaliseUrl, sameSite, siteOf } from "./urls.js";
 import { scoreFindings } from "./score.js";
+import { recheckSpeed } from "../agents/web/speed.js";
+import { bugPictures } from "../agents/web/shot.js";
+import { confirmAlone, recheckSevere } from "./recheck.js";
+import { couldNotAct, gateSevere, splitManual, toManual } from "../manual-checks.js";
 import { addressAllowed, controlScope, globMatch, NETWORKS, type RunControl } from "../control.js";
 
 export { isCrawlable, normaliseUrl } from "./urls.js";
@@ -32,6 +38,31 @@ const MOBILE = { width: 390, height: 844 };
 /** An iPad Air held upright. */
 export const TABLET = { width: 820, height: 1180 };
 const RETRY_STATUSES = [429, 502, 503, 504];
+
+/**
+ * Was the test browser stopped by a firewall or bot check, not by a broken page? Opens the page
+ * again "by hand" (a plain request, not the browser) and looks for Cloudflare, Sucuri, Akamai and
+ * captcha challenge pages. A page behind one is "Could not test", never "Page failed to load".
+ */
+export async function blockedBy(context: BrowserContext, url: string): Promise<string | null> {
+  const res = await context.request.get(url, { timeout: 20_000, failOnStatusCode: false, maxRedirects: 5 }).catch(() => null);
+  if (!res) return null;
+  const h = res.headers();
+  const body = (await res.text().catch(() => "")).slice(0, 20_000);
+  return blockReason(res.status(), h, body);
+}
+
+/** Pure, for tests: the firewall that answered, from the status, headers and page. */
+export function blockReason(status: number, h: Record<string, string>, body: string): string | null {
+  if (h["cf-mitigated"] === "challenge" || /cf-chl|challenge-platform|Just a moment\.\.\.|Attention Required! \| Cloudflare/i.test(body))
+    return "Cloudflare showed a bot check to the test browser";
+  if (status >= 400 && /cloudflare/i.test(h["server"] ?? "") && (status === 403 || status === 503 || status === 429)) return `Cloudflare refused the test browser (HTTP ${status})`;
+  if (/sucuri/i.test(h["server"] ?? "") || h["x-sucuri-block"] || /Sucuri WebSite Firewall - Access Denied/i.test(body)) return "The Sucuri firewall blocked the test browser";
+  if (status === 403 && /AkamaiGHost/i.test(h["server"] ?? "")) return "Akamai blocked the test browser";
+  if (/g-recaptcha|h-captcha|hcaptcha\.com\/1\/api|captcha-delivery\.com|px-captcha|Request unsuccessful\. Incapsula/i.test(body) && (status >= 400 || body.length < 6000))
+    return "A captcha or bot check stopped the test browser";
+  return null;
+}
 /** More pages at once than this does not make a test faster: the site and the server become the limit. */
 export const MAX_PARALLEL = 16;
 
@@ -96,6 +127,16 @@ class AgentRunner {
       .filter((a) => skip(a))
       .map((a) => ({ id: a.id, name: a.name, findings: 0, ms: 0, errors: 0, category: a.category, runs: 0, skipped: skip(a) }));
     for (const a of this.agents) this.stats.set(a.id, { id: a.id, name: a.name, findings: 0, ms: 0, errors: 0, category: a.category, runs: 0 });
+  }
+
+  /**
+   * The sign-in failed (Round 7): the checks that need it do not run, and say "Could not test
+   * (sign-in failed)", which makes the score partial.
+   */
+  signInFailed(why: string): void {
+    const need = this.agents.filter((a) => a.needsLogin);
+    this.agents = this.agents.filter((a) => !a.needsLogin);
+    for (const a of need) this.notTested.set(a.id, `Could not test (sign-in failed): ${why.slice(0, 200)}`);
   }
 
   /** Every agent's numbers. An agent that failed everywhere it ran, or never got to run, is "not tested". */
@@ -279,6 +320,8 @@ interface PageOutcome {
   links: string[];
   /** The site answered 429 Too Many Requests: test fewer pages at once. */
   throttled: boolean;
+  /** The link sent the browser to another site (a "Sign in with..." page): not tested, left out. */
+  offSite?: string;
 }
 
 /** Runs one task at a time, in the order asked. */
@@ -347,6 +390,10 @@ async function scanPage(
     artifactsDir: opts.artifactsDir,
   });
   const runAgent = async (agent: PageAgent) => {
+    // A text or data file the crawl opened (security.txt, robots.txt, a JSON feed) is not a web
+    // page: title, language and viewport checks do not apply to it.
+    const type = res?.headers()["content-type"] ?? "";
+    if (type && !/html|xhtml/i.test(type)) return [];
     busy.add(agent.name);
     show("Checking");
     const at = inspector?.now() ?? 0;
@@ -371,8 +418,31 @@ async function scanPage(
     const isErrorPage = (result.status ?? 0) >= 400 || Boolean(result.error);
     const agents = runner.pageAgents(stage).filter((a) => !(a.skipErrorPages && isErrorPage));
     const together = await Promise.all(agents.filter((a) => !a.interacts).map(runAgent));
-    findings.push(...together.flat());
-    for (const agent of agents.filter((a) => a.interacts)) findings.push(...(await runAgent(agent)));
+    const found = together.flat();
+    for (const agent of agents.filter((a) => a.interacts)) found.push(...(await runAgent(agent)));
+    // A High or Critical from a page check is tested again first: on a fresh copy of the page, and
+    // after closing pop-ups. One a pop-up caused is dropped; one that does not come back goes to
+    // "Needs manual check" (never a bug, never in the score).
+    if (found.some((f) => f.severity === "high" || f.severity === "critical")) {
+      show("Testing the serious problems again");
+      await recheckSevere({
+        page,
+        url,
+        found,
+        agents,
+        ctx,
+        site,
+        prepare: async (p) => {
+          await p.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => {});
+          await waitForFonts(p);
+          await settleLayout(p);
+        },
+        log: (m) => codeFeed.step(m, { ok: true }),
+      }).catch(() => {});
+    }
+    // The size each bug was seen at, and a picture of the bug itself with the problem outlined.
+    await bugPictures(page, found, { stage, index, dir: opts.artifactsDir, site }).catch(() => {});
+    findings.push(...found);
   };
 
   const saveInspect = async () => {
@@ -408,7 +478,13 @@ async function scanPage(
           throw err;
         }
       });
-    res = await open();
+    // Check twice before reporting: a page that does not open is opened once more first.
+    res = await open().catch(async (e) => {
+      show(`${url} did not open (${(e as Error).message.split("\n")[0]}): trying once more`);
+      await sleep(2000);
+      for (const list of Object.values(signals)) list.length = 0;
+      return open();
+    });
     for (let attempt = 0; attempt < (control.retries ?? 1) && res && RETRY_STATUSES.includes(res.status()); attempt++) {
       // Usually rate limiting or a brief hiccup, not a broken page: wait, then look again.
       throttled ||= res.status() === 429;
@@ -418,6 +494,15 @@ async function scanPage(
       res = await open();
     }
     url = normaliseUrl(page.url());
+    // The crawler stays on the site (Lucky: auth.openai.com was tested): a link that redirects to
+    // another site is left out, with no checks run there. The first page may move to the real site.
+    if (!isFirst && !sameSite(url, new URL(requestedUrl).hostname)) {
+      codeFeed.step(`Left out: ${requestedUrl} sends the browser to another site (${new URL(url).hostname})`, { ok: true });
+      codeFeed.stop();
+      await stopCast?.();
+      await page.close().catch(() => {});
+      return { result, findings: [], links: [], throttled, offSite: url };
+    }
     result.url = url;
     if (url !== requestedUrl) result.redirectedFrom = requestedUrl;
     // Give late scripts a moment to throw errors or fire requests.
@@ -431,18 +516,25 @@ async function scanPage(
     result.status = res?.status() ?? null;
     throttled ||= result.status === 429;
     result.title = (await page.title()).slice(0, 200);
+    const text = String(await page.evaluate("document.body ? document.body.innerText : ''").catch(() => ""));
+    result.textKey = createHash("sha1").update(text.replace(/\s+/g, " ").trim().slice(0, 20_000)).digest("hex").slice(0, 16);
   } catch (err) {
     result.error = (err as Error).message.split("\n")[0];
-    findings.push(
-      finding({
+    const blocked = await blockedBy(page.context(), url);
+    if (blocked) result.blocked = blocked;
+    else {
+      const failed = finding({
         category: "functional",
         rule: "page-load-failed",
         severity: "critical",
         title: "Page failed to load",
         detail: result.error,
         pageUrl: url,
-      }),
-    );
+      });
+      // No answer (a timeout, a dropped connection) is "Could not test", never a Critical (round 6).
+      if (couldNotAct(result.error)) toManual(failed, "could-not-test", `Could not test: the page gave no answer the test could use, twice (${result.error}).`, [`Open ${url} in a normal browser`, "Check it opens within a few seconds", "If it is slow or blocked only for the test, check the firewall lets GLV's server address through"]);
+      findings.push(failed);
+    }
     codeFeed.found(findings);
     await runStage("end");
     await saveInspect();
@@ -453,7 +545,9 @@ async function scanPage(
   }
 
   try {
-    if (result.status && result.status >= 400) {
+    const blocked = result.status && result.status >= 400 && [401, 403, 429, 503].includes(result.status) ? await blockedBy(page.context(), url) : null;
+    if (blocked) result.blocked = blocked;
+    else if (result.status && result.status >= 400) {
       findings.push(
         finding({
           category: "functional",
@@ -649,6 +743,8 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
   /** Browsers signed in as the project's roles, for journeys that run as a role. */
   const roleContexts = new Map<string, Promise<RoleSession>>();
   let signedIn: SignedIn | undefined;
+  /** The sign-in of this run, checked in this run (Round 7): shown on the report and the project. */
+  let signInState: ScanResult["signIn"];
   let signOuts = 0;
   const loginOrigin = opts.login?.loginUrl ? new URL(opts.login.loginUrl).origin : "";
   const isLoginPage = (url: string) => {
@@ -692,6 +788,10 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
       if (!linkSources.has(link)) linkSources.set(link, pageUrl);
       if (isCrawlable(link, origin, site.loggedIn) && !site.unsafe?.test(link) && !seen.has(link)) {
         seen.add(link);
+        if (isDemoPath(link, startUrl)) {
+          outOfScope++;
+          continue;
+        }
         if ((control.maxDepth !== undefined && next > control.maxDepth) || !addressAllowed(link, control)) {
           outOfScope++;
           continue;
@@ -726,6 +826,31 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
     await signingIn;
   };
 
+  /** #-links that showed the same page as one already tested (Round 7). */
+  const hashTwins: string[] = [];
+  /** The #-link left out, and the page that stands for it (its screen counts as tested through it). */
+  const hashTwinOf = new Map<string, string>();
+  /** A page tested before with the same address but for the # part, and the same text. */
+  const sameAsHashTwin = (p: PageResult) => {
+    if (!p.textKey || p.error) return undefined;
+    let u: URL;
+    try {
+      u = new URL(p.url);
+    } catch {
+      return undefined;
+    }
+    if (!u.hash) return undefined;
+    return done.find((d) => {
+      if (d.result.textKey !== p.textKey || d.result.url === p.url) return false;
+      try {
+        const o = new URL(d.result.url);
+        return o.origin === u.origin && o.pathname === u.pathname && o.search === u.search;
+      } catch {
+        return false;
+      }
+    });
+  };
+
   /** Tests one page. Returns false when it does not count towards the page limit (to be retried, or a repeat). */
   const testPage = async (url: string, slot: number, isFirst: boolean): Promise<boolean> => {
     // A page tested again keeps its number, so the report lists pages in the order they were found.
@@ -735,6 +860,11 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
     const gen = signInGen;
     log(`Testing page ${index + 1}${again ? " again" : ""}${parallel > 1 ? ` on screen ${slot + 1}` : ""}: ${url}`);
     const r = await scanPage(context, url, index, opts, isFirst, runner, site, slot, loading);
+    if (r.offSite) {
+      log(`Left out ${url}: it sends the browser to another site (${new URL(r.offSite).hostname}), which is not tested`);
+      release(index, url, []);
+      return false;
+    }
     if (r.throttled && limit > 1) {
       limit = 1;
       log("The site answered 429 (too many requests): testing one page at a time from now on");
@@ -781,6 +911,18 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
       // Follow the site to where it really lives, e.g. http://example.com -> https://www.example.com.
       origin = new URL(r.result.url).origin;
       seen.add(r.result.url);
+    } else if (sameAsHashTwin(r.result)) {
+      // Round 7 (Lucky): /#home, /#work and /#projects showed the same page: one page, not three.
+      const twin = sameAsHashTwin(r.result)!;
+      hashTwins.push(`${r.result.url} = ${twin.result.url}`);
+      try {
+        hashTwinOf.set(normaliseUrl(r.result.url), twin.result.url);
+      } catch {
+        /* not an address */
+      }
+      log(`Left out ${r.result.url}: it shows the same page as ${twin.result.url} (only the # part differs)`);
+      release(index, r.result.url, []);
+      return false;
     } else if (r.result.redirectedFrom) {
       // Another link that redirects to a page already tested: keep the one found first, as one screen would.
       const same = done.find((d) => d.result.url === r.result.url);
@@ -837,15 +979,30 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
         }
       }
       live?.screen({ slot: 0, view: "desktop", doing: "Signing in", agents: [], state: "busy" });
-      signedIn = await signIn(context, opts.login, log, { mailUrl: opts.mailUrl, signal: opts.signal, hints: loginHints, ...liveSignIn(live, castScreen, opts.signal) });
-      if (isApp) {
+      // Round 7 (Lucky): a fresh sign-in on every test and re-test (this browser starts empty, no
+      // saved session is reused), proven in this run. When it does not work, the test goes on
+      // signed out: a red banner, no signed-in screens, and the signed-in checks are "Could not test".
+      const signInAt = new Date().toISOString();
+      try {
+        signedIn = await signIn(context, opts.login, log, { mailUrl: opts.mailUrl, signal: opts.signal, hints: loginHints, ...liveSignIn(live, castScreen, opts.signal) });
+        signInState = { ok: true, user: opts.login.username ?? "", at: signInAt, ...(signedIn.proof ? { proof: signedIn.proof } : {}) };
+      } catch (err) {
+        if (!(err instanceof LoginError)) throw err;
+        signInState = { ok: false, user: opts.login.username ?? "", at: signInAt, error: err.message };
+        site.loggedIn = false;
+        runner.signInFailed(err.message);
+        log(`Sign-in failed: ${err.message} Testing the public pages only; the signed-in checks are not run.`);
+      }
+      if (signedIn && isApp) {
         const cap = captureCalls(context, new URL(startUrl).origin);
         site.calls = cap.calls;
         site.sockets = cap.sockets;
         stopCalls = cap.stop;
       }
-      notes.push(`Signed in as ${opts.login.username} at ${opts.login.loginUrl} before testing, so the pages behind the login were tested too.`);
-      notes.push("While signed in, links that look like actions (log out, delete, cancel, archive and similar) were not opened, to keep the account and its data unchanged.");
+      if (signedIn) {
+        notes.push(`Signed in as ${opts.login.username} at ${opts.login.loginUrl} in this test (checked: ${signedIn.proof ?? "the sign-in form went away"}), so the pages behind the login were tested too.`);
+        notes.push("While signed in, links that look like actions (log out, delete, cancel, archive and similar) were not opened, to keep the account and its data unchanged.");
+      }
     }
     // The first page alone: it decides where the site lives and whether it can be tested at all.
     // The other screens say why they wait: they start on the links the first page finds.
@@ -950,12 +1107,16 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
       notes.push(`${finishedEarly}: the test stopped opening new pages after ${done.length}, then ran the site-wide checks and scored what it tested.`);
       log(`${finishedEarly}: finishing with the pages tested so far`);
     }
+    if (hashTwins.length) notes.push(`${hashTwins.length} link${hashTwins.length === 1 ? "" : "s"} with a # showed the same page as one already tested, so ${hashTwins.length === 1 ? "it was" : "they were"} counted once: ${hashTwins.slice(0, 4).join("; ")}.`);
     if (outOfScope) notes.push(`${outOfScope} linked page${outOfScope === 1 ? " was" : "s were"} left out by master control's depth limit or address lists.`);
     const skippedPages = done.filter((d) => d.result.skipped).length;
     if (skippedPages) notes.push(`The tester skipped ${skippedPages} page${skippedPages === 1 ? "" : "s"} from master control before every check ran on ${skippedPages === 1 ? "it" : "them"}.`);
     notes.push(...testerNotes);
     await gate?.wait(opts.signal);
 
+    // Round 7 (Lucky): High and Critical from page checks, 3 times each on their own (nothing else
+    // loading now), then by a different method (another browser engine).
+    if (!opts.signal?.aborted) await confirmAlone(context, site, log, opts.signal).catch((e) => log(`Re-test of serious problems stopped: ${(e as Error).message.split("\n")[0]}`));
     done.sort((a, b) => a.index - b.index);
     // Site agents read the pages' notes in page order, as one screen would have written them.
     const order = new Map(done.map((d, i) => [d.result.url, i]));
@@ -968,7 +1129,8 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
       // The outside tools (Lighthouse, ZAP...) test the signed-in pages with the same session,
       // taken before the site agents open it in other browsers.
       const cookies = await context.cookies(pages[0]?.url ?? startUrl);
-      if (cookies.length) opts.onSession(cookies.map((c) => `${c.name}=${c.value}`).join("; "));
+      const state = await context.storageState().catch(() => undefined);
+      if (cookies.length || state) opts.onSession(cookies.map((c) => `${c.name}=${c.value}`).join("; "), state);
     }
 
     // User journeys, while the session is still signed in, then the pictures against the approved ones.
@@ -1028,6 +1190,8 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
       );
     findings.push(...(await Promise.all(siteAgents.filter((a) => !last(a)).map(runSite))).flat());
     for (const agent of siteAgents.filter(last)) findings.push(...(await runSite(agent)));
+    // Check twice: the slowest pages are measured again alone (16 pages at once slows a site down).
+    if (!opts.signal?.aborted) await recheckSpeed(context, findings, parallel, log, undefined, { pageSpeed: control.pageSpeed }).catch((e) => log(`Speed re-check skipped: ${(e as Error).message}`));
   } finally {
     stopCalls?.();
     opts.signal?.removeEventListener("abort", stop);
@@ -1054,21 +1218,32 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
   for (let i = findings.length - 1; i >= 0; i--) {
     if (!categories.includes(findings[i].category)) findings.splice(i, 1);
   }
+  // Round 6 (Lucky): a High or Critical that says the test could not act, or a page observation no
+  // second check confirmed, is not a bug: it goes to "Needs manual check", out of the score.
+  const pageAgentIds = new Set(WEB_AGENTS.filter((a) => a.stage !== "site").map((a) => a.id));
+  gateSevere(findings, (f) => Boolean(f.agent && pageAgentIds.has(f.agent) && f.agent !== "web.speed"));
+  const manual = splitManual(findings);
   const agentStats = runner.finalStats();
   const score = scoreFindings(findings, pages.length, categories, agentStats);
+  // Pages a firewall kept the browser out of: "Could not test", with the reason, not a bug.
+  const blockedPages = pages.filter((p) => p.blocked);
+  if (blockedPages.length) score.incomplete = [...(score.incomplete ?? []), ...blockedPages.map((p) => `${p.url}: ${p.blocked}. Allow GLV's server address in the firewall, or test a copy without the bot check.`)];
+  if (signInState && !signInState.ok) score.incomplete = [`Sign-in failed: signed-in checks not run. ${signInState.error}`, ...(score.incomplete ?? [])];
   log(`Done: ${pages.length} pages, ${findings.length} findings`);
   return {
+    ...(signInState ? { signIn: signInState } : {}),
     startUrl,
     startedAt,
     finishedAt: new Date().toISOString(),
     pages,
     findings,
+    ...(manual.length ? { manual } : {}),
     ...score,
     agentStats,
     ...(notes.length ? { notes } : {}),
     ...(journeys ? { journeys } : {}),
     ...(cookies?.length ? { cookies } : {}),
-    ...(site.screens?.length ? { screens: site.screens.map((x) => ({ ...x, tested: pages.some((p) => normaliseUrl(p.url) === x.url || (p.redirectedFrom && normaliseUrl(p.redirectedFrom) === x.url)) })) } : {}),
+    ...(site.screens?.length ? { screens: site.screens.map((x) => ({ ...x, tested: hashTwinOf.has(x.url) || pages.some((p) => normaliseUrl(p.url) === x.url || (p.redirectedFrom && normaliseUrl(p.redirectedFrom) === x.url)) })) } : {}),
     ...(site.calls?.length ? { calls: site.calls.map(reportCall) } : {}),
     ...(site.sockets?.length ? { sockets: site.sockets.map((x) => ({ url: hideSocketSecrets(x.url), pageUrl: x.pageUrl })) } : {}),
     ...(site.access ? { access: site.access } : {}),
@@ -1085,6 +1260,7 @@ export function cookieList(list: { name: string; value: string; domain: string; 
   const host = new URL(origin).hostname;
   const site = siteOf(host);
   return list
+    .filter((c) => !isInfraCookie(c.name))
     .map((c) => {
       const domain = c.domain.replace(/^\./, "");
       return {

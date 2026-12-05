@@ -76,6 +76,8 @@ const READ = `(function () {
   for (var k = 0; k < all.length && timers.length < 5; k++) {
     var el = all[k];
     if (el.children.length > 4) continue;
+    // A time to pick (a meeting slot in a list, a time field) is not a countdown (round 6).
+    if (/^(OPTION|SELECT|INPUT|TEXTAREA|TIME|LABEL)$/.test(el.tagName) || (el.closest && el.closest("select, datalist, [role=listbox], [role=option]"))) continue;
     var tx = (el.innerText || "").trim();
     if (/^(\\d{1,2}\\s*[:h]\\s*)?\\d{1,2}\\s*[:m]\\s*\\d{2}\\s*s?$/.test(tx) || /^\\d{1,2}\\s*(hrs?|hours?)\\s*\\d{1,2}\\s*(min|mins|minutes?)\\s*\\d{1,2}\\s*(sec|secs|seconds?)$/i.test(tx)) timers.push(tx);
   }
@@ -180,33 +182,51 @@ export function timerSeconds(text: string): number | null {
   return m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : null;
 }
 
+/** The timers that counted down between two readings of the same page, in seconds left (the later reading). Pure, for tests. */
+export function ticking(a: string[], b: string[]): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < a.length; i++) {
+    const p = timerSeconds(a[i]);
+    const q = timerSeconds(b[i] ?? "");
+    if (p !== null && q !== null && q < p && p - q <= 5) out.push(q);
+  }
+  return out;
+}
+
 async function fakeTimerFindings({ browser, site }: SiteContext): Promise<Finding[]> {
   const out: Finding[] = [];
   // Only pages where the dark-pattern check saw a countdown.
   for (const url of [...new Set(site.timerPages ?? [])].slice(0, 3)) {
     site.signal?.throwIfAborted();
+    const SCAN = `(function () {
+          var out = [];
+          var all = document.querySelectorAll("body *");
+          for (var k = 0; k < all.length && out.length < 5; k++) {
+            if (all[k].children.length > 4) continue;
+            if (/^(OPTION|SELECT|INPUT|TEXTAREA|TIME|LABEL)$/.test(all[k].tagName) || all[k].closest("select, datalist, [role=listbox], [role=option]")) continue;
+            var tx = (all[k].innerText || "").trim();
+            if (/^(\\d{1,2}\\s*[:h]\\s*)?\\d{1,2}\\s*[:m]\\s*\\d{2}\\s*s?$/.test(tx)) out.push(tx);
+          }
+          return out;
+        })()`;
+    // Round 6: only a timer that is counting down on the page is a countdown. A time that stands
+    // still (a meeting slot, opening hours, "10:00") is not, and is the same on every visit by nature.
     const read = async () => {
       const page = await browser.newPage();
       try {
         await page.goto(url, { waitUntil: "load", timeout: 30_000 });
         await page.waitForTimeout(1500);
-        return (await page.evaluate(`(function () {
-          var out = [];
-          var all = document.querySelectorAll("body *");
-          for (var k = 0; k < all.length && out.length < 5; k++) {
-            if (all[k].children.length > 4) continue;
-            var tx = (all[k].innerText || "").trim();
-            if (/^(\\d{1,2}\\s*[:h]\\s*)?\\d{1,2}\\s*[:m]\\s*\\d{2}\\s*s?$/.test(tx)) out.push(tx);
-          }
-          return out;
-        })()`)) as string[];
+        const a = (await page.evaluate(SCAN)) as string[];
+        await page.waitForTimeout(1300);
+        const b = (await page.evaluate(SCAN)) as string[];
+        return ticking(a, b);
       } finally {
         await page.close().catch(() => {});
       }
     };
-    const first = (await read()).map(timerSeconds).filter((n): n is number => n !== null);
+    const first = await read();
     await new Promise((ok) => setTimeout(ok, 4000));
-    const second = (await read()).map(timerSeconds).filter((n): n is number => n !== null);
+    const second = await read();
     if (!first.length || !second.length) continue;
     // A real deadline keeps counting down; a fake one starts again near where it began.
     if (second[0] >= first[0] - 1) {

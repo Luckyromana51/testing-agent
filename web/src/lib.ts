@@ -20,6 +20,7 @@ export const STATUS_LABEL: Record<IssueStatus, string> = {
   verified: "Verified fixed",
   reopened: "Came back",
   wont_fix: "Won't fix",
+  false_alarm: "False alarm",
 };
 
 export function scoreTone(score?: number) {

@@ -100,13 +100,15 @@ export function syncIssues(
   const ranAgents = run.agents ? new Set([...run.agents, ...(run.tools ?? []).map((t) => `tool.${t.id}`)]) : null;
   // Agents that could not do their check, or were left out on purpose, did not look again.
   const notRun = new Set((result.agentStats ?? []).filter((s) => s.untested || s.skipped).map((s) => s.id));
+  // What this test could not confirm, by rule and page and by check and page.
+  const unsure = new Set((result.manual ?? []).flatMap((m) => [`${m.rule}|${m.pageUrl}`, ...(m.agent ? [`${m.agent}|${m.pageUrl}`] : [])]));
   const diff: RunDiff = { new: 0, fixed: 0, reopened: 0, open: 0 };
   const changed: Issue[] = [];
   const created: Issue[] = [];
   let seq = project.issueSeq;
   const seen = new Set<string>();
   for (const m of merged) {
-    if (m.status === "verified" || m.status === "wont_fix") {
+    if (m.status === "verified" || m.status === "wont_fix" || m.status === "false_alarm") {
       changed.push({ ...m, updatedAt: now });
       continue;
     }
@@ -114,7 +116,7 @@ export function syncIssues(
       ...m,
       status: "verified",
       updatedAt: now,
-      history: [...m.history, { at: now, type: "status", text: `Merged into ${m.mergedInto}: the same problem, only a number in its title differed.`, runId: run.id }],
+      history: [...m.history, { at: now, type: "status", text: `Merged into ${m.mergedInto}: the same problem (only a number differed, or another check reported the same bug).`, runId: run.id }],
     });
   }
 
@@ -164,7 +166,7 @@ export function syncIssues(
       history: [...prev.history],
     };
     const timing = isTimingRule(prev.rule);
-    if (timing && prev.missedRuns) issue.missedRuns = 0;
+    if (prev.missedRuns) issue.missedRuns = 0;
     if ((prev.status === "fixed" || CLOSED.includes(prev.status)) && timing && (prev.backRuns ?? 0) + 1 < SETTLE_RUNS) {
       issue.backRuns = (prev.backRuns ?? 0) + 1;
       issue.history.push({
@@ -196,27 +198,36 @@ export function syncIssues(
     const agentRan = !prev.agent || ((!ranAgents || ranAgents.has(prev.agent)) && !notRun.has(prev.agent));
     const lookedAgain =
       result.complete ||
-      // Site-wide agents and the outside tools check the whole site again on every run.
-      (prev.agent && (SITE_AGENTS.has(prev.agent) || prev.agent.startsWith("tool.")) && looked.length > 0) ||
+      // Site-wide agents and the outside tools check the whole site again on every run, except
+      // after a failed sign-in (Round 7): then only the public pages were looked at.
+      (result.signIn?.ok !== false && prev.agent && (SITE_AGENTS.has(prev.agent) || prev.agent.startsWith("tool.")) && looked.length > 0) ||
       prev.occurrences.some((o) => scanned.has(o.pageUrl));
     // A tool that checks only some pages looked again only if it checked one of the issue's pages.
     const toolPages = prev.agent ? toolChecked.get(prev.agent) : undefined;
     if (toolPages && !prev.occurrences.some((o) => toolPages.has(o.pageUrl))) continue;
     if (!agentRan || !lookedAgain) continue;
+    // Round 6: this test could not confirm it on that page ("Needs manual check"), which is not fixed.
+    if (prev.occurrences.some((o) => unsure.has(`${prev.rule}|${o.pageUrl}`) || (prev.agent && unsure.has(`${prev.agent}|${o.pageUrl}`)))) continue;
     const timing = isTimingRule(prev.rule);
     if (!ACTIVE.includes(prev.status)) {
       // A closed speed issue that was slow once but not this time: the count starts again.
       if (timing && prev.backRuns) changed.push({ ...prev, backRuns: 0, updatedAt: now });
       continue;
     }
-    if (timing && (prev.missedRuns ?? 0) + 1 < SETTLE_RUNS) {
+    // Round 7 (Lucky): "Fixed" only after 2 clean tests in a row that looked again, for every check.
+    if ((prev.missedRuns ?? 0) + 1 < SETTLE_RUNS) {
       changed.push({
         ...prev,
         missedRuns: (prev.missedRuns ?? 0) + 1,
         updatedAt: now,
         history: [
           ...prev.history,
-          { at: now, type: "seen", text: "Not slow in this run. Speed changes from run to run, so it is verified once the next test agrees.", runId: run.id },
+          {
+            at: now,
+            type: "seen",
+            text: timing ? "Not slow in this run. Speed changes from run to run, so it is verified once the next test agrees." : "Not found this time. It counts as fixed once the next test agrees (2 clean tests in a row).",
+            runId: run.id,
+          },
         ],
       });
       continue;
@@ -224,17 +235,17 @@ export function syncIssues(
     changed.push({
       ...prev,
       fingerprint: key,
-      ...(timing ? { missedRuns: 0 } : {}),
+      missedRuns: 0,
       status: "verified",
       updatedAt: now,
-      history: [...prev.history, { at: now, type: "verified", text: "Not found in the re-test: fixed and verified", runId: run.id }],
+      history: [...prev.history, { at: now, type: "verified", text: "Not found in 2 tests in a row: fixed and verified", runId: run.id }],
     });
     diff.fixed++;
   }
 
   const finalStatus = new Map(existing.map((i) => [i.id, i.status]));
   for (const i of [...changed, ...created]) finalStatus.set(i.id, i.status);
-  diff.open = [...finalStatus.values()].filter((s) => s !== "verified" && s !== "wont_fix" && s !== "fixed").length;
+  diff.open = [...finalStatus.values()].filter((s) => s !== "verified" && s !== "wont_fix" && s !== "false_alarm" && s !== "fixed").length;
 
   return { changed, created, diff, project: { ...project, issueSeq: seq } };
 }

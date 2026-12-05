@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { compareRendered, cspProblems } from "../src/agents/web/audit.js";
-import { reportHtml } from "../src/report-html.js";
+import { appendixHtml, reportHtml } from "../src/report-html.js";
 import { scanSite } from "../src/runner/scan.js";
 import { createApp } from "../src/server.js";
 import type { Run, ScanResult } from "../src/types.js";
@@ -170,7 +170,7 @@ describe("audit helpers", () => {
         startedAt: "",
         finishedAt: "",
         pages: [{ url: "https://x/", status: 200, title: "", loadMs: 1 }],
-        findings: [{ id: "1", rule: "axe:color-contrast", title: "<script>alert(1)</script> low contrast", detail: "d", pageUrl: "https://x/", severity: "high", category: "accessibility" }],
+        findings: [{ id: "1", rule: "missing-alt", title: "<script>alert(1)</script> low contrast", detail: "d", pageUrl: "https://x/", severity: "high", category: "accessibility" }],
         scores: { accessibility: 80 },
         overallScore: 80,
         cookies: [{ name: "sid", domain: "x", path: "/", firstParty: true, secure: false, httpOnly: false, sameSite: "Lax", size: 5 }],
@@ -180,8 +180,13 @@ describe("audit helpers", () => {
     assert.ok(!html.includes("<script>alert(1)"));
     assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
     assert.ok(html.includes("Shop &amp; Co"));
-    assert.ok(html.includes("WCAG 2.2"));
     assert.ok(html.includes("How to fix"));
+    assert.ok(html.includes("How the score works"));
+    // The long tables live in the appendix, not in the short report.
+    assert.ok(!html.includes("Software Testing Handbook"));
+    const appendix = appendixHtml(run, "Shop & Co", "GLV");
+    assert.ok(appendix.includes("WCAG 2.2"));
+    assert.ok(appendix.includes("sid"));
   });
 });
 

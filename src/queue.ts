@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { domainOf, shareDomainBugs } from "./domain-level.js";
 import { copyFile, mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { agentsFor } from "./agents/registry.js";
@@ -6,17 +7,19 @@ import { aiEnabled, reusableSummary, summariseWithClaude, summaryKey } from "./a
 import { syncIssues } from "./issues.js";
 import { runEngine } from "./engines/index.js";
 import { LiveHub, liveFeed } from "./live.js";
-import { defaultChoices, runTools, toolById } from "./tools/index.js";
+import { defaultChoices, fitChoices, runTools, toolById } from "./tools/index.js";
 import { secretsOf } from "./vault.js";
 import { connectionSecrets } from "./connections/store.js";
 import { openTunnel, sshSession, type SshSession, type Tunnel } from "./connections/ssh.js";
-import { toolForKind } from "./connections/tools.js";
 import type { ResolvedConnection } from "./connections/types.js";
 import { writeConsent } from "./permission.js";
 import type { Stores } from "./store.js";
 import { moduleOn } from "./modules.js";
 import type { Project, Run } from "./types.js";
 import { controlAgents, controlScope, describeControl, extraOn, mergeControl, RunGate, verdictOf, type LiveAction, type RunControl } from "./control.js";
+
+/** Products tested as websites (their domain-level bugs are shown once per domain). */
+const WEB_TYPES = new Set(["website", "ecommerce", "webapp", "saas", "crm"]);
 
 /**
  * In-process job queue with a concurrency limit.
@@ -277,6 +280,7 @@ export class ScanQueue {
         }
         try {
         let cookie: string | undefined;
+        let storageState: unknown;
         // Tests without screens (API, code, apps) send their calls and problems to the code panel through liveFeed.
         const screenless = ["api", "code", "android", "ios"].includes(project.type);
         const start = () => runEngine({
@@ -293,7 +297,10 @@ export class ScanQueue {
           onProgress: (m) => {
             if (!signal.aborted) log(m);
           },
-          onSession: (c) => (cookie = c),
+          onSession: (c, st) => {
+            cookie = c;
+            storageState = st;
+          },
           parallel: control.parallel ?? settings.get().parallelPages,
           live,
           inspect: on("inspect", "inspect"),
@@ -329,16 +336,14 @@ export class ScanQueue {
         ]);
         // Then the outside tools the project uses (Lighthouse, ZAP...), merged into the same report.
         // Master control may choose other tools for this test; permissions are checked again before each one runs.
-        let choices = (control.tools ?? project.tools ?? (await defaultChoices(project.type))).filter((c) => toolById(c.id)?.products.includes(project.type));
+        // Only the tools that fit the project type; a connection check only with its connection, and then by itself.
+        const fit = fitChoices(project.type, control.tools ?? project.tools ?? (await defaultChoices(project.type, connections.map((c) => c.kind))), connections);
+        let choices = fit.choices;
+        if (fit.dropped.length) log(`Left out (they do not fit this project, or need a connection it does not have): ${fit.dropped.join(", ")}`);
         // Load and attack tests run only when someone starts the test, never on the schedule.
         if (run.trigger === "schedule" && choices.some((c) => toolById(c.id)?.safety === "permission")) {
           choices = choices.filter((c) => toolById(c.id)?.safety !== "permission");
           log("Load and attack tools are left out of scheduled tests: start a test by hand to run them");
-        }
-        // Each connection with its checks on adds its own read-only check tool.
-        for (const c of connections) {
-          const id = toolForKind[c.kind];
-          if (c.checks && toolById(id)?.products.includes(project.type) && !choices.some((x) => x.id === id)) choices.push({ id });
         }
         if (tunnel) {
           // The outside tools cannot use the tunnel: on this server the client's localhost is our own.
@@ -354,7 +359,11 @@ export class ScanQueue {
             target: project.target,
             choices,
             cookie,
-            login,
+            storageState,
+            // Round 7: after a failed sign-in, the outside tools test the public pages only.
+            login: result.signIn && !result.signIn.ok ? undefined : login,
+            ...(result.signIn && !result.signIn.ok ? {} : { roles }),
+            mailUrl: on("mail", "mail") ? process.env.MAILPIT_URL : undefined,
             secrets: [...secretsOf(login, project.target.repoUrl), ...roles.flatMap((r) => secretsOf(r.login)), ...cookieValues, ...connectionSecrets(connections)],
             artifactsDir: this.artifactsDir(run.id),
             uploadsDir: this.uploadsDir(),
@@ -378,6 +387,9 @@ export class ScanQueue {
       } finally {
         await rm(workDir, { recursive: true, force: true });
       }
+      // Round 7 (Lucky): domain bugs (DNS, lookalike domains, demo hosts) once per domain.
+      const dom = WEB_TYPES.has(project.type) ? domainOf(result.startUrl) : undefined;
+      if (dom && !dom.main) result = shareDomainBugs(result, this.stores.runs.domainHistory(dom.domain, dom.host, new Date(Date.now() - 30 * 86_400_000).toISOString()));
       update({ result });
       // The first API test's file becomes the approved copy that later tests are compared with.
       if (project.type === "api" && result.api?.baselineSaved) await this.approveApiFile(project.id, run.id).catch(() => {});
@@ -393,6 +405,7 @@ export class ScanQueue {
         lastRunId: run.id,
         lastRunAt: new Date().toISOString(),
         lastScore: result.overallScore,
+        ...(result.signIn ? { lastSignIn: { ok: result.signIn.ok, at: result.signIn.at, user: result.signIn.user, runId: run.id, ...(result.signIn.proof ? { proof: result.signIn.proof } : {}), ...(result.signIn.error ? { error: result.signIn.error } : {}) } } : {}),
       });
       update({ diff: synced.diff });
       // Master control's pass-or-fail rules.

@@ -1,0 +1,406 @@
+import { copyFile, mkdir } from "node:fs/promises";
+import path from "node:path";
+import { chromium, type Browser } from "playwright";
+import type { Finding } from "../types.js";
+import type { Login, RoleLogin } from "../types.js";
+import { explore } from "./discover.js";
+import { exploreGoal } from "./explorer.js";
+import { autoGoals, createEditDelete, emailCases, forgotLinkCase, formErrorCases, plainResult, requirementCases, roleAccessCases, settleRequirement, signedInCases, signedOnly, signInFresh } from "./features.js";
+import { fileKey, judge, planCases } from "./flows.js";
+import type { Brain } from "./llm.js";
+import { aiCases, goalCases } from "./planner.js";
+import { findingsFrom } from "./report.js";
+import { pagesToReview, reviewPages } from "./review.js";
+import { runCase, type RunData } from "./runner.js";
+import type { WriteMode } from "./safety.js";
+import { makeFileSet, type FileSet } from "./testfiles.js";
+import type { CaseKind, CaseResult, SiteMap, TestCase, TesterReport } from "./types.js";
+
+/*
+ * The AI tester, end to end: Explore → Plan → Act → Verify → Report.
+ * Each failed case is done again (up to 3 times in all) before it is reported, so a one-off
+ * hiccup is not called a bug; the report says how sure it is.
+ */
+
+export interface TesterOptions {
+  startUrl: string;
+  /** Pages the scanner already found. */
+  urls?: string[];
+  brain: Brain;
+  artifactsDir: string;
+  workDir: string;
+  log: (m: string) => void;
+  signal?: AbortSignal;
+  maxPages?: number;
+  /** Steps the exploratory tester may take per goal. */
+  budget?: number;
+  /** Goals for the exploratory tester, one per line ("try to break the sign-up form"). */
+  goals?: string;
+  /** Contact, sign-up and newsletter forms may really be sent (a test site or the client's own). */
+  sendForms?: boolean;
+  /** Let the AI add its own cases (with a model). */
+  aiPlan?: boolean;
+  /** Review pages like a first-time visitor. */
+  review?: boolean;
+  /** Pages to review. */
+  reviewPages?: number;
+  login?: { loginUrl?: string; username?: string; password?: string; successText?: string };
+  product?: string;
+  /** The last AI test of the same project, to say what changed. */
+  previous?: TesterReport;
+  browser?: Browser;
+  /** Re-runs of a failed case (2 means up to 3 tries in all). */
+  retries?: number;
+  /** The owner's test email address for forms (round 6: spam filters block made-up addresses). */
+  testEmail?: string;
+  /** Round 7: the signed-in browser state of the sign-in this test proved (the scan's). */
+  storageState?: unknown;
+  /** Round 7: the saved login itself, to sign in afresh (and prove it) when no proven state is given. */
+  fullLogin?: Login;
+  /** Round 7: other accounts (roles) to check what each can open. */
+  roles?: RoleLogin[];
+  /** Round 7: the test mailbox (Mailpit), for the email and one-time code checks. */
+  mailUrl?: string;
+  /** Round 7: "This is a test copy": create, edit and delete run, forms are sent, and the test cleans up. */
+  testCopy?: boolean;
+  /** Round 7: the owner's requirements, one per line, turned into tasks with expected results. */
+  requirements?: string;
+  /** Round 7: the exploratory agent runs by default (its own goals when none are given). Off: false. */
+  explore?: boolean;
+}
+
+const MODE: Partial<Record<CaseKind, WriteMode>> = {
+  "upload-convert": "uploads",
+  "upload-wrong-type": "uploads",
+  "upload-nothing": "uploads",
+  "upload-several": "uploads",
+  login: "forms",
+  "login-wrong-password": "forms",
+  logout: "forms",
+  "contact-submit": "forms",
+  "contact-spam": "forms",
+  search: "forms",
+  "search-nothing": "forms",
+  "filters-sort": "forms",
+  pagination: "forms",
+  "cart-checkout": "forms",
+  "cookie-banner": "forms",
+  "chat-widget": "forms",
+  modal: "forms",
+  // Validation cases read only: if a form sends bad details with no warning, that is the finding.
+  "signup-validation": "none",
+  "contact-validation": "none",
+  "forgot-password": "none",
+  newsletter: "none",
+  // Round 7: read-only too. The offline and server-error cases make the failure up in the browser.
+  "open-record": "none",
+  "signed-out-blocked": "none",
+  "forgot-password-link": "none",
+  requirement: "none",
+  "form-combos": "none",
+  "form-offline": "none",
+  "form-server-error": "none",
+};
+
+/**
+ * How a second, different method confirmed a failure (round 6: a High or Critical needs one): the
+ * case failed again in a fresh browser, and the network log, the browser's error log, the page's
+ * own title or the file's bytes show the same problem. A failure read only from the screen's text
+ * has no second method, and goes to "Needs manual check".
+ */
+export function secondMethod(d: Pick<RunData, "steps" | "failedRequests" | "pageErrors" | "outputs" | "proof">, failures: number): string | undefined {
+  // Round 7 (Lucky): a High or Critical needs 3 repeats out of 3, each alone in a fresh browser.
+  if (failures < 3) return undefined;
+  const bad = d.steps.find((s) => !s.ok)?.error ?? "";
+  if (d.proof) return `Failed 3 times out of 3, each alone in a fresh browser, and ${d.proof}`;
+  const http = /answered with an error \(HTTP (\d+)\)/.exec(bad);
+  if (http) return `Failed 3 times out of 3, each alone in a fresh browser, and the server's own answer was HTTP ${http[1]}`;
+  if (/shows a "page not found" screen/.test(bad)) return "Failed 3 times out of 3, each alone in a fresh browser, and the page's own title or heading says it was not found";
+  const five = d.failedRequests.find((r) => /^5\d\d/.test(r));
+  if (five) return `Failed 3 times out of 3, each alone in a fresh browser, and the network log shows the server error (${five.split(" ")[0]})`;
+  if (d.pageErrors.length) return "Failed 3 times out of 3, each alone in a fresh browser, and the browser's own error log shows the error";
+  if (d.outputs.some((o) => o.checks.some((c) => !c.ok))) return "Failed 3 times out of 3, each alone in a fresh browser, and the file's own bytes show the problem";
+  return undefined;
+}
+
+function toResult(tc: TestCase, d: RunData, verdict: ReturnType<typeof judge>, tries: number, failures: number): CaseResult {
+  return {
+    id: tc.id,
+    kind: tc.kind,
+    title: tc.title,
+    url: tc.url,
+    why: tc.why,
+    expected: tc.expected,
+    actual: verdict.actual,
+    status: verdict.status,
+    severity: verdict.severity ?? tc.severity,
+    by: tc.by,
+    steps: d.steps,
+    outputs: d.outputs,
+    consoleErrors: [...d.pageErrors, ...d.consoleErrors].slice(0, 20),
+    failedRequests: d.failedRequests.slice(0, 20),
+    ...(d.har ? { har: d.har } : {}),
+    ...(d.tree ? { tree: d.tree } : {}),
+    tracking: [...new Set(d.tracking)].slice(0, 20),
+    tries,
+    failures,
+    // Failed every time out of 3: high. 2 of 3: medium. A case that sends a form runs once (no repeat enquiries): medium.
+    confidence: verdict.status !== "failed" ? "high" : failures >= 3 ? "high" : failures === 2 || tries === 1 ? "medium" : "low",
+    ms: d.ms,
+    ...(d.stopped.length ? { note: `Safe mode stopped: ${d.stopped.slice(0, 3).join("; ")}` } : {}),
+    ...(verdict.status === "failed" && secondMethod(d, failures) ? { confirmedBy: secondMethod(d, failures) } : {}),
+  };
+}
+
+/** A goal case explored (by the AI model, or by GLV's rules without one), with each objective bug replayed. */
+async function runGoal(tc: TestCase, o: TesterOptions, ctx: { browser: Browser; fileSets: Map<string, FileSet>; budget: number; retries: number; mode: WriteMode; state?: unknown }): Promise<CaseResult> {
+  const t0 = Date.now();
+  const files = [...ctx.fileSets.entries()].find(([k]) => k.startsWith(`${tc.url}|`))?.[1] ?? [...ctx.fileSets.values()][0];
+  const rules = o.brain.kind === "rules";
+  const budget = rules ? Math.min(tc.budget ?? ctx.budget, 15) : tc.budget ?? ctx.budget;
+  const state = tc.signedIn ? ctx.state : undefined;
+  const r = await exploreGoal({ browser: ctx.browser, brain: o.brain, url: tc.url, goal: tc.goal ?? tc.title, budget, files, artifactsDir: o.artifactsDir, id: tc.id, mode: ctx.mode, log: o.log, signal: o.signal, ...(state ? { storageState: state } : {}) });
+  const five = r.failedRequests.find((x) => /^5\d\d/.test(x));
+  const objective = Boolean(five) || r.pageErrors.length > 0 || r.outputs.some((x) => x.checks.some((c) => !c.ok));
+  let failures = r.verdict === "failed" || r.bugs.length ? 1 : 0;
+  let tries = 1;
+  // A bug the explorer saw is replayed with the same steps, each time alone in a fresh browser.
+  // Only the same evidence counts: the server error again, the browser's error again, or the bad file again.
+  if (failures && r.actions.length > 1 && objective) {
+    for (let k = 0; k < ctx.retries; k++) {
+      const again = await runCase({ ...tc, steps: r.actions.slice(1) }, { browser: ctx.browser, artifactsDir: o.workDir, mode: ctx.mode, log: o.log, signal: o.signal, pause: 300, ...(state ? { storageState: state as string } : {}) });
+      tries++;
+      const allDone = again.steps.every((s) => s.ok);
+      const same = five ? again.failedRequests.some((x) => /^5\d\d/.test(x)) : r.pageErrors.length ? again.pageErrors.length > 0 : again.outputs.some((x) => x.checks.some((c) => !c.ok));
+      if (allDone && same) failures++;
+    }
+  }
+  const bug = r.bugs[0];
+  const base = { id: tc.id, kind: tc.kind, title: tc.title, url: tc.url, why: tc.why, by: "ai" as const, steps: r.steps, outputs: r.outputs, consoleErrors: [...r.pageErrors, ...r.consoleErrors].slice(0, 20), failedRequests: r.failedRequests, tries, ms: Date.now() - t0 };
+  // Safe mode stopped a request on the way: the result is "could not test", never a bug.
+  if (failures && r.stopped.length && !objective) {
+    return { ...base, expected: bug?.expected ?? tc.expected, actual: `Could not test (blocked by safe mode): ${r.stopped[0]}.${bug ? ` The tester then saw: ${bug.title}.` : ""}`, status: "blocked", severity: bug?.severity ?? tc.severity, failures: 0, confidence: "low", note: `Safe mode stopped: ${r.stopped.slice(0, 3).join("; ")}` };
+  }
+  // The rules explorer's bugs are only what the browser proved; one that did not come back is a one-off.
+  if (rules && failures === 1 && tries > 1) {
+    return { ...base, expected: tc.expected, actual: `Explored ${r.steps.length} step(s). ${bug ? `Once: ${bug.title} (${bug.actual}); it did not happen again in ${tries - 1} replays, so it is not reported as a bug.` : "Nothing broke."}`, status: "passed", severity: tc.severity, failures: 0, confidence: "high" };
+  }
+  const how = rules ? "GLV's rules explored it (no AI model was set up, so the goal's own words were not followed)" : `Explored ${r.steps.length} step(s)`;
+  return {
+    ...base,
+    expected: bug?.expected ?? tc.expected,
+    actual: bug ? `${bug.title}: ${bug.actual}` : r.verdict === "failed" ? "The goal could not be done." : r.verdict === "passed" ? `${rules ? `${how}: ` : ""}everything tried worked (${r.steps.length} steps).` : `${how}: ${r.steps.length} step(s) without finding a problem.`,
+    status: failures ? "failed" : "passed",
+    severity: bug?.severity ?? tc.severity,
+    failures,
+    confidence: failures >= 3 ? "high" : failures === 2 ? "medium" : "low",
+    ...(failures >= 3 && objective ? { confirmedBy: `Seen 3 of 3 times (found while exploring, then replayed ${tries - 1} times, each alone in a fresh browser), and ${five ? `the network log shows the server error (${five.split(" ")[0]})` : r.pageErrors.length ? "the browser's own error log shows the error" : "the file's own bytes show the problem"}` } : {}),
+    ...(r.stopped.length ? { note: `Safe mode stopped: ${r.stopped.slice(0, 3).join("; ")}` } : {}),
+  };
+}
+
+export async function runAiTester(o: TesterOptions): Promise<{ report: TesterReport; findings: Finding[] }> {
+  const started = new Date().toISOString();
+  const browser = o.browser ?? (await chromium.launch());
+  const notes: string[] = [];
+  const retries = o.retries ?? 2;
+  const testCopy = Boolean(o.testCopy);
+  // A test copy may be written to: forms are sent too.
+  const sendForms = Boolean(o.sendForms) || testCopy;
+  const leftovers: string[] = [];
+  await mkdir(o.artifactsDir, { recursive: true });
+  await mkdir(o.workDir, { recursive: true });
+  try {
+    // 1. Explore
+    o.log("AI tester: exploring the site like a new visitor");
+    const exploreCtx = await browser.newContext({ viewport: { width: 1366, height: 900 } });
+    const site = await explore(exploreCtx, o.startUrl, o.brain, { maxPages: o.maxPages ?? 12, artifactsDir: o.artifactsDir, log: o.log, signal: o.signal, urls: o.urls });
+    await exploreCtx.close().catch(() => {});
+
+    // 1b. Round 7 (Lucky): signed in, the features behind the login. The sign-in is the one this
+    // test proved (the scan's), or a fresh one proved here; never an old saved session.
+    let signInState: TesterReport["signIn"];
+    let state: unknown;
+    let signed: SiteMap | undefined;
+    let loginPath = "/";
+    const web = o.fullLogin?.kind === "web" ? o.fullLogin : undefined;
+    if (o.storageState) {
+      state = o.storageState;
+      signInState = { ok: true, how: "the sign-in proven earlier in this test" };
+    } else if (web) {
+      o.log("AI tester: signing in with the saved login (checked again, not reused)");
+      const s = await signInFresh(browser, web, o.log, { mailUrl: o.mailUrl, signal: o.signal });
+      if (s.state) {
+        state = s.state;
+        signInState = { ok: true, ...(s.how ? { how: s.how } : {}) };
+      } else {
+        signInState = { ok: false, error: s.error };
+        notes.push(`Sign-in failed: the signed-in tasks were not run (${s.error ?? "unknown reason"}).`);
+      }
+    }
+    if (web?.loginUrl) {
+      try {
+        loginPath = new URL(web.loginUrl, o.startUrl).pathname;
+      } catch {
+        /* keep "/" */
+      }
+    }
+    if (state) {
+      o.log("AI tester: exploring the signed-in app");
+      const inCtx = await browser.newContext({ viewport: { width: 1366, height: 900 }, storageState: state as string });
+      signed = await explore(inCtx, o.startUrl, o.brain, { maxPages: Math.min(o.maxPages ?? 12, 10), artifactsDir: o.artifactsDir, log: o.log, signal: o.signal, urls: o.urls, signedIn: true, prefix: "explore-in" });
+      await inCtx.close().catch(() => {});
+      if (signInState) signInState.pages = signedOnly(signed, site).length;
+    }
+
+    // Test files for each upload form, copied next to the report so they can be seen.
+    const fileSets = new Map<string, FileSet>();
+    let setNo = 0;
+    for (const p of site.pages) {
+      for (const c of p.components.filter((x) => x.kind === "file-upload")) {
+        const dir = path.join(o.workDir, `files-${++setNo}`);
+        await mkdir(dir, { recursive: true });
+        const set = await makeFileSet(dir, String(c.meta?.accept ?? ""), 3, `${String(c.meta?.hint ?? "")} ${p.heading} ${p.title}`);
+        for (const f of set.good) await copyFile(f.path, path.join(o.artifactsDir, `tool-ai-tester-input-${setNo}-${f.name}`)).catch(() => {});
+        fileSets.set(fileKey(p.url, c), set);
+      }
+    }
+
+    // 2. Plan
+    o.log("AI tester: writing the test plan");
+    const ruleCases = planCases({ site, fileSets, login: o.login, sendForms, product: o.product ?? "website", testEmail: o.testEmail });
+    const forgot = forgotLinkCase(site);
+    const extra: TestCase[] = [
+      ...(forgot ? [forgot] : []),
+      ...formErrorCases(site, fileSets, o.testEmail),
+      ...(signed ? signedInCases(signed, site, { sendForms, product: o.product ?? "website", testEmail: o.testEmail }) : []),
+    ];
+    const budget = Math.max(3, Math.min(o.budget ?? 15, 60));
+    const ai = o.aiPlan !== false && o.brain.kind !== "rules" ? await aiCases(o.brain, site, ruleCases, Math.min(budget, 15), sendForms, o.log) : [];
+    // Round 7 (Lucky): the exploratory agent runs by default, with its own goals when none are given.
+    const given = (o.goals ?? "").trim();
+    const own = o.explore === false ? [] : autoGoals(site, budget, signed && signedOnly(signed, site).length ? { ...signed, pages: signedOnly(signed, site) } : undefined);
+    // GLV's rules explore the same way whatever the goal says: one session per start page is enough.
+    const goals = given ? goalCases(given, site, budget) : o.brain.kind === "rules" ? own.filter((g, i) => own.findIndex((x) => x.url === g.url && Boolean(x.signedIn) === Boolean(g.signedIn)) === i) : own;
+    const reqs = o.requirements?.trim() ? requirementCases(o.requirements, [site, ...(signed ? [{ ...signed, pages: signedOnly(signed, site) }] : [])], { ai: o.brain.kind !== "rules", budget }) : [];
+    const plan = [...ruleCases, ...extra, ...ai, ...goals, ...reqs];
+    if (!plan.length) notes.push("Nothing on the pages a tester could try (no forms, uploads, search, cart or pop-ups were found).");
+    if (goals.length && !given) notes.push(`No goals were given, so the exploratory agent made ${goals.length} of its own from what it found${o.brain.kind === "rules" ? " (GLV's rules explored them: no AI model is set up)" : ""}.`);
+    if (ai.length && o.brain.kind === "rules") notes.push("The AI's own cases need an AI model (Claude key or a local Ollama model).");
+
+    // 3. Act + 4. Verify
+    const cases: CaseResult[] = [];
+    const later: TestCase[] = [];
+    for (const tc of plan) {
+      o.signal?.throwIfAborted();
+      if (tc.sends && !sendForms && !tc.testMode) {
+        cases.push(plainResult(tc, "skipped", "Not sent: safe mode does not send real enquiries. Turn on \"Send forms\" for a test site or your own site."));
+        continue;
+      }
+      if (tc.signedIn && !state) {
+        cases.push(plainResult(tc, "blocked", "Could not test (sign-in failed): the signed-in browser was not available."));
+        continue;
+      }
+      // A requirement that is about other tasks is settled once they have run.
+      if (tc.kind === "requirement" && !tc.steps.length) {
+        later.push(tc);
+        continue;
+      }
+      o.log(`AI tester: ${tc.title}`);
+      if (tc.kind === "ai-goal") {
+        cases.push(await runGoal(tc, o, { browser, fileSets, budget, retries, mode: sendForms ? "forms" : "uploads", state }));
+        continue;
+      }
+      // Test mode reads only: the form is sent, and the request is stopped in the browser.
+      const mode = tc.testMode ? "none" : MODE[tc.kind] ?? "none";
+      const runOpts = { browser, artifactsDir: o.artifactsDir, mode, log: o.log, signal: o.signal, ...(tc.signedIn && state ? { storageState: state as string } : {}) };
+      const first = await runCase(tc, runOpts);
+      let verdict = judge(tc, first);
+      let tries = 1;
+      let failures = verdict.status === "failed" ? 1 : 0;
+      let last = first;
+      // Verify: a failure is done again, each time alone in a fresh browser, before it is believed.
+      if (verdict.status === "failed" && !tc.sends) {
+        for (let k = 0; k < retries; k++) {
+          const again = await runCase(tc, { ...runOpts, artifactsDir: o.workDir });
+          tries++;
+          if (judge(tc, again).status === "failed") {
+            failures++;
+            last = again;
+          }
+        }
+        if (failures === 1) {
+          verdict = { status: "passed", actual: `Failed once, then worked ${tries - 1} times: a one-off hiccup, not reported as a bug. First failure: ${verdict.actual}` };
+        }
+      }
+      // Safe mode stopped a request: could not test, never a bug. Not in test mode, where stopping it
+      // is the test, and not for a form that should have refused bad details: that it tried to send
+      // them at all is the bug, and safe mode stopping the send is how it was seen.
+      const sendIsTheBug = /tried to send the bad details/.test(verdict.actual);
+      if (verdict.status === "failed" && first.stopped.length && !tc.testMode && !sendIsTheBug) {
+        verdict = { status: "blocked", actual: `Could not test (blocked by safe mode): ${first.stopped[0]}. Without safe mode the test would have seen: ${verdict.actual}` };
+        failures = 0;
+      }
+      // The second method (the raw page, the network log) of the last failed run counts too.
+      cases.push(toResult(tc, { ...first, ...(last.proof && !first.proof ? { proof: last.proof } : {}) }, verdict, tries, failures));
+    }
+
+    // Round 7: roles, create / edit / delete on a test copy, and emails.
+    const inside = signed ? signedOnly(signed, site) : [];
+    if (state && o.roles?.length && inside.length) {
+      cases.push(...(await roleAccessCases({ browser, roles: o.roles, pages: inside, loginPath, log: o.log, mailUrl: o.mailUrl, signal: o.signal })));
+    }
+    if (state && inside.length) {
+      if (testCopy) {
+        o.log("AI tester: test copy: create, edit and delete a record, then clean up");
+        const crud = await createEditDelete({ browser, state, pages: inside, artifactsDir: o.artifactsDir, log: o.log, signal: o.signal });
+        if (crud.result) cases.push(crud.result);
+        leftovers.push(...crud.leftovers);
+      } else if (inside.some((p) => p.components.some((c) => c.kind === "add-record"))) {
+        const p = inside.find((x) => x.components.some((c) => c.kind === "add-record"))!;
+        cases.push(plainResult({ id: "crud", kind: "create-edit-delete", title: "Create, edit and delete a record", why: `${p.url} can add records.`, url: p.url, steps: [], expected: "A new record is saved, changed and deleted.", severity: "high", by: "rules" }, "skipped", 'Not run: it changes data. Turn on "This is a test copy" (a test server or a copy of the site) to run it; the test cleans up after itself.'));
+      }
+    }
+    const mail = await emailCases({ browser, site, mailUrl: o.mailUrl, username: web?.username ?? o.login?.username, allowed: testCopy || Boolean(o.sendForms), testCopy, log: o.log, signal: o.signal, artifactsDir: o.artifactsDir });
+    cases.push(...mail.results);
+    leftovers.push(...mail.leftovers);
+    for (const tc of later) cases.push(settleRequirement(tc, cases));
+
+    // Human-eye review
+    const reviews = o.review === false ? [] : await reviewPages(browser, o.brain, pagesToReview(site, o.reviewPages ?? 4), o.artifactsDir, o.log, o.signal);
+
+    // What changed since the last AI test.
+    let changes: TesterReport["changes"];
+    if (o.previous) {
+      const before = new Map(o.previous.cases.map((c) => [c.title, c.status]));
+      changes = { newFailures: [], nowPassing: [], stillFailing: [] };
+      for (const c of cases) {
+        const was = before.get(c.title);
+        if (c.status === "failed" && was !== "failed") changes.newFailures.push(c.title);
+        if (c.status === "failed" && was === "failed") changes.stillFailing.push(c.title);
+        if (c.status === "passed" && was === "failed") changes.nowPassing.push(c.title);
+      }
+    }
+    if (leftovers.length) notes.push(`Left on the test copy (clean up by hand): ${leftovers.join(" ")}`);
+
+    const report: TesterReport = {
+      version: 1,
+      startedAt: started,
+      finishedAt: new Date().toISOString(),
+      site,
+      brain: o.brain.label,
+      cases,
+      reviews,
+      ...(changes ? { changes } : {}),
+      safeMode: !sendForms,
+      notes,
+      ...(goals.length ? { goalsBy: given ? ("you" as const) : ("tool" as const) } : {}),
+      ...(testCopy ? { testCopy } : {}),
+      ...(leftovers.length ? { leftovers } : {}),
+      ...(signInState ? { signIn: signInState } : {}),
+    };
+    return { report, findings: findingsFrom(report) };
+  } finally {
+    if (!o.browser) await browser.close().catch(() => {});
+  }
+}

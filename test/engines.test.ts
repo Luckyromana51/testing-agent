@@ -362,11 +362,16 @@ describe("regression check for engines without pages", () => {
     },
   });
 
-  it("marks an issue fixed when a complete test no longer finds it", () => {
+  it("marks an issue fixed when two complete tests in a row no longer find it", () => {
     const first = syncIssues(project, run("r1", ["android:debuggable", "android:backup"]), []);
     const second = syncIssues(first.project, run("r2", ["android:backup"]), first.created);
-    assert.equal(second.diff.fixed, 1);
-    assert.equal(second.changed.find((i) => i.rule === "android:debuggable")?.status, "verified");
+    // Round 7 (Lucky): "Fixed" only after 2 clean runs.
+    assert.equal(second.diff.fixed, 0);
+    const kept = first.created.map((i) => second.changed.find((c) => c.id === i.id) ?? i);
+    assert.notEqual(kept.find((i) => i.rule === "android:debuggable")?.status, "verified");
+    const third = syncIssues(second.project, run("r3", ["android:backup"]), kept);
+    assert.equal(third.diff.fixed, 1);
+    assert.equal(third.changed.find((i) => i.rule === "android:debuggable")?.status, "verified");
   });
 
   it("keeps API issues open when the endpoint could not be reached", () => {

@@ -172,7 +172,7 @@ describe("choosing tools", () => {
 
   it("offers the right tools for each product type", () => {
     const ids = (p: Parameters<typeof cleanChoices>[0]) => TOOLS.filter((t) => t.products.includes(p)).map((t) => t.id);
-    assert.deepEqual(ids("website"), ["lighthouse", "vnu", "zap", "nuclei", "testssl", "malware", "surface", "lookalike", "verapdf", "browser-matrix", "ai-eval", "email-render", "pairwise", "export-code", "vpat", "region-speed", "inapp-browser", "print-layout", "webrtc", "page-watch", "ai-cost", "messaging", "pqc", "soc2", "backlinks", "rank-tracking", "ai-visibility", "windows-browser", "device-matrix", "game-test", "voice-bot", "tracker-export", "byo-playwright", "glv-probes", "glv-attack", "ai-redteam", "ports", "mcp-attack", "race", "chaos", "zap-active", "k6", "jmeter", "cloud", "mac-safari", "mac-voiceover", "conn-ssh", "conn-hostinger", "conn-mcp", "k8s", "log-seo", "dr-drill"]);
+    assert.deepEqual(ids("website"), ["ai-tester", "lighthouse", "vnu", "zap", "nuclei", "testssl", "malware", "surface", "lookalike", "verapdf", "browser-matrix", "ai-eval", "email-render", "pairwise", "export-code", "vpat", "region-speed", "inapp-browser", "print-layout", "webrtc", "page-watch", "ai-cost", "messaging", "pqc", "soc2", "backlinks", "rank-tracking", "ai-visibility", "windows-browser", "device-matrix", "game-test", "voice-bot", "tracker-export", "byo-playwright", "glv-probes", "glv-attack", "ai-redteam", "ports", "mcp-attack", "race", "chaos", "zap-active", "k6", "jmeter", "cloud", "mac-safari", "mac-voiceover", "conn-ssh", "conn-hostinger", "conn-mcp", "k8s", "log-seo", "dr-drill"]);
     assert.deepEqual(ids("api"), ["zap", "nuclei", "testssl", "surface", "ai-eval", "pairwise", "export-code", "region-speed", "ai-cost", "messaging", "pqc", "soc2", "voice-bot", "tracker-export", "glv-probes", "ai-redteam", "ports", "mcp-attack", "race", "chaos", "zap-active", "k6", "jmeter", "schemathesis", "newman", "replay", "openapi-diff", "api-mock", "payments", "reconciliation", "data-quality", "queues", "tracing", "cloud", "conn-ssh", "conn-hostinger", "conn-mcp", "k8s", "dr-drill", "db-code"]);
     assert.deepEqual(ids("code"), ["pqc", "soc2", "data-quality", "queues", "gitleaks", "opengrep", "osv-scanner", "trivy", "mutation", "cloud", "sbom", "unit-tests", "model-security", "iac", "code-fuzz", "browser-ext", "desktop-app", "iast", "conn-ssh", "conn-hostinger", "k8s", "db-code"]);
     assert.deepEqual(ids("ios"), ["tracker-export", "mac-ios-sim", "appium", "mobsf", "maestro", "store-listing", "iap", "push-send"], "the Mac helper and the test phone run the app; the iOS engine itself reads the IPA");
@@ -301,7 +301,10 @@ describe("merging tools into one report", () => {
     const s2 = syncIssues(s1.project, { ...first, id: "r2", result: failed }, issues);
     assert.equal(s2.diff.fixed, 0, "not checked again, so not fixed");
     const s3 = syncIssues(s1.project, { ...first, id: "r3", result: result([], ["https://x/"]) }, issues);
-    assert.equal(s3.diff.fixed, 1, "the tool ran and did not find it: fixed");
+    // Round 7 (Lucky): "Fixed" only after 2 clean runs in a row.
+    assert.equal(s3.diff.fixed, 0, "the tool ran once and did not find it: not fixed yet");
+    const s3b = syncIssues(s3.project, { ...first, id: "r3b", result: result([], ["https://x/"]) }, issues.map((i) => s3.changed.find((c) => c.id === i.id) ?? i));
+    assert.equal(s3b.diff.fixed, 1, "the tool ran twice and did not find it: fixed");
     const s4 = syncIssues(s1.project, { ...first, id: "r4", tools: [], result: result([], ["https://x/"]) }, issues);
     assert.equal(s4.diff.fixed, 0, "the tool was turned off for this run");
   });
