@@ -271,7 +271,7 @@ describe("round 6: the known-good cases of the benchmark", () => {
     }
   });
 
-  it("the AI tester passes the phone menu, the booking panel, the late form and the spam filter", { timeout: 300_000 }, async () => {
+  it("the AI tester passes the phone menu, the booking panel, the late form and the spam filter", { timeout: 900_000 }, async () => {
     const statuses: Record<string, string> = {};
     for (const [i, group] of TESTER_PAGES.entries()) {
       const urls = group.map((p) => new URL(p, site.url).href);

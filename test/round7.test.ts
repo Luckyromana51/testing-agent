@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, it } from "node:test";
 import { isStaticCall } from "../src/app/calls.js";
 import { judgeSignIn, SIGNED_IN_PAGES, TESTER_PAGES, TRAPS } from "../src/benchmark/index.js";
@@ -6,6 +9,7 @@ import type { Bug } from "../src/bugs.js";
 import { compareHistory, FIXED_AFTER, testedOf, type BugSnap, type SiteSnapshot } from "../src/history.js";
 import { compareWithHuman, parseHumanList, similarity } from "../src/human-compare.js";
 import { isInfraCookie, isInfraUrl } from "../src/infra-noise.js";
+import { createApp } from "../src/server.js";
 import { finalVerdict, REPEATS } from "../src/runner/recheck.js";
 import { autoGoals, requirementCases, settleRequirement } from "../src/tester/features.js";
 import { monkeyStep } from "../src/tester/explorer.js";
@@ -14,7 +18,7 @@ import { secondMethod } from "../src/tester/index.js";
 import type { RunData } from "../src/tester/runner.js";
 import { DELETES, NEVER, NEVER_CLICK, NEVER_PAY } from "../src/tester/safety.js";
 import type { CaseResult, PageInfo, SiteMap, TestCase } from "../src/tester/types.js";
-import type { ScanResult } from "../src/types.js";
+import type { Run, ScanResult } from "../src/types.js";
 
 /*
  * Round 7 (Lucky, December 2026): the pure parts of the fixes, quick to run on every push. The
@@ -226,5 +230,45 @@ describe("round 7, 18: the tool against one human tester", () => {
   });
   it("never matches a bug on another page", () => {
     assert.equal(similarity({ text: "Image has no alt text", page: "/about" }, bugs[0]), 0);
+  });
+});
+
+describe("round 7, 18: the human-tester comparison is kept with the test", () => {
+  it("saves the pasted list, compares it, and removes it", async () => {
+    process.env.AUTH_DISABLED = "1";
+    const dir = await mkdtemp(path.join(tmpdir(), "glv-r7-human-"));
+    const { app, stores } = await createApp({ dataDir: dir });
+    try {
+      const run: Run = {
+        id: "r7h",
+        url: "https://kb.test/",
+        status: "done",
+        createdAt: "2026-12-05T00:00:00Z",
+        progress: [],
+        result: {
+          startUrl: "https://kb.test/",
+          startedAt: "",
+          finishedAt: "",
+          pages: [{ url: "https://kb.test/images", status: 200, title: "", loadMs: 1 }],
+          findings: [{ id: "f1", category: "accessibility", severity: "medium", title: "Image has no alt text", detail: "", pageUrl: "https://kb.test/images", rule: "axe:image-alt", agent: "web.accessibility" }],
+          scores: { functional: 100, accessibility: 90, seo: 100, security: 100, performance: 100, mobile: 100 },
+          overallScore: 95,
+        },
+      } as unknown as Run;
+      stores.runs.save(run);
+      const call = async (method: "GET" | "POST", payload?: object) => (await app.inject({ method, url: "/api/runs/r7h/human-compare", remoteAddress: "127.0.0.1", ...(payload ? { payload } : {}) })).json();
+      assert.equal((await call("GET")).compare, null);
+      const saved = await call("POST", { tester: "Asha", text: "Picture without alternative text /images\nSearch shows nothing /search" });
+      assert.equal(saved.compare.counts.both, 1);
+      assert.equal(saved.compare.counts.onlyHuman, 1);
+      assert.equal(saved.compare.tester, "Asha");
+      assert.equal((await call("GET")).compare.counts.human, 2);
+      assert.equal((await call("POST", { text: "" })).compare, null);
+      assert.equal(stores.runs.get("r7h")?.humanList, undefined);
+    } finally {
+      delete process.env.AUTH_DISABLED;
+      await app.close();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
