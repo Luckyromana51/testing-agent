@@ -69,6 +69,7 @@ export const keyboardAgent: PageAgent = {
     const stops: TabStop[] = [];
     let sameInARow = 0;
     let trapped = "";
+    let cancels = false;
     for (let i = 0; i < 70; i++) {
       await page.keyboard.press("Tab");
       const stop = (await page.evaluate(`(function () {
@@ -108,6 +109,17 @@ export const keyboardAgent: PageAgent = {
         sameInARow++;
         if (sameInARow >= 3) {
           trapped = stop.desc;
+          // A second, different method (round 7): send the Tab key straight to the stuck element.
+          // When the page's own code cancels it, the trap is in the page, not in how this browser
+          // moves focus.
+          cancels = (await page
+            .evaluate(`(function () {
+              var el = document.activeElement;
+              if (!el || el === document.body) return false;
+              var ev = new KeyboardEvent("keydown", { key: "Tab", code: "Tab", keyCode: 9, bubbles: true, cancelable: true });
+              return !el.dispatchEvent(ev);
+            })()`)
+            .catch(() => false)) as boolean;
           break;
         }
         continue;
@@ -132,6 +144,7 @@ export const keyboardAgent: PageAgent = {
             "Pressing Tab stops moving forward, so a keyboard user cannot reach the rest of the page (WCAG 2.1.2, level A). Let Tab and Shift+Tab leave every widget, or tell the user which key does.",
           pageUrl: url,
           evidence: trapped,
+          ...(cancels ? { confirmedBy: "The page's own code cancels the Tab key on that element (checked a second way, by sending the key event straight to it)." } : {}),
         }),
       );
     }

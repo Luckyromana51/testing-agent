@@ -113,8 +113,12 @@ async function otherEngine(): Promise<{ browser: Browser; name: string } | undef
   return full ? { browser: full, name: "a separate full Chromium browser (Firefox and WebKit are not installed on this server)" } : undefined;
 }
 
-/** Runs one agent on a new page of `context`, alone, and says which of the rules it saw. */
-async function runAlone(context: BrowserContext, p: PendingSevere): Promise<Set<string>> {
+/**
+ * Runs one agent on a new page of `context`, alone, and says which of the rules it saw. A check
+ * that proves a problem a second, different way itself (the keyboard check sends the key straight
+ * to the field) sets `confirmedBy`: those proofs come back in `proofs`.
+ */
+async function runAlone(context: BrowserContext, p: PendingSevere, proofs?: Map<string, string>): Promise<Set<string>> {
   const page = await context.newPage();
   const guard = await readOnly(page).catch(() => undefined);
   try {
@@ -126,7 +130,9 @@ async function runAlone(context: BrowserContext, p: PendingSevere): Promise<Set<
     const popups = await closePopups(page).catch(() => ({ open: 0, left: 0 }));
     const second = popups.open ? await p.agent.run({ ...p.ctx(), page, signals, browser: context }) : first;
     // Seen with the page as it opens and still there once pop-ups are closed.
-    return new Set(second.filter((x) => first.some((y) => y.rule === x.rule)).map((x) => x.rule));
+    const both = second.filter((x) => first.some((y) => y.rule === x.rule));
+    for (const x of both) if (x.confirmedBy) proofs?.set(x.rule, x.confirmedBy);
+    return new Set(both.map((x) => x.rule));
   } finally {
     await guard?.off().catch(() => {});
     await page.close().catch(() => {});
@@ -137,8 +143,9 @@ async function runAlone(context: BrowserContext, p: PendingSevere): Promise<Set<
  * Round 7 (Lucky): every High and Critical a page check found is checked again once every page is
  * tested, so nothing else loads at the same time: the page is opened ${REPEATS} times, each alone in
  * a fresh tab, and once more by a different method (the same check in another browser engine,
- * Firefox or WebKit). Only a problem seen every time, and by the other method, is a bug; the rest
- * go to "Needs manual check" with what was seen.
+ * Firefox or WebKit), unless the check proved it a different way itself in every repeat (its
+ * `confirmedBy`). Only a problem seen every time, and by the other method, is a bug; the rest go
+ * to "Needs manual check" with what was seen.
  */
 export async function confirmAlone(context: BrowserContext, site: object, log: (m: string) => void = () => {}, signal?: AbortSignal): Promise<void> {
   const q = queueOf(site).splice(0);
@@ -173,12 +180,17 @@ export async function confirmAlone(context: BrowserContext, site: object, log: (
       const todo = list.filter((p) => !decided.includes(p));
       if (!todo.length) continue;
       const seen = new Map<string, number>(todo.map((p) => [p.f.rule, 1])); // the first fresh copy counted
+      /** The check's own different method, when it proved the problem a second way in every repeat. */
+      const own = new Map<string, string>(todo.filter((p) => p.f.confirmedBy).map((p) => [p.f.rule, p.f.confirmedBy!]));
       for (let i = 1; i < REPEATS; i++) {
-        const rules = await runAlone(context, p0).catch(() => new Set<string>());
+        const proofs = new Map<string, string>();
+        const rules = await runAlone(context, p0, proofs).catch(() => new Set<string>());
         for (const p of todo) if (rules.has(p.f.rule)) seen.set(p.f.rule, (seen.get(p.f.rule) ?? 0) + 1);
+        for (const r of [...own.keys()]) if (!proofs.has(r)) own.delete(r);
       }
       let otherSeen: Set<string> | undefined;
-      if ([...seen.values()].some((n) => n >= REPEATS)) {
+      // Another browser engine only for what the check could not prove a second way itself.
+      if (todo.some((p) => (seen.get(p.f.rule) ?? 0) >= REPEATS && !own.has(p.f.rule))) {
         if (other === null) {
           other = await otherEngine();
           if (other) {
@@ -190,10 +202,13 @@ export async function confirmAlone(context: BrowserContext, site: object, log: (
       }
       for (const p of todo) {
         const n = seen.get(p.f.rule) ?? 0;
-        const v = finalVerdict(n, REPEATS, otherSeen ? otherSeen.has(p.f.rule) : undefined);
+        const proof = own.get(p.f.rule);
+        const v = finalVerdict(n, REPEATS, proof ? true : otherSeen ? otherSeen.has(p.f.rule) : undefined);
         const r = byRule.get(p.f.rule) ?? { kept: 0, not: 0, how: "" };
         if (v.keep) {
-          const how = `Seen ${n} of ${REPEATS} times, each time alone in a fresh tab, and again in ${other?.name ?? "another browser engine"}`;
+          const how = proof
+            ? `Seen ${n} of ${REPEATS} times, each time alone in a fresh tab, and proved a different way: ${proof.replace(/^./, (c) => c.toLowerCase()).replace(/\.$/, "")}`
+            : `Seen ${n} of ${REPEATS} times, each time alone in a fresh tab, and again in ${other?.name ?? "another browser engine"}`;
           p.f.reproduced = { tries: REPEATS + 1, failed: REPEATS + 1 };
           p.f.confidence = "high";
           p.f.confirmedBy = how;

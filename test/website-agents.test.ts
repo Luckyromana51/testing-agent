@@ -157,6 +157,9 @@ describe("website agents on a site with planted problems", () => {
   it("names the right severity and gives evidence for what it found", () => {
     const one = (rule: string) => planted.findings.find((f) => f.rule === rule)!;
     assert.equal(one("a11y:keyboard-trap").severity, "high");
+    // Round 7: 3 repeats alone, and proved a second way by the check itself (the key event sent
+    // straight to the field is cancelled by the page), so it does not depend on another engine.
+    assert.match(one("a11y:keyboard-trap").confirmedBy ?? "", /Seen 3 of 3 times, each time alone in a fresh tab, and proved a different way: the page's own code cancels the Tab key/);
     assert.equal(one("sec:password-in-url").severity, "high");
     assert.equal(one("sec:html-comment").severity, "high");
     assert.match(one("sec:vulnerable-js").title, /jQuery 1\.12\.4/);
