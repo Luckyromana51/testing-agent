@@ -78,8 +78,8 @@ describe("AI tester: test files and output checks", () => {
     await writeFile(f, makePdf([TEST_COLOURS[1], TEST_COLOURS[0]]));
     const out = await checkOutput(f, { type: "pdf", pages: 3, pageColours: TEST_COLOURS.slice(0, 3), noBlankPages: true }, dir, "o");
     const bad = out.checks.filter((c) => !c.ok).map((c) => c.text);
-    assert.ok(bad.some((t) => /2 page\(s\), but 3/.test(t)), bad.join("; "));
-    assert.ok(bad.some((t) => /not in the order/.test(t)), bad.join("; "));
+    assert.ok(bad.some((t) => /It has 2 pages, but 3 were expected/.test(t)), bad.join("; "));
+    assert.ok(bad.some((t) => /do not follow the order/.test(t)), bad.join("; "));
     assert.ok(out.previews?.length);
   });
 });
@@ -161,7 +161,7 @@ describe("AI tester: end to end on an image-to-PDF converter", () => {
     assert.equal(c.outputs[0]?.pages, 3);
     assert.ok(c.steps.every((s) => s.screenshot), "a screenshot after every step");
     assert.ok(c.har);
-    if (hasPoppler) assert.ok(c.outputs[0].checks.some((k) => k.ok && /same order/.test(k.text)));
+    if (hasPoppler) assert.ok(c.outputs[0].checks.some((k) => k.ok && /follow the order/.test(k.text)));
   });
 
   it("passes the polite-refusal cases on the good site", () => {
@@ -175,8 +175,8 @@ describe("AI tester: end to end on an image-to-PDF converter", () => {
   it("catches the broken converter: missing page and wrong order, re-run before reporting", () => {
     const c = badRun.report.cases.find((x) => x.kind === "upload-convert");
     assert.equal(c?.status, "failed");
-    assert.match(c?.actual ?? "", /2 page\(s\), but 3/);
-    if (hasPoppler) assert.match(c?.actual ?? "", /not in the order/);
+    assert.match(c?.actual ?? "", /It has 2 pages, but 3 were expected/);
+    if (hasPoppler) assert.match(c?.actual ?? "", /do not follow the order/);
     assert.equal(c?.tries, 2);
     assert.equal(c?.failures, 2);
     const f = badRun.findings.find((x) => x.rule === "ai-tester:upload-convert");

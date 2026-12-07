@@ -109,6 +109,16 @@ export function BugsTab({ runId, hasProject }: { runId: string; hasProject: bool
                 </a>
               </div>
               <div className="muted small">{m.why}</div>
+              {m.evidence && m.evidence.length > 0 && (
+                <>
+                  <div className="stat-label">What the test saw</div>
+                  <ul className="small">
+                    {m.evidence.map((s, j) => (
+                      <li key={j}>{s}</li>
+                    ))}
+                  </ul>
+                </>
+              )}
               <div className="stat-label">To check it</div>
               <ol>
                 {m.steps.map((s, j) => (

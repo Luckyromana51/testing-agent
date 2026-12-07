@@ -60,7 +60,9 @@ document.getElementById("go").addEventListener("click", async function () {
   if (!f.files.length) { ${buggy ? "" : 'msg.className = "error"; msg.textContent = "Please choose at least one image."; return;'} }
   var fd = new FormData(); for (var i = 0; i < f.files.length; i++) fd.append("images", f.files[i]);
   msg.textContent = "Converting…";
-  var r = await fetch("/convert", { method: "POST", body: fd });
+  var r;
+  try { r = await fetch("/convert", { method: "POST", body: fd }); }
+  catch (e) { ${buggy ? "throw e;" : 'msg.className = "error"; msg.textContent = "Could not convert: check your internet connection and try again."; return;'} }
   if (!r.ok) { var t = await r.text(); ${buggy ? "throw new Error('convert failed ' + r.status);" : 'msg.className = "error"; msg.textContent = t; return;'} }
   var blob = await r.blob(); var a = document.getElementById("dl"); a.href = URL.createObjectURL(blob); a.style.display = "inline-block"; msg.textContent = "Done! Your PDF is ready.";
 });

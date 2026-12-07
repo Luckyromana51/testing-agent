@@ -6,6 +6,7 @@ import { WEB_PRODUCTS } from "../products.js";
 import type { Severity } from "../types.js";
 import { lastLine, runProcess } from "./process.js";
 import type { Tool, ToolContext, ToolFinding, ToolOutput } from "./types.js";
+import { isInfraCookie } from "../infra-noise.js";
 
 const require = createRequire(import.meta.url);
 
@@ -19,7 +20,7 @@ interface Audit {
   displayValue?: string;
   numericValue?: number;
   metricSavings?: Record<string, number>;
-  details?: { type?: string; overallSavingsMs?: number; items?: { url?: string }[] };
+  details?: { type?: string; overallSavingsMs?: number; items?: { url?: string; name?: string; issueType?: string }[] };
 }
 interface Lhr {
   finalDisplayedUrl?: string;
@@ -96,18 +97,34 @@ export function readLighthouse(lhr: Lhr, pageUrl: string, device: string): { fin
     });
   }
 
+  // Round 8 (Lucky: "ignore the __cf_bm cookie"): Cloudflare's own cookies (set by any file served
+  // through Cloudflare, cdnjs included) are not the site's. Lighthouse's third-party cookie list and
+  // the cookie lines of Chrome's Issues panel leave them out; nothing left, no finding.
+  const tp = lhr.audits["third-party-cookies"]?.details?.items ?? [];
+  const onlyInfra = tp.length > 0 && tp.every((i) => isInfraCookie(i.name ?? ""));
   for (const r of cats["best-practices"]?.auditRefs ?? []) {
     const a = lhr.audits[r.id];
     if (!a || r.weight === 0 || COVERED.has(a.id) || a.score === null || a.score >= 1) continue;
     if (a.scoreDisplayMode !== "binary" && a.scoreDisplayMode !== "numeric") continue;
+    let evidence = a.displayValue;
+    if (a.id === "third-party-cookies") {
+      const real = (a.details?.items ?? []).filter((i) => !isInfraCookie(i.name ?? ""));
+      if (!real.length) continue;
+      evidence = real.slice(0, 8).map((i) => `${i.name ?? "cookie"}${i.url ? ` (from ${i.url})` : ""}`).join("\n");
+    }
+    if (a.id === "inspector-issues") {
+      const items = (a.details?.items ?? []).filter((i) => !(onlyInfra && /cookie|samesite/i.test(i.issueType ?? "")));
+      if (!items.length) continue;
+      evidence = `Chrome's Issues panel lists: ${[...new Set(items.map((i) => i.issueType ?? "an issue"))].join(", ")}`;
+    }
     findings.push({
       category: /https|csp|vulnerab|geolocation|notification|inspector|deprecat/i.test(a.id) ? "security" : "functional",
       rule: `lighthouse:bp-${a.id}`,
       severity: "low",
-      title: a.title,
+      title: a.title.replace(/`/g, ""),
       detail: `${plain(a.description)} (${where})`,
       pageUrl,
-      ...(a.displayValue ? { evidence: a.displayValue } : {}),
+      ...(evidence ? { evidence } : {}),
     });
   }
   return { findings, summary };

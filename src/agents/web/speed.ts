@@ -259,6 +259,18 @@ export async function recheckSpeed(
           ? [`Open ${f.pageUrl} in a fresh browser window and do not scroll or click`, "Watch whether text, buttons or pictures move after they appear (Chrome DevTools > Performance shows Layout shifts, or use PageSpeed Insights)", `Repeat 3 times: the middle score here was ${show("cls", mid)}`]
           : [`Open ${f.pageUrl} in a fresh browser window`, `Time how long until ${r.key === "lcp" ? "the main picture or heading shows" : r.key === "ttfb" ? "the server starts sending the page" : "the page stops loading"} (Chrome DevTools > Performance, or PageSpeed Insights)`, `Repeat 3 times and take the middle number: ${secs(mid)} here`];
       f.underLoad = false;
+      // Round 8 (Lucky: "CLS went 0.11, 0.13, 0.19"): runs that disagree (some under the limit, some
+      // over), or a layout jump score that varies a lot between runs, need a person to confirm.
+      const spread = r.key === "cls" && Math.min(...v) > 0 && Math.max(...v) / Math.min(...v) > 1.5;
+      if ((over > 0 && over < v.length) || spread) {
+        toManual(
+          f,
+          "needs-confirmation",
+          `The 3 runs on a clean first load differ (${list}): ${over} of ${v.length} over the limit of ${show(r.key, r.limit)}. The number is not steady, so a person should confirm it before it counts as a bug.`,
+          [`Open https://pagespeed.web.dev/ and test ${f.pageUrl} 2 or 3 times`, `Look at ${r.key === "cls" ? "Cumulative Layout Shift" : r.key === "lcp" ? "Largest Contentful Paint" : r.key === "ttfb" ? "Time to First Byte" : "the load time"}`, `Check that it stays ${r.key === "cls" ? `under ${r.limit}` : `under ${secs(r.limit)}`}: this test saw ${list}`],
+        );
+        log(`${url}: ${r.label} ${list} varies between runs, marked "needs confirmation"`);
+      }
     }
   }
   for (const f of timing) {

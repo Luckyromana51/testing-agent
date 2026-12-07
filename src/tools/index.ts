@@ -1,3 +1,4 @@
+import { onlyInfraCookies } from "../infra-noise.js";
 import { aiTesterTool } from "./ai-tester.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { CONNECTION_TOOLS } from "../connections/tools.js";
@@ -542,6 +543,11 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
       for (const r of out.reports ?? []) await scrub(path.join(input.artifactsDir, r.file), secrets).catch(() => {});
       let merged = 0;
       for (const f of out.findings) {
+        // Round 8: cookie findings about Cloudflare's own cookies (__cf_bm...) are not the site's.
+        if (onlyInfraCookies(f)) {
+          merged++;
+          continue;
+        }
         if (fold(f, own, byKey, tool.name)) {
           merged++;
           continue;

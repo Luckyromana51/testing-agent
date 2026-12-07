@@ -22,7 +22,8 @@ export interface AgentInfo {
 
 /** Everything the browser saw while loading one page. */
 export interface PageSignals {
-  consoleErrors: { text: string; source: string }[];
+  /** Round 8: line and column of the message (for a blocked inline script: its place in the page). CSP messages are kept whole (they end with the hash). */
+  consoleErrors: { text: string; source: string; line?: number; column?: number }[];
   pageErrors: string[];
   failedRequests: string[];
   badResponses: string[];

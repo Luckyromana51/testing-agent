@@ -182,7 +182,9 @@ export async function checkOutput(file: string, expect: OutputExpectation, previ
     }
     out.pages = pages;
     if (sizes.length) out.pageSizes = [...new Set(sizes)];
-    if (expect.pages !== undefined) ok(pages === expect.pages, pages === expect.pages ? `${pages} page(s), one for each file uploaded` : `It has ${pages} page(s), but ${expect.pages} file(s) were uploaded`);
+    // Round 8: the check says why that many pages were expected ("3 files of 2 pages each").
+    const why = expect.pagesWhy ?? "one for each file uploaded";
+    if (expect.pages !== undefined) ok(pages === expect.pages, pages === expect.pages ? `${pages} page${pages === 1 ? "" : "s"}, as expected (${why})` : `It has ${pages} page${pages === 1 ? "" : "s"}, but ${expect.pages} ${expect.pages === 1 ? "was" : "were"} expected (${why})`);
     else ok(pages > 0, pages > 0 ? `${pages} page(s)` : "The PDF has no pages");
     if (colours.length) {
       const blanks = colours.map((c, i) => (c.blank ? i + 1 : 0)).filter(Boolean);
@@ -194,7 +196,8 @@ export async function checkOutput(file: string, expect: OutputExpectation, previ
           const got = colours[i]?.rgb;
           if (!got || !near(got, want)) wrong.push(i + 1);
         });
-        ok(!wrong.length, wrong.length ? `The pages are not in the order the pictures were uploaded (page ${wrong.join(", ")} show${wrong.length > 1 ? "" : "s"} the wrong picture)` : "The pages are in the same order as the pictures uploaded");
+        const order = expect.coloursWhy ?? "the order the pictures were uploaded";
+        ok(!wrong.length, wrong.length ? `The pages do not follow ${order} (page ${wrong.join(", ")} show${wrong.length > 1 ? "" : "s"} the wrong content)` : `The pages follow ${order}`);
       }
     }
   } else if (["png", "jpg", "gif", "webp"].includes(type)) {

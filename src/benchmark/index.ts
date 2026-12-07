@@ -39,7 +39,7 @@ export interface Trap {
 }
 
 /** Round 6: the pages the AI tester runs on (rules only, forms really sent: it is our own site), in groups that share one run. */
-export const TESTER_PAGES: string[][] = [["/phone-menu", "/book"], ["/late-form"], ["/spam-form"], ["/app/login"]];
+export const TESTER_PAGES: string[][] = [["/phone-menu", "/book"], ["/late-form"], ["/spam-form"], ["/app/login"], ["/tools/merge-pdf", "/tools/remove-pages", "/tools/broken-merge"], ["/shop/widget"]];
 
 export const PLANTED: Planted[] = [
   { page: "/terms", name: "\"I agree\" tick box covered by a bar on a phone", expect: /^(family:consent-agree|ui:consent-button-covered)$/ },
@@ -53,6 +53,12 @@ export const PLANTED: Planted[] = [
   { page: "/spam", name: "Hidden spam links to other sites", expect: /^hack:hidden-links$/ },
   { page: "/slow", name: "Main picture appears after 3.5 s (LCP)", expect: /^(family:slow-load|perf:lcp)$/ },
   { page: "/offer", name: "Countdown that starts again on every visit", expect: /^dark:fake-timer$/ },
+  // Round 8 (Lucky): a real CSP block, whose card must show the console message, the line and the hash.
+  { page: "/csp-inline", name: "Inline script blocked by the site's own Content-Security-Policy", expect: /^csp-violation$/ },
+  // Round 8 (Lucky: "Upload → Operation → Download → Check output"): a merge tool that drops a file.
+  { page: "/tools/broken-merge", name: "Merge tool leaves out one of the 3 files (4 pages instead of 6)", expect: /^ai-tester:upload-convert$/ },
+  // Round 8 (Lucky: business-logic tests for shops): a cart that takes any coupon code.
+  { page: "/shop/widget", name: "Cart accepts a made-up coupon code and takes 10% off", expect: /^ai-tester:cart-coupon$/ },
 ];
 
 export const TRAPS: Trap[] = [
@@ -76,6 +82,10 @@ export const TRAPS: Trap[] = [
   { page: "/busy", name: "Slow under load: slow only while many pages load at once, layout jump only on scroll", forbid: /^(perf:lcp|perf:cls|perf:ttfb|slow-page)$/, severe: true },
   // Round 7 (Lucky, December 2026): two more false alarms seen on real sites.
   { page: "/", name: "Cloudflare's own cookie (__cf_bm) and files (/cdn-cgi/) are not the site's bugs", forbid: /^(sec:cookie-flags|broken-resource|failed-request|console-error)$/ },
+  // Round 8 (Lucky: "Merge PDF and Remove pages work by hand"): the AI tester must finish both, with every error test.
+  { page: "/tools/merge-pdf", name: "Merge PDF: 3 files, the button turns on after they are read; errors, slow server, retry and a double press handled", forbid: /^ai-tester:/, severe: true },
+  { page: "/tools/remove-pages", name: "Remove pages: choose a page as the hint says, then download; errors, slow server, retry and a double press handled", forbid: /^ai-tester:/, severe: true },
+  { page: "/shop/widget", name: "Shop: add to cart and checkout work, a quantity of -1 is refused", forbid: /^ai-tester:(cart-checkout|cart-quantity)$/, severe: true },
   { page: "/app/login", name: "Wrong password: the message is a toast that disappears after 2 s", forbid: /^ai-tester:login-wrong-password$/, severe: true },
 ];
 

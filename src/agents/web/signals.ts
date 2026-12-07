@@ -1,5 +1,5 @@
 import type { Page, Request } from "playwright";
-import { isInfraUrl } from "../../infra-noise.js";
+import { isInfraUrl, isOwnBlock } from "../../infra-noise.js";
 import { mixedContentFinding } from "../../runner/checks/security.js";
 import { finding } from "../../runner/finding.js";
 import { WEB_PRODUCTS } from "../../products.js";
@@ -33,14 +33,26 @@ export function listen(page: Page): PageSignals {
       return false;
     }
   };
+  // Round 8: what the test blocked itself (safe mode, blocked addresses) is not the site's error.
+  const ownBlocked = new Set<string>();
   page.on("console", (msg) => {
-    if (msg.type() === "error" && !isInfraUrl(msg.location().url ?? "") && !/\/cdn-cgi\//.test(msg.text())) s.consoleErrors.push({ text: msg.text().slice(0, 300), source: msg.location().url });
+    if (msg.type() !== "error" || isInfraUrl(msg.location().url ?? "") || /\/cdn-cgi\//.test(msg.text())) return;
+    if (isOwnBlock(msg.text()) || [...ownBlocked].some((u) => msg.text().includes(u))) return;
+    const loc = msg.location();
+    // Round 8 (Lucky): a CSP message is kept whole: it ends with the hash the browser asks for.
+    const csp = /Content Security Policy/i.test(msg.text());
+    s.consoleErrors.push({ text: msg.text().slice(0, csp ? 2000 : 300), source: loc.url, ...(typeof loc.lineNumber === "number" ? { line: loc.lineNumber + 1, column: (loc.columnNumber ?? 0) + 1 } : {}) });
   });
   page.on("pageerror", (err) => !/\/cdn-cgi\//.test(err.stack ?? "") && s.pageErrors.push(err.message.slice(0, 300)));
   page.on("requestfailed", (req) => {
     if (isInfraUrl(req.url())) return; // Cloudflare's own files (Round 7)
     const reason = req.failure()?.errorText ?? "failed";
     if (reason.includes("ERR_ABORTED")) return; // navigation away, not a real failure
+    if (isOwnBlock(reason)) {
+      // The test's own block (safe mode, a blocked address): not the site's failure.
+      if (ownBlocked.size < 50) ownBlocked.add(req.url());
+      return;
+    }
     if (isMainDocument(req)) return; // the page itself failing is reported once, by the crawler
     s.failedRequests.push(`${req.url()} (${reason})`);
   });
@@ -137,15 +149,7 @@ export const jsErrorsAgent: PageAgent = {
         "script(s) or style(s) blocked by an integrity check",
         "The browser refused to run a file because its content does not match the integrity hash the page gave for it, so that feature does not work. This usually happens after a deploy when the file changed but the hash did not, or when the hash was copied wrongly.",
       ),
-      ...group(
-        url,
-        csp.map((c) => c.text),
-        "csp-violation",
-        "medium",
-        "Content-Security-Policy violation(s)",
-        "The site's own security policy blocked something the page tried to load or run. Either the policy is too strict for a feature you use, or something unexpected was injected.",
-        "security",
-      ),
+      ...cspFindings(url, csp),
       ...group(
         url,
         rest.filter((c) => !isThirdParty(c.source)).map((c) => c.text),
@@ -165,6 +169,64 @@ export const jsErrorsAgent: PageAgent = {
     ];
   },
 };
+
+/** What a CSP console message says, in parts: what was blocked, where, the rule, and the hash the browser asks for. */
+export function cspParts(c: { text: string; source: string; line?: number; column?: number }, pageUrl: string): { what: string; where: string; directive?: string; hash?: string } {
+  const t = c.text;
+  const file = /Refused to (?:load|execute|connect to|frame|apply)[^']*'([^']+)'/i.exec(t)?.[1];
+  const what = /inline script/i.test(t) ? "an inline script (a <script> written in the page)" : /inline (style|event handler)/i.test(t) ? `an inline ${/style/i.test(t) ? "style" : "event handler (onclick=...)"}` : /eval/i.test(t) ? "eval() in a script" : file ? `the file ${file}` : "something the page tried to load or run";
+  let where = c.source || pageUrl;
+  try {
+    const u = new URL(where);
+    if (u.href.split("#")[0] === pageUrl.split("#")[0] && c.line) where = `${u.pathname || "/"} (the page itself, Chrome shows it as "(index):${c.line}"), line ${c.line}${c.column ? `, column ${c.column}` : ""}`;
+    else if (c.line) where = `${u.href}, line ${c.line}${c.column ? `, column ${c.column}` : ""}`;
+  } catch {
+    /* keep the source as given */
+  }
+  const directive = /directive:?\s*"([^"]+)"/i.exec(t)?.[1];
+  const hash = /'(sha(?:256|384|512)-[A-Za-z0-9+/=]+)'/.exec(t)?.[1];
+  return { what, where, ...(directive ? { directive } : {}), ...(hash ? { hash } : {}) };
+}
+
+/**
+ * Round 8 (Lucky: "1 Content-Security-Policy violation(s)" is a real bug, Chrome shows "an inline
+ * script at (index):276 is blocked"): the card shows the exact console message, where the script is
+ * (page and line), the rule that blocked it and the hash Chrome asks for, so a developer can fix it
+ * in one go. Each different message is its own line of proof.
+ */
+function cspFindings(url: string, csp: PageSignals["consoleErrors"]): Finding[] {
+  const seen = new Map<string, PageSignals["consoleErrors"][number]>();
+  for (const c of csp) if (!seen.has(c.text)) seen.set(c.text, c);
+  const list = [...seen.values()];
+  if (!list.length) return [];
+  const parts = list.map((c) => ({ c, p: cspParts(c, url) }));
+  const first = parts[0];
+  const hashes = [...new Set(parts.map((x) => x.p.hash).filter(Boolean))] as string[];
+  const evidence = parts
+    .slice(0, 8)
+    .map(({ c, p }, i) => [`${i + 1}. Console message: ${c.text}`, `   Blocked: ${p.what}`, `   Where: ${p.where}`, ...(p.directive ? [`   Rule that blocked it: ${p.directive}`] : []), ...(p.hash ? [`   Hash the browser asks for: '${p.hash}'`] : [])].join("\n"))
+    .join("\n");
+  const fix = hashes.length
+    ? `Add ${hashes.map((h) => `'${h}'`).join(" ")} to the ${first.p.directive?.split(" ")[0] ?? "script-src"} part of the Content-Security-Policy header, or move the script into a file on your own domain. (If the script is not yours, it was injected: find where it comes from before allowing it.)`
+    : "Allow that source in the Content-Security-Policy header, or remove what the page tries to load. If you do not recognise it, it was injected: find where it comes from first.";
+  return [
+    {
+      ...finding({
+        category: "security",
+        rule: "csp-violation",
+        severity: "medium",
+        title: `${list.length} Content-Security-Policy violation(s)`,
+        detail: `The site's own security policy blocked ${first.p.what} at ${first.p.where}, so it does not run. Either the policy is too strict for a feature you use, or something unexpected was injected. Fix: ${fix}`,
+        pageUrl: url,
+        evidence,
+        count: list.length,
+      }),
+      steps: [`Open ${url} in Chrome`, "Open DevTools (F12) and the Console tab", `See the red line: "${first.c.text.slice(0, 160)}${first.c.text.length > 160 ? "…" : ""}"`],
+      expected: "Everything the page needs runs under its own Content-Security-Policy: the Console shows no \"Refused to ...\" lines.",
+      actual: `${first.c.text.slice(0, 400)}${first.p.hash ? ` (Chrome asks for '${first.p.hash}')` : ""}`,
+    },
+  ];
+}
 
 export const resourcesAgent: PageAgent = {
   id: "web.resources",

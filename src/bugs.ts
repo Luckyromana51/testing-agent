@@ -5,6 +5,8 @@ import { isEnvDependent, scoreFindings } from "./runner/score.js";
 import { classifyReason } from "./outcomes.js";
 import { priorityOf } from "./priority.js";
 import type { Category, Finding, Issue, PageResult, Run, Severity } from "./types.js";
+import { isRawTool, plainLines, plainText } from "./plain.js";
+export { isRawTool, plainLines, plainText };
 
 /*
  * One bug list, used everywhere a client sees bugs (the online bug page, the short report, the
@@ -18,6 +20,23 @@ export type { BugChange } from "./history.js";
 const EXPECTED: [RegExp, string][] = [
   [/^family:privacy-notice$/, "The privacy notice says, in plain words, what data is collected and why, how to withdraw consent and how to complain (the grievance officer and the Data Protection Board), in the languages its users read."],
   [/^perf:lcp$/, "The main content shows within 2.5 s."],
+  // Round 8 (Lucky: "fix the backwards Expected line"): the title "PDF is a scanned image with no
+  // text" turned into "PDF is a scanned image with text". Documents get their own words.
+  // Round 8: Lighthouse's "Issues were logged in the Issues panel" read back as "Issues were not not logged".
+  [/^lighthouse:bp-inspector-issues$/, "Chrome DevTools' Issues panel shows no problems for the page."],
+  [/^lighthouse:bp-errors-in-console$/, "The browser console shows no errors while the page loads."],
+  [/^lighthouse:bp-third-party-cookies$/, "The page sets no third-party cookies (they will be blocked by browsers)."],
+  [/^(failed-request|broken-resource)$/, "Every file the page needs (scripts, styles, pictures, fonts) loads."],
+  [/^doc:pdf-scanned$/, "The PDF has real text that screen readers and search can read, not only pictures of pages."],
+  [/^doc:pdf-untagged$/, "The PDF is tagged: headings, lists, tables and a reading order for screen readers."],
+  [/^doc:pdf-no-language$/, "The PDF says its language, so screen readers use the right voice."],
+  [/^doc:pdf-figure-no-alt$/, "Every picture in the PDF has alt text."],
+  [/^doc:pdf-locked$/, "The PDF lets screen readers read its text (no copy lock that blocks them)."],
+  [/^doc:pdf-no-title$/, "The PDF has a title that screen readers announce."],
+  [/^doc:pdf-title-hidden$/, "The PDF shows its title, not its file name."],
+  [/^doc:not-pdf$/, "The .pdf link opens a real PDF file."],
+  [/^doc:office-image-no-alt$/, "Every picture in the file has alt text, or is marked as decorative."],
+  [/^doc:/, "The document is accessible: real text, tagged, with a title, a language and alt text on pictures."],
   [/^perf:ttfb$/, "The server starts answering within 0.8 s."],
   [/^perf:cls$/, "Nothing on the page jumps while it loads (CLS under 0.1)."],
   [/^heavy-page$/, "The page downloads less than 3 MB."],
@@ -129,11 +148,12 @@ function positive(title: string): string | undefined {
     [/^could not (\w+)\b(.*)$/i, (m) => `The test can ${m[1]}${m[2]}`],
     [/^(.*?)\bcould not (\w+)\b(.*)$/i, (m) => `${m[1]}can ${m[2]}${m[3]}`],
     [/^(.*?)\bdid not (\w+)\b(.*)$/i, (m) => `${m[1]}${m[2]}${/(s|sh|ch|x|o)$/.test(m[2]) ? "es" : "s"}${m[3]}`],
-    [/^(.*?)\bfailed to (\w+)\b(.*)$/i, (m) => `${m[1]}${m[2]}${/(s|sh|ch|x|o)$/.test(m[2]) ? "es" : "s"}${m[3]}`],
+    // Round 8: "Requests failed to load" became "Requests loads.": a plural subject takes a plural verb.
+    [/^(.*?)\bfailed to (\w+)\b(.*)$/i, (m) => (/(s|\(s\))\s*$/i.test(m[1].trim()) ? `All ${m[1].trim().replace(/\(s\)$/i, "s").toLowerCase()} ${m[2]}${m[3]}` : `${m[1]}${m[2]}${/(s|sh|ch|x|o)$/.test(m[2]) ? "es" : "s"}${m[3]}`)],
     [/^(.+?)\s(failed|crashed)\b.*$/i, (m) => `${m[1]} ${m[2] === "crashed" ? "keeps running" : "passes"}`],
     [/^(.*?)\bcannot be (\w+)\b(.*)$/i, (m) => `${m[1]}can be ${m[2]}${m[3]}`],
     [/^(.*?)\bcannot (\w+)\b(.*)$/i, (m) => `${m[1]}can ${m[2]}${m[3]}`],
-    [/^(.*?)\b(is|are) not\b(.*)$/i, (m) => `${m[1]}${m[2]}${m[3]}`],
+    [/^(.*?)\b(is|are|was|were) not\b(.*)$/i, (m) => `${m[1]}${m[2]}${m[3]}`],
     [/^(.*?)\b(is|are) missing\b(.*)$/i, (m) => `${m[1]}${m[2]} there${m[3]}`],
     [/^Missing (.+)$/i, (m) => `The ${m[1]} is there`],
     [/^No (.+)$/i, (m) => `${m[1].charAt(0).toUpperCase()}${m[1].slice(1)} is in place`],
@@ -306,55 +326,6 @@ export const CATEGORY_NAME: Record<Category, string> = {
   performance: "Performance",
   mobile: "Mobile",
 };
-
-/**
- * Plain words only: tool names in brackets, internal ids (<hostCert#1>), long codes, links,
- * "Learn more" lines, the tools' own "How to fix:" and rule numbers, and Set-Cookie strings stay
- * in the technical evidence, not in the client's report.
- */
-export function plainText(s: string): string {
-  return s
-    .replace(/\s*<[^<>]*#\d+>/g, "")
-    .replace(/\s*\[?Learn (more|how)[^.()\]]*\]?\s*\(https?:\/\/[^)\s]+\)\.?/gi, "")
-    .replace(/\s*\(https?:\/\/[^)\s]+\)/g, "")
-    .replace(/\s*https?:\/\/\S{40,}/g, "")
-    .replace(/\s*\((CWE-\d+, )?OWASP ZAP rule \d+\)/gi, "")
-    .replace(/\s*\(CWE-\d+(\/CWE-\d+)*\)/g, "")
-    .replace(/\s*\((testssl\.sh|nuclei|zap|axe|lighthouse|semgrep|trivy|nmap|wapiti|nikto)\)/gi, "")
-    .replace(/^(testssl\.sh|nuclei|zap|nikto):\s*/i, "")
-    .replace(/\b[\w-]+=[^;\s]{12,};(\s*(path|domain|expires|max-age|samesite|secure|httponly)[^;]*;?)+/gi, "(cookie details in the appendix)")
-    .replace(/'?(sha(256|384|512)|nonce)-[A-Za-z0-9+/=]{4,}[.…]*'?/g, "(a script hash)")
-    .replace(/(^|[\s(])(?![a-z]+:\/\/)[A-Za-z0-9+_-]{48,}={0,2}/g, "$1(a long code, in the appendix)")
-    .replace(/\s{2,}/g, " ")
-    .trim();
-}
-
-/**
- * Raw tool output ("cipherlist_OBSOLETED: offered", "FS_TLS12_sig_algs: ECDSA+SHA256", "DNS_CAArecord: --",
- * a 'sha256-…' hash, a list of 20 links): kept in the appendix, never shown in a card (Lucky, December 2026).
- */
-export function isRawTool(s: string): boolean {
-  return (
-    /\b[A-Za-z0-9]+_[A-Za-z0-9_]+\s*:/.test(s) ||
-    /'?(sha(256|384|512)|nonce)-[A-Za-z0-9+/=]{4,}/.test(s) ||
-    (s.match(/https?:\/\//g) ?? []).length > 3 ||
-    /:\s*--\s*$/.test(s)
-  );
-}
-
-/** The plain lines of a finding's evidence for a card: no raw tool lines, at most 3 links on a line. */
-export function plainLines(evidence: string | undefined, max = 4): string[] {
-  if (!evidence) return [];
-  return plainText(evidence)
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l && !isRawTool(l))
-    .slice(0, max)
-    .map((l) => {
-      const links = l.match(/https?:\/\/\S+/g) ?? [];
-      return links.length > 3 ? `${links.slice(0, 3).join(", ")} and ${links.length - 3} more (all in the appendix)` : l;
-    });
-}
 
 /** A tool's description and its "How to fix:" part, apart: the fix goes in the fix box, never inside the description. */
 export function splitFix(detail: string): { about: string; fix?: string } {
@@ -549,7 +520,8 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
     (joined ? undefined : rep.expected) ??
     expectedFor(fam && !parts.length ? "" : g.key, rep.rule, rep.title, rep.detail) ??
     (parts.length ? `Each line below passes: ${parts.filter((p) => p.expected).map((p) => `${p.name.replace(/\s*\(.*\)$/, "")} ${p.expected}`).slice(0, 3).join(", ")}.` : undefined) ??
-    `The page passes the "${plainText(rep.title).replace(/\.$/, "").slice(0, 80)}" check: nothing is reported for it.`;
+    // Round 8 (Lucky: "The page passes the '8 buttons…' check" reads oddly): plain words instead.
+    `The page no longer has this problem: ${plainText(rep.title).replace(/\.$/, "").replace(/^\d[\d,]*\s+/, "").replace(/^./, (c) => c.toLowerCase())}.`;
   const actual =
     rep.actual && !useSpeed && !joined
       ? rep.actual
@@ -562,7 +534,9 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
         : useSpeed
           ? `${(lcp.length ? "Main content appeared after " : "")}${speed!.value}${seenOn}`
           : `${plainText(rep.title).replace(/\.$/, "")}${foundLines && !similar(foundLines, plainText(rep.title)) && !measured ? `: ${foundLines}` : ""}${g.pages.length === 1 ? ` (on ${where(rep.pageUrl)})` : ""}.${seenOn}`;
-  const fixText = FAMILY_FIX[g.key] ?? (fix.steps === rep.detail ? split.fix ?? split.about : plainText(fix.steps));
+  // Round 8: a CSP block's own fix names the exact hash to add; it beats the general advice.
+  const ownFix = rep.rule === "csp-violation" ? /\bFix: (.+)$/s.exec(rep.detail)?.[1] : undefined;
+  const fixText = FAMILY_FIX[g.key] ?? (ownFix ? plainText(ownFix) : fix.steps === rep.detail ? split.fix ?? split.about : plainText(fix.steps));
   return {
     id: bugId(g),
     key: g.key,

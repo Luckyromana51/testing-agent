@@ -4,6 +4,8 @@ import { finding } from "../../runner/finding.js";
 import { WEB_PRODUCTS } from "../../products.js";
 import type { Finding, Severity } from "../../types.js";
 import type { SiteAgent, SiteContext } from "../types.js";
+import { toManual } from "../../manual-checks.js";
+import { DEMO_PATH } from "../../runner/urls.js";
 
 /**
  * Accessibility of the documents a site offers (PDF, Word, PowerPoint, Excel). The European
@@ -159,8 +161,14 @@ async function documentFindings({ browser, linkSources, origin, log, site }: Sit
     }
     read++;
     const problems = ext === "pdf" ? pdfProblems(bytes) : officeProblems(bytes, ext);
+    // Round 8 (Lucky: "/examples/work-order-scan.pdf has been High for 6 runs"): a sample file in an
+    // examples or demo folder is often a scan on purpose (an image-to-PDF tool's example). It goes to
+    // "Needs manual check" as "needs review", never a bug and never in the score.
+    const sample = DEMO_PATH.test(new URL(url).pathname);
     for (const p of problems) {
-      out.push(finding({ category: "accessibility", rule: p.rule, severity: p.severity, title: p.title, detail: p.detail, pageUrl: url, evidence: `Linked from ${linkSources.get(url)}` }));
+      const f = finding({ category: "accessibility", rule: p.rule, severity: p.severity, title: p.title, detail: p.detail, pageUrl: url, evidence: `Linked from ${linkSources.get(url)}` });
+      if (sample) toManual(f, "review", `Needs review: ${new URL(url).pathname} is in the site's examples or demo folder, so it is probably a sample on purpose (for example a scan to show what an image-to-PDF tool does). Check whether visitors rely on it; if they do, fix it: ${p.title}.`, [`Open ${url}`, `Decide whether it is a real document visitors need, or a sample`, `If visitors need it: ${p.detail.split(". ")[0]}.`]);
+      out.push(f);
     }
   }
   log(`Documents: checked ${read} of ${docs.length} PDF and Office files`);

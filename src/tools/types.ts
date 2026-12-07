@@ -200,7 +200,8 @@ export interface ToolOutput {
 export interface TypeProof {
   /** The testing type, by its handbook name ("File conversion output checks"). */
   type: string;
-  status: "passes" | "fails" | "not-applicable" | "not-run" | "off";
+  /** Round 8: "partial" when some of its tasks could not be done; "manual" when it needs a person to check (no real steps, or rules only). */
+  status: "passes" | "fails" | "partial" | "manual" | "not-applicable" | "not-run" | "off";
   /** The log in one or two lines: tasks, steps and what was checked; or why it does not apply. */
   proof: string;
   /** Step pictures that back it. */
@@ -211,6 +212,8 @@ export interface TypeProof {
 export interface ToolTask {
   title: string;
   status: "passed" | "failed" | "blocked" | "skipped";
+  /** Round 8: for a blocked task, whether the report says "Needs manual check" (rather than "Could not test"), as the bug list does. */
+  manual?: boolean;
   /** Steps done. */
   steps: number;
   /** What was checked, or why it could not be. */

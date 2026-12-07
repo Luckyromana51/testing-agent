@@ -22,18 +22,39 @@ const cap = (s: Severity, max: Severity): Severity => {
   return order[Math.max(order.indexOf(s), order.indexOf(max))];
 };
 
-function caseFinding(c: CaseResult): Finding {
-  const last = [...c.steps].reverse().find((s) => s.screenshot);
-  const bad = c.steps.find((s) => !s.ok);
-  const files = [
+/**
+ * Round 8 (Lucky: "for every failed or blocked test, attach a screenshot, the actual page message,
+ * and the console and network result"): the same three evidence lines on every failed or blocked
+ * task, also when there was nothing to see (that is a result too).
+ */
+export function caseEvidence(c: CaseResult): string[] {
+  // A task that never opened a page (not applicable, no login given) has nothing to show.
+  if (!c.steps.length && !c.har) return [];
+  const said = (c.messages ?? []).filter(Boolean);
+  const calls = c.failedRequests.filter((x) => !/^(301|302|303|304|307|308)\b/.test(x));
+  return [
+    said.length ? `What the page said: ${said.slice(0, 3).map((m) => `"${m.replace(/\s+/g, " ").slice(0, 200)}"`).join(" | ")}` : "What the page said: nothing (no message, alert or error text showed).",
+    c.consoleErrors.length ? `Browser console: ${c.consoleErrors.length} error${c.consoleErrors.length === 1 ? "" : "s"}: ${c.consoleErrors.slice(0, 2).map((x) => x.slice(0, 200)).join(" | ")}` : "Browser console: no errors.",
+    calls.length ? `Network: ${calls.length} call${calls.length === 1 ? "" : "s"} failed: ${calls.slice(0, 3).join(" | ")}` : `Network: no failed calls${c.har ? " (the full network log is attached)" : ""}.`,
+  ];
+}
+
+/** The files a developer opens for a task: the output files, their previews, the network log and the accessibility tree. */
+function caseFiles(c: CaseResult): { label: string; file: string }[] {
+  return [
     ...c.outputs.map((o) => ({ label: `Output file: ${o.name} (${o.type.toUpperCase()})`, file: o.file })),
     ...c.outputs.flatMap((o) => (o.previews ?? []).map((p, i) => ({ label: `Output page ${i + 1} preview`, file: p }))),
     ...(c.har ? [{ label: "Network log (HAR)", file: c.har }] : []),
     ...(c.tree ? [{ label: "Accessibility tree at the end", file: c.tree }] : []),
   ];
+}
+
+function caseFinding(c: CaseResult): Finding {
+  const last = [...c.steps].reverse().find((s) => s.screenshot);
+  const bad = c.steps.find((s) => !s.ok);
+  const files = caseFiles(c);
   const evidence = [
-    ...(c.consoleErrors.length ? [`Browser errors: ${c.consoleErrors.slice(0, 3).join(" | ")}`] : []),
-    ...(c.failedRequests.length ? [`Failed calls: ${c.failedRequests.slice(0, 3).join(" | ")}`] : []),
+    ...caseEvidence(c),
     ...c.outputs.flatMap((o) => o.checks.map((k) => `${k.ok ? "✓" : "✗"} ${k.text}`)),
     ...(c.note ? [c.note] : []),
   ].join("\n");
@@ -64,19 +85,24 @@ function caseFinding(c: CaseResult): Finding {
  * not tried because a button waits for a file, are not the site's problem and stay out.
  */
 function caseManual(c: CaseResult): Finding | null {
-  if (c.status !== "blocked" || /blocked by safe mode|is disabled until/i.test(c.actual)) return null;
+  // Round 8 (Lucky): every task the table shows as "Could not test" or "Needs manual check" is in
+  // the bug list's manual section too, with the same words (not scored, not a bug).
+  if (c.status !== "blocked") return null;
   const kind = /^Needs manual check/i.test(c.actual) ? "not-confirmed" : "could-not-test";
   const steps = [
     ...c.steps.filter((s) => !/^(Take a picture|Wait \d)/i.test(s.text)).slice(0, 2).map((s) => s.text),
     `Check that: ${c.expected.replace(/\.$/, "")}.`,
   ].slice(0, 3);
-  const shot = [...c.steps].reverse().find((s) => s.screenshot)?.screenshot;
+  // The picture of the step that could not be done, else the last one.
+  const shot = (c.steps.find((s) => !s.ok && s.screenshot) ?? [...c.steps].reverse().find((s) => s.screenshot))?.screenshot;
+  const files = caseFiles(c);
   return {
-    ...finding({ category: CATEGORY[c.kind] ?? "functional", rule: `ai-tester:${c.kind}`, severity: c.severity, title: c.title, detail: `${c.why} ${c.actual}`, pageUrl: c.url }),
-    steps: c.steps.map((s) => s.text),
+    ...finding({ category: CATEGORY[c.kind] ?? "functional", rule: `ai-tester:${c.kind}`, severity: c.severity, title: c.title, detail: `${c.why} ${c.actual}`, pageUrl: c.url, evidence: caseEvidence(c).join("\n") }),
+    steps: c.steps.map((s) => `${s.text}${s.ok ? "" : ` (could not: ${s.error})`}`),
     expected: c.expected,
     actual: c.actual,
     ...(shot ? { screenshot: shot } : {}),
+    ...(files.length ? { files } : {}),
     manual: { kind, why: c.actual.replace(/^Needs manual check: /i, "Needs manual check: "), steps },
   };
 }
@@ -140,18 +166,18 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 /** The AI tester's own page: every case, its steps with pictures, and the output files. */
 export function testerHtml(r: TesterReport): string {
   const count = (s: string) => r.cases.filter((c) => c.status === s).length;
-  const badge = (s: string) => `<span class="b ${s}">${s === "passed" ? "Passed" : s === "failed" ? "Failed" : s === "blocked" ? "Could not run" : "Skipped"}</span>`;
+  const badge = (s: string, actual = "") => `<span class="b ${s}">${s === "passed" ? "Passed" : s === "failed" ? "Failed" : s === "blocked" ? (/^Needs manual check/i.test(actual) ? "Needs manual check" : "Could not test") : "Skipped"}</span>`;
   const cases = r.cases
     .map(
       (c) => `<details class="case ${c.status}"${c.status === "failed" ? " open" : ""}>
-<summary>${badge(c.status)} <strong>${esc(c.title)}</strong> <span class="m">${c.by === "ai" ? "AI case" : "built-in flow"}${c.status === "failed" ? ` · ${c.severity} · ${c.confidence} confidence (failed ${c.failures} of ${c.tries})` : ""}</span></summary>
+<summary>${badge(c.status, c.actual)} <strong>${esc(c.title)}</strong> <span class="m">${c.by === "ai" ? "AI case" : "built-in flow"}${c.status === "failed" ? ` · ${c.severity} · ${c.confidence} confidence (failed ${c.failures} of ${c.tries})` : ""}</span></summary>
 <p class="m">${esc(c.why)}</p>
 <p><b>Expected:</b> ${esc(c.expected)}<br><b>Actual:</b> ${esc(c.actual)}</p>
 <p class="m">Page: <a href="${esc(c.url)}" target="_blank" rel="noreferrer">${esc(c.url)}</a></p>
 ${c.steps.length ? `<ol class="steps">${c.steps.map((s) => `<li class="${s.ok ? "" : "bad"}">${esc(s.text)}${s.thought ? `<div class="m">Thinking: ${esc(s.thought)}</div>` : ""}${s.error ? `<div class="err">${esc(s.error)}</div>` : ""}${s.screenshot ? `<a href="${s.screenshot}" target="_blank"><img loading="lazy" src="${s.screenshot}" alt="After step ${s.n}"></a>` : ""}</li>`).join("")}</ol>` : ""}
 ${c.outputs.map((o) => `<div class="out"><b>Output:</b> <a href="${o.file}" download>${esc(o.name)}</a> (${o.type.toUpperCase()}${o.pages ? `, ${o.pages} page(s)` : ""}${o.pageSizes ? `, ${esc(o.pageSizes.join(", "))}` : ""})<ul>${o.checks.map((k) => `<li class="${k.ok ? "ok" : "bad"}">${k.ok ? "✓" : "✗"} ${esc(k.text)}</li>`).join("")}</ul>${(o.previews ?? []).map((p) => `<img class="pv" src="${p}" alt="Output page">`).join("")}</div>`).join("")}
-${c.consoleErrors.length ? `<p class="err">Browser errors: ${esc(c.consoleErrors.slice(0, 5).join(" | "))}</p>` : ""}
-${c.failedRequests.length ? `<p class="err">Failed calls: ${esc(c.failedRequests.slice(0, 5).join(" | "))}</p>` : ""}
+${c.status === "failed" || c.status === "blocked" ? `<ul class="ev">${caseEvidence(c).map((l) => `<li>${esc(l)}</li>`).join("")}</ul>` : `${c.consoleErrors.length ? `<p class="err">Browser errors: ${esc(c.consoleErrors.slice(0, 5).join(" | "))}</p>` : ""}
+${c.failedRequests.length ? `<p class="err">Failed calls: ${esc(c.failedRequests.slice(0, 5).join(" | "))}</p>` : ""}`}
 ${c.tracking?.length ? `<p class="m">Tracking seen: ${esc(c.tracking.join(", "))}</p>` : ""}
 ${c.note ? `<p class="m">${esc(c.note)}</p>` : ""}
 <p class="m">${c.har ? `<a href="${c.har}" download>Network log (HAR)</a>` : ""} ${c.tree ? ` · <a href="${c.tree}" target="_blank">Accessibility tree</a>` : ""}</p>
@@ -176,14 +202,14 @@ h1{font-size:22px;margin:0 0 4px}.m{color:var(--m);font-size:13px}a{color:inheri
 .case{border:1px solid var(--line);border-radius:8px;margin:8px 0;padding:8px 12px;background:var(--card)}.case.failed{border-left:4px solid var(--bad)}.case.passed{border-left:4px solid var(--ok)}
 summary{cursor:pointer}.b{font-size:12px;font-weight:600;padding:2px 8px;border-radius:10px;border:1px solid var(--line)}.b.passed{color:var(--ok)}.b.failed{color:var(--bad)}
 .steps{padding-left:20px}.steps li{margin:8px 0}.steps img{display:block;max-width:360px;width:100%;border:1px solid var(--line);border-radius:4px;margin-top:4px}
-.bad,.err{color:var(--bad)}.ok{color:var(--ok)}.out{border-top:1px dashed var(--line);padding-top:6px}.pv{height:120px;border:1px solid var(--line);margin:4px}
+.ev{margin:6px 0;padding-left:18px;font-size:13px}.bad,.err{color:var(--bad)}.ok{color:var(--ok)}.out{border-top:1px dashed var(--line);padding-top:6px}.pv{height:120px;border:1px solid var(--line);margin:4px}
 .rev{display:flex;gap:12px;flex-wrap:wrap;border:1px solid var(--line);border-radius:8px;padding:10px;margin:8px 0}.rev img{width:320px;max-width:100%;border:1px solid var(--line)}.rev img.ph{width:120px}.rev>div{flex:1;min-width:240px}
 </style></head><body>
 <h1>Tested like a human</h1>
 <div class="m">${esc(r.site.startUrl)} · ${esc(r.site.purpose)} · brain: ${esc(r.brain)} · ${r.safeMode ? "safe mode (no real orders, enquiries or payments)" : r.testCopy ? "test copy (records created, changed and deleted, then cleaned up; never orders or payments)" : "forms were sent (test or own site)"}</div>
 ${r.signIn ? (r.signIn.ok ? `<p class="m"><b>Signed in and checked in this test</b>${r.signIn.how ? ` (${esc(r.signIn.how)})` : ""}: ${r.signIn.pages ?? 0} signed-in page(s) tested.</p>` : `<p class="err"><b>Sign-in failed: signed-in tasks not run.</b> ${esc(r.signIn.error ?? "")}</p>`) : ""}
 ${r.leftovers?.length ? `<p class="err"><b>Left on the test copy, clean up by hand:</b> ${esc(r.leftovers.join(" "))}</p>` : ""}
-<div class="sum"><div><b>${count("failed")}</b> failed</div><div><b>${count("passed")}</b> passed</div><div><b>${count("skipped") + count("blocked")}</b> skipped</div><div><b>${r.site.pages.length}</b> pages explored</div></div>
+<div class="sum"><div><b>${count("failed")}</b> failed</div><div><b>${count("passed")}</b> passed</div><div><b>${count("blocked")}</b> could not test or need a manual check</div><div><b>${count("skipped")}</b> skipped</div><div><b>${r.site.pages.length}</b> pages explored</div></div>
 ${r.changes ? `<p><b>Since the last AI test:</b> ${r.changes.newFailures.length} new failure(s), ${r.changes.nowPassing.length} now passing, ${r.changes.stillFailing.length} still failing.</p>` : ""}
 ${r.notes.map((n) => `<p class="m">${esc(n)}</p>`).join("")}
 <h2>Test cases</h2>${cases || "<p>No test cases.</p>"}

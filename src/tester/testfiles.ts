@@ -120,6 +120,8 @@ export interface FileSet {
   good: TestFile[];
   /** A file of the wrong kind (to check the tool refuses it politely). */
   wrong: TestFile;
+  /** Round 8: for PDF page tools (remove, extract, rotate pages): one PDF of 4 pages, red, green, blue, orange. */
+  pages4?: TestFile;
   /** What the good files are: images, pdf, docx, text. */
   family: "image" | "pdf" | "docx" | "text" | "other";
   /** The format of the good files. */
@@ -162,5 +164,6 @@ export async function makeFileSet(dir: string, accept: string, count = 3, hint =
   // The wrong file: text pretending to be the right kind (named like one), which a careful tool refuses.
   const wrongExt = family === "image" ? "png" : family === "pdf" ? "pdf" : family === "docx" ? "docx" : "exe";
   const wrong = await save(`glv-not-really-a-file.${wrongExt}`, Buffer.from("This is plain text, not a real file. GLV test.\n"), `A text file named .${wrongExt} (not a real ${wrongExt})`);
-  return { good, wrong, family, format };
+  const pages4 = family === "pdf" ? await save("glv-test-4-pages.pdf", makePdf(TEST_COLOURS.slice(0, 4), "GLV 4-page file"), "PDF of 4 pages: red, green, blue, orange", TEST_COLOURS[0]) : undefined;
+  return { good, wrong, family, format, ...(pages4 ? { pages4 } : {}) };
 }

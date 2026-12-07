@@ -84,6 +84,8 @@ const MODE: Partial<Record<CaseKind, WriteMode>> = {
   "filters-sort": "forms",
   pagination: "forms",
   "cart-checkout": "forms",
+  "cart-quantity": "forms",
+  "cart-coupon": "forms",
   "cookie-banner": "forms",
   "chat-widget": "forms",
   modal: "forms",
@@ -139,6 +141,7 @@ function toResult(tc: TestCase, d: RunData, verdict: ReturnType<typeof judge>, t
     outputs: d.outputs,
     consoleErrors: [...d.pageErrors, ...d.consoleErrors].slice(0, 20),
     failedRequests: d.failedRequests.slice(0, 20),
+    messages: [...new Set([...(d.seen ?? []), ...d.messages])].slice(0, 10),
     ...(d.har ? { har: d.har } : {}),
     ...(d.tree ? { tree: d.tree } : {}),
     tracking: [...new Set(d.tracking)].slice(0, 20),
@@ -150,6 +153,16 @@ function toResult(tc: TestCase, d: RunData, verdict: ReturnType<typeof judge>, t
     ...(d.stopped.length ? { note: `Safe mode stopped: ${d.stopped.slice(0, 3).join("; ")}` } : {}),
     ...(verdict.status === "failed" && secondMethod(d, failures) ? { confirmedBy: secondMethod(d, failures) } : {}),
   };
+}
+
+/** Round 8: fewer real steps than this, and an exploratory goal is "Needs manual check", never Passed. */
+const MIN_EXPLORE_STEPS = 2;
+
+/** What the explorer did, counted ("12 steps: typed into 3 fields, pressed 4 buttons, opened 3 links, uploaded 1 file"). */
+function exploredSummary(actions: TestCase["steps"], real: number): string {
+  const n = (k: string) => actions.filter((a) => a.do === k).length;
+  const parts = [n("fill") && `typed into ${n("fill")} field${n("fill") === 1 ? "" : "s"}`, n("click") && `pressed or opened ${n("click")} thing${n("click") === 1 ? "" : "s"}`, n("upload") && `uploaded ${n("upload")} time${n("upload") === 1 ? "" : "s"}`, n("select") && `chose from ${n("select")} list${n("select") === 1 ? "" : "s"}`, n("download") && `saved ${n("download")} file${n("download") === 1 ? "" : "s"}`].filter(Boolean);
+  return `${real} real step${real === 1 ? "" : "s"}${parts.length ? `: ${parts.join(", ")}` : ""}`;
 }
 
 /** A goal case explored (by the AI model, or by GLV's rules without one), with each objective bug replayed. */
@@ -176,7 +189,7 @@ async function runGoal(tc: TestCase, o: TesterOptions, ctx: { browser: Browser; 
     }
   }
   const bug = r.bugs[0];
-  const base = { id: tc.id, kind: tc.kind, title: tc.title, url: tc.url, why: tc.why, by: "ai" as const, steps: r.steps, outputs: r.outputs, consoleErrors: [...r.pageErrors, ...r.consoleErrors].slice(0, 20), failedRequests: r.failedRequests, tries, ms: Date.now() - t0 };
+  const base = { id: tc.id, kind: tc.kind, title: tc.title, url: tc.url, why: tc.why, by: "ai" as const, steps: r.steps, outputs: r.outputs, consoleErrors: [...r.pageErrors, ...r.consoleErrors].slice(0, 20), failedRequests: r.failedRequests, messages: r.messages ?? [], ...(r.har ? { har: r.har } : {}), tries, ms: Date.now() - t0 };
   // Safe mode stopped a request on the way: the result is "could not test", never a bug.
   if (failures && r.stopped.length && !objective) {
     return { ...base, expected: bug?.expected ?? tc.expected, actual: `Could not test (blocked by safe mode): ${r.stopped[0]}.${bug ? ` The tester then saw: ${bug.title}.` : ""}`, status: "blocked", severity: bug?.severity ?? tc.severity, failures: 0, confidence: "low", note: `Safe mode stopped: ${r.stopped.slice(0, 3).join("; ")}` };
@@ -185,11 +198,19 @@ async function runGoal(tc: TestCase, o: TesterOptions, ctx: { browser: Browser; 
   if (rules && failures === 1 && tries > 1) {
     return { ...base, expected: tc.expected, actual: `Explored ${r.steps.length} step(s). ${bug ? `Once: ${bug.title} (${bug.actual}); it did not happen again in ${tries - 1} replays, so it is not reported as a bug.` : "Nothing broke."}`, status: "passed", severity: tc.severity, failures: 0, confidence: "high" };
   }
-  const how = rules ? "GLV's rules explored it (no AI model was set up, so the goal's own words were not followed)" : `Explored ${r.steps.length} step(s)`;
+  // Round 8 (Lucky: "3 passed tasks but 0 steps explored"): a goal is Passed only after real steps.
+  const real = r.steps.filter((s) => s.ok && s.text !== "Finished").length;
+  const fell = r.brainError ? ` The AI model did not answer (${r.brainError}), so GLV's rules explored instead.` : "";
+  if (!failures && real < MIN_EXPLORE_STEPS) {
+    const why = r.steps.find((s) => !s.ok)?.error ?? (r.steps.length ? "everything it could try was tried" : "nothing on the page it could try");
+    return { ...base, expected: tc.expected, actual: `Needs manual check: the exploratory agent took only ${real} real step${real === 1 ? "" : "s"} (${why}), too few to call this goal tested.${fell}`, status: "blocked", severity: tc.severity, failures: 0, confidence: "low" };
+  }
+  const did = exploredSummary(r.actions, real);
+  const how = rules || r.brainError ? `GLV's rules explored it${rules ? " (no AI model was set up, so the goal's own words were not followed)" : ""}` : `Explored ${r.steps.length} step(s)`;
   return {
     ...base,
     expected: bug?.expected ?? tc.expected,
-    actual: bug ? `${bug.title}: ${bug.actual}` : r.verdict === "failed" ? "The goal could not be done." : r.verdict === "passed" ? `${rules ? `${how}: ` : ""}everything tried worked (${r.steps.length} steps).` : `${how}: ${r.steps.length} step(s) without finding a problem.`,
+    actual: `${bug ? `${bug.title}: ${bug.actual}` : r.verdict === "failed" ? "The goal could not be done." : r.verdict === "passed" ? `${rules ? `${how}: ` : ""}everything tried worked (${did}).` : `${how}: ${did}, without finding a problem.`}${fell}`,
     status: failures ? "failed" : "passed",
     severity: bug?.severity ?? tc.severity,
     failures,
@@ -261,7 +282,7 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
         const dir = path.join(o.workDir, `files-${++setNo}`);
         await mkdir(dir, { recursive: true });
         const set = await makeFileSet(dir, String(c.meta?.accept ?? ""), 3, `${String(c.meta?.hint ?? "")} ${p.heading} ${p.title}`);
-        for (const f of set.good) await copyFile(f.path, path.join(o.artifactsDir, `tool-ai-tester-input-${setNo}-${f.name}`)).catch(() => {});
+        for (const f of [...set.good, ...(set.pages4 ? [set.pages4] : [])]) await copyFile(f.path, path.join(o.artifactsDir, `tool-ai-tester-input-${setNo}-${f.name}`)).catch(() => {});
         fileSets.set(fileKey(p.url, c), set);
       }
     }
@@ -312,7 +333,9 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
         continue;
       }
       // Test mode reads only: the form is sent, and the request is stopped in the browser.
-      const mode = tc.testMode ? "none" : MODE[tc.kind] ?? "none";
+      // A case that adds files to a tool may upload them (round 8: the error cases of a tool too).
+      const kindMode = MODE[tc.kind] ?? "none";
+      const mode = tc.testMode ? "none" : kindMode === "none" && tc.steps.some((x) => x.do === "upload") ? "uploads" : kindMode;
       const runOpts = { browser, artifactsDir: o.artifactsDir, mode, log: o.log, signal: o.signal, ...(tc.signedIn && state ? { storageState: state as string } : {}) };
       const first = await runCase(tc, runOpts);
       let verdict = judge(tc, first);
@@ -329,8 +352,8 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
             last = again;
           }
         }
-        if (failures === 1) {
-          verdict = { status: "passed", actual: `Failed once, then worked ${tries - 1} times: a one-off hiccup, not reported as a bug. First failure: ${verdict.actual}` };
+        if (failures === 1 && tries > 1) {
+          verdict = { status: "passed", actual: `Failed once, then worked ${tries - 1} time${tries - 1 === 1 ? "" : "s"}: a one-off hiccup, not reported as a bug. First failure: ${verdict.actual}` };
         }
       }
       // Safe mode stopped a request: could not test, never a bug. Not in test mode, where stopping it

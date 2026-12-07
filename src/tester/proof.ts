@@ -39,6 +39,11 @@ const FLOW_KINDS: CaseKind[] = [
   "form-offline",
   "form-server-error",
   "email-arrives",
+  "slow-server",
+  "retry-after-error",
+  "double-submit",
+  "cart-quantity",
+  "cart-coupon",
 ];
 
 const steps = (cs: CaseResult[]) => cs.reduce((n, c) => n + c.steps.length, 0);
@@ -50,7 +55,7 @@ const shotsOf = (cs: CaseResult[]) =>
     .filter((x): x is string => Boolean(x))
     .slice(0, 4);
 const list = (cs: CaseResult[], n = 5) => {
-  const names = cs.slice(0, n).map((c) => `${c.title} (${c.status === "blocked" ? "could not test" : c.status})`);
+  const names = cs.slice(0, n).map((c) => `${c.title} (${c.status === "blocked" ? (/^Needs manual check/i.test(c.actual) ? "needs manual check" : "could not test") : c.status})`);
   return names.join("; ") + (cs.length > n ? `; and ${cs.length - n} more` : "");
 };
 
@@ -64,13 +69,52 @@ function rowOf(type: string, cs: CaseResult[], none: { status: TypeProof["status
   const failed = count(ran, "failed");
   const passed = count(ran, "passed");
   const blocked = count(ran, "blocked");
-  const status: TypeProof["status"] = failed ? "fails" : passed ? "passes" : "not-run";
+  // Round 8 (Lucky): "Passed" only when every task that ran was done and passed. Some done and some
+  // not is "Partial"; none done is "Could not test".
+  const status: TypeProof["status"] = failed ? "fails" : passed && blocked ? "partial" : passed ? "passes" : "not-run";
   return {
     type,
     status,
     proof: `${ran.length} task${ran.length === 1 ? "" : "s"}, ${steps(ran)} steps, each with a picture: ${list(ran)}. ${passed} passed, ${failed} failed${blocked ? `, ${blocked} could not test` : ""}.`,
     shots: shotsOf(ran),
   };
+}
+
+/*
+ * Round 8 (Lucky: "stronger positive, negative, regression, smoke and sanity tests"): the tasks the
+ * tester really did, sorted into the testing types of the handbook, so each type's row shows its own
+ * log. A type with no task in this test gets no row here (its other checks decide its result).
+ */
+const POSITIVE: CaseKind[] = ["upload-convert", "upload-several", "login", "logout", "contact-submit", "newsletter", "search", "filters-sort", "pagination", "cart-checkout", "cookie-banner", "chat-widget", "modal", "book-meeting", "main-menu", "open-record", "create-edit-delete", "forgot-password", "email-arrives"];
+const NEGATIVE: CaseKind[] = ["upload-wrong-type", "upload-nothing", "login-wrong-password", "signup-validation", "contact-validation", "contact-spam", "search-nothing", "form-formats", "form-combos", "signed-out-blocked", "role-access", "forgot-password-link", "cart-quantity", "cart-coupon"];
+/** The critical paths: the site's main task of each kind, the first thing to check after a release. */
+const SMOKE: CaseKind[] = ["main-menu", "upload-convert", "login", "cart-checkout", "contact-submit", "search", "open-record"];
+const ERRORS: CaseKind[] = ["form-offline", "form-server-error", "slow-server", "retry-after-error"];
+
+function typeRows(cs: CaseResult[], report: TesterReport): TypeProof[] {
+  const of = (kinds: CaseKind[]) => cs.filter((c) => kinds.includes(c.kind));
+  const smoke = SMOKE.map((k) => cs.find((c) => c.kind === k && c.status !== "skipped")).filter((c): c is CaseResult => Boolean(c));
+  const groups: [string, CaseResult[]][] = [
+    ["Positive testing", of(POSITIVE)],
+    ["Negative testing", of(NEGATIVE)],
+    ["Smoke testing", smoke],
+    ["Exploratory testing", of(["ai-goal"])],
+    ["Error handling (pages and tools)", of(ERRORS)],
+    ["Race conditions", of(["double-submit"])],
+    ["Business logic (stores)", of(["cart-quantity", "cart-coupon"])],
+    ["Pairwise / combinatorial for forms", cs.filter((c) => c.kind === "form-combos" && /^pair\d/.test(c.id))],
+  ];
+  const out = groups.filter(([, g]) => g.some((c) => c.status !== "skipped")).map(([type, g]) => rowOf(type, g, { status: "not-applicable", why: "" }));
+  // Regression: the tasks that failed in the last AI test, done again.
+  const ch = report.changes;
+  if (ch && ch.newFailures.length + ch.nowPassing.length + ch.stillFailing.length) {
+    out.push({
+      type: "Regression testing",
+      status: ch.newFailures.length || ch.stillFailing.length ? "fails" : "passes",
+      proof: `Compared with the last AI test: ${ch.newFailures.length} new failure${ch.newFailures.length === 1 ? "" : "s"}${ch.newFailures.length ? ` (${ch.newFailures.slice(0, 3).join("; ")})` : ""}, ${ch.nowPassing.length} now passing, ${ch.stillFailing.length} still failing.`,
+    });
+  }
+  return out;
 }
 
 export function proofOf(report: TesterReport): { types: TypeProof[]; tasks: ToolTask[] } {
@@ -90,11 +134,12 @@ export function proofOf(report: TesterReport): { types: TypeProof[]; tasks: Tool
   const review: TypeProof = reviews.length
     ? {
         type: "AI visual and usability review",
-        status: reviews.some((r) => r.issues.some((i) => i.severity !== "info") || r.looksBroken) ? "fails" : "passes",
+        // Round 8 (Lucky): "Passed (rules, no AI)" is weak proof: without an AI model nobody really looked, so a person must.
+        status: reviews.some((r) => r.issues.some((i) => i.severity !== "info") || r.looksBroken) ? "fails" : reviews[0].by === "ai" ? "passes" : "manual",
         proof: `${reviews.length} page${reviews.length === 1 ? "" : "s"} looked at like a first-time visitor (desktop and phone, ${reviews[0].by === "ai" ? "by the AI model" : "by GLV's rules: no AI model was set"}): ${reviews
           .slice(0, 4)
           .map((r) => `${r.url} (${r.issues.length ? `${r.issues.length} issue${r.issues.length === 1 ? "" : "s"}` : "no issues"})`)
-          .join("; ")}. Checked: purpose clear in 5 seconds, main button, menu, trust signals, broken layout.`,
+          .join("; ")}. Checked: purpose clear in 5 seconds, main button, menu, trust signals, broken layout.${reviews[0].by === "ai" ? "" : " Needs manual check: GLV's rules can measure the layout, but only a person (or an AI model) can judge how it looks. Look at the pictures."}`,
         shots: reviews.flatMap((r) => report.site.pages.find((p) => p.url === r.url)?.screenshot ?? []).slice(0, 4),
       }
     : { type: "AI visual and usability review", status: "off", proof: "Not part of this test: the first-time-visitor review was switched off." };
@@ -108,10 +153,12 @@ export function proofOf(report: TesterReport): { types: TypeProof[]; tasks: Tool
     ...(cs.some((c) => c.kind === "requirement" || c.id.startsWith("req"))
       ? [rowOf("Owner's requirements", cs.filter((c) => c.kind === "requirement" || c.id.startsWith("req")), { status: "not-applicable", why: "No requirements were given." })]
       : []),
+    ...typeRows(cs, report),
   ];
   const tasks: ToolTask[] = cs.map((c) => ({
     title: c.title,
     status: c.status,
+    ...(c.status === "blocked" && /^Needs manual check/i.test(c.actual) ? { manual: true } : {}),
     steps: c.steps.length,
     checked: c.actual,
     ...((): { screenshot?: string } => {

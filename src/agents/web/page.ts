@@ -5,6 +5,7 @@ import { finding } from "../../runner/finding.js";
 import { PUBLIC_WEB_PRODUCTS, WEB_PRODUCTS } from "../../products.js";
 import type { Finding } from "../../types.js";
 import type { PageAgent } from "../types.js";
+import { toManual } from "../../manual-checks.js";
 
 export const seoAgent: PageAgent = {
   id: "web.seo",
@@ -63,17 +64,80 @@ export const mobileAgent: PageAgent = {
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
     );
     if (overflow > 5) {
-      out.push(
-        finding({
-          category: "mobile",
-          rule: "mobile-overflow",
-          severity: "medium",
-          title: `Page scrolls sideways on phones (${overflow}px too wide)`,
-          detail: "Some element is wider than a 390px phone screen. Check fixed widths, large images and tables.",
-          pageUrl: url,
-        }),
-      );
+      // Round 8 (Lucky: "page scrolls sideways came back after it was fixed"): measured again alone,
+      // 3 times on a fresh phone-sized page, nothing clicked; the middle number counts. Runs that
+      // disagree go to "needs confirmation" instead of the bug list.
+      const runs = await overflowRuns(page, url);
+      const mid = runs.length ? [...runs].sort((a, b) => a - b)[Math.floor(runs.length / 2)] : overflow;
+      const wide = runs.filter((x) => x > 5).length;
+      if (runs.length >= 2 && wide === 0) return [...out, ...(await restOfMobile(page, url))];
+      const culprit = await widestElement(page);
+      const f = finding({
+        category: "mobile",
+        rule: "mobile-overflow",
+        severity: "medium",
+        title: `Page scrolls sideways on phones (${mid}px too wide)`,
+        detail: `Some element is wider than a 390px phone screen.${culprit ? ` The widest: ${culprit}.` : ""} Check fixed widths, large images and tables.`,
+        pageUrl: url,
+        evidence: `Measured alone 3 times at 390 x 844 (fresh page, nothing clicked): ${runs.length ? runs.map((x) => `${x}px`).join(", ") : "not measured again"}; during the main test: ${overflow}px.${culprit ? ` Widest element: ${culprit}.` : ""}`,
+      });
+      f.steps = [`Open ${url} on a phone (or a browser window 390 px wide)`, "Swipe the page left and right", "See whether the page moves sideways"];
+      f.expected = "The page fits the phone's width: it does not move sideways.";
+      f.actual = `The page is ${mid}px wider than the screen (middle of ${runs.length || 1} measurement${runs.length === 1 ? "" : "s"}).`;
+      if (runs.length >= 2) {
+        f.measure = { values: runs, median: mid, limit: 5, alone: true };
+        f.reproduced = { tries: runs.length, failed: wide };
+      }
+      if (runs.length >= 2 && wide < runs.length) toManual(f, "needs-confirmation", `The 3 measurements disagree (${runs.map((x) => `${x}px`).join(", ")}): the page scrolled sideways in ${wide} of ${runs.length}. A person should check it on a phone before it counts as a bug.`, f.steps);
+      out.push(f);
     }
+    return [...out, ...(await restOfMobile(page, url))];
+  },
+};
+
+/** Round 8: how far the page is too wide, measured 3 times on fresh phone-sized pages (nothing clicked). */
+async function overflowRuns(page: import("playwright").Page, url: string): Promise<number[]> {
+  const out: number[] = [];
+  for (let i = 0; i < 3; i++) {
+    const p = await page.context().newPage().catch(() => undefined);
+    if (!p) break;
+    try {
+      await p.setViewportSize({ width: 390, height: 844 });
+      await p.goto(url, { waitUntil: "load", timeout: 30_000 });
+      await p.waitForTimeout(1200);
+      out.push(Math.max(0, Math.round(await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth))));
+    } catch {
+      /* a failed load is not a measurement */
+    } finally {
+      await p.close().catch(() => {});
+    }
+  }
+  return out;
+}
+
+/** The element that sticks out furthest on the right, described the way a developer finds it. */
+async function widestElement(page: import("playwright").Page): Promise<string> {
+  return (await page
+    .evaluate(`(function () {
+      var w = document.documentElement.clientWidth, best = null, right = w + 5;
+      var els = document.querySelectorAll("body *");
+      for (var i = 0; i < els.length && i < 4000; i++) {
+        var r = els[i].getBoundingClientRect();
+        if (r.width < 2 || r.height < 2) continue;
+        if (r.right > right) { right = r.right; best = els[i]; }
+      }
+      if (!best) return "";
+      var d = best.tagName.toLowerCase() + (best.id ? "#" + best.id : "") + (typeof best.className === "string" && best.className.trim() ? "." + best.className.trim().split(/\s+/).slice(0, 2).join(".") : "");
+      var t = (best.innerText || best.getAttribute("alt") || best.getAttribute("src") || "").replace(/\s+/g, " ").trim().slice(0, 40);
+      return d + (t ? ' ("' + t + '")' : "") + ", " + Math.round(right - w) + "px past the right edge";
+    })()`)
+    .catch(() => "")) as string;
+}
+
+/** The rest of the phone checks: small text and tap targets. */
+async function restOfMobile(page: import("playwright").Page, url: string): Promise<Finding[]> {
+  const out: Finding[] = [];
+  {
     // Text smaller than 12px on a phone is hard to read. Count visible text blocks only.
     const tiny = (await page.evaluate(`(function () {
       var n = 0, samples = [];
@@ -107,9 +171,9 @@ export const mobileAgent: PageAgent = {
     // axe's WCAG 2.2 target-size rule, run at phone width. Unlike a plain size count it skips
     // links inside sentences and small targets that have enough space around them.
     out.push(...(await tapTargetFindings(page, url)));
-    return out;
-  },
-};
+  }
+  return out;
+}
 
 // ---------------------------------------------------------------------------------------------
 

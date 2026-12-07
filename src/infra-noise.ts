@@ -15,6 +15,32 @@ export function isInfraCookie(name: string): boolean {
   return /^(__cf_bm|cf_clearance|_cfuvid|__cflb|__cfruid|__cfseq.*|__cfwaitingroom|cf_chl_.*|cf_ob_info|cf_use_ob)$/i.test(name);
 }
 
+const INFRA_COOKIE_NAMES = /\b(__cf_bm|cf_clearance|_cfuvid|__cflb|__cfruid|__cfseq\w*|__cfwaitingroom|cf_chl_\w*|cf_ob_info|cf_use_ob)\b/gi;
+
+/**
+ * Round 8 (Lucky: "ignore the __cf_bm cookie: SameSite None, HTTPS set-cookie"): a finding about
+ * cookie settings (from any tool: ZAP, Nuclei, Lighthouse...) that names only hosting-network cookies.
+ * The site's owner cannot change those, so it is dropped.
+ */
+export function onlyInfraCookies(f: { rule?: string; title: string; detail?: string; evidence?: string }): boolean {
+  if (!/cookie|samesite|httponly|secure (flag|attribute)/i.test(`${f.rule ?? ""} ${f.title}`)) return false;
+  const text = `${f.title}\n${f.evidence ?? ""}`;
+  if (!INFRA_COOKIE_NAMES.test(text)) return false;
+  INFRA_COOKIE_NAMES.lastIndex = 0;
+  // Every cookie the finding names: "Set-Cookie: name=", 'Cookie "name"', or a line that starts "name:".
+  const names = new Set<string>();
+  for (const m of text.matchAll(/set-cookie:\s*([^=;\s]+)\s*=/gi)) names.add(m[1]);
+  for (const m of text.matchAll(/cookie[s]?\s*["'\u201c]([^"'\u201d]+)["'\u201d]/gi)) names.add(m[1]);
+  for (const m of (f.evidence ?? "").matchAll(/^\s*([A-Za-z0-9_.\-]+)\s*[:=]/gm)) if (!/^(set-cookie|cookie|evidence|parameter|seen|url|get|post)$/i.test(m[1])) names.add(m[1]);
+  for (const m of text.matchAll(INFRA_COOKIE_NAMES)) names.add(m[1]);
+  return names.size > 0 && [...names].every((n) => isInfraCookie(n));
+}
+
+/** Round 8 (Lucky: "ignore our own blocked requests"): the test's own blocks (safe mode, blocked addresses) show as ERR_BLOCKED_BY_CLIENT. */
+export function isOwnBlock(text: string): boolean {
+  return /ERR_BLOCKED_BY_CLIENT|blockedbyclient/i.test(text);
+}
+
 /**
  * Waits (up to 20 s) for Cloudflare's "Just a moment..." bot check to finish by itself, as it does
  * for a real browser. Returns false when it is still showing.

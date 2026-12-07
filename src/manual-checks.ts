@@ -1,3 +1,4 @@
+import { plainLines } from "./plain.js";
 import type { Finding, ManualCheck, ManualKind, Severity } from "./types.js";
 
 /*
@@ -55,6 +56,10 @@ export function manualOf(f: Finding): ManualCheck {
     rule: f.rule,
     ...(f.agent ? { agent: f.agent } : {}),
     ...(f.screenshot ? { screenshot: f.screenshot } : {}),
+    ...((): { evidence?: string[] } => {
+      const ev = plainLines(f.evidence, 4);
+      return ev.length ? { evidence: ev } : {};
+    })(),
   };
 }
 

@@ -2,10 +2,12 @@ import path from "node:path";
 import type { Browser, BrowserContextOptions } from "playwright";
 import { z } from "zod";
 import { registrableDomain } from "../agents/web/domain.js";
+import { isOwnBlock } from "../infra-noise.js";
 import type { Severity } from "../types.js";
 import type { Brain } from "./llm.js";
 import { checkOutput } from "./outputs.js";
 import { guard, NEVER_CLICK, type WriteMode } from "./safety.js";
+import { getReady, MESSAGES_JS } from "./tool-steps.js";
 import type { FileSet } from "./testfiles.js";
 import type { Action, OutputCheck, StepRecord } from "./types.js";
 
@@ -33,7 +35,7 @@ export const EXPLORE_ELEMENTS_JS = `(function () {
     if (type === "hidden") continue;
     if (!shown(el) && type !== "file") continue;
     el.setAttribute("data-glv-x", String(n));
-    out.push({ n: n, tag: el.tagName.toLowerCase(), type: type, name: name(el), href: el.tagName === "A" ? (el.getAttribute("href") || "").slice(0, 80) : "", disabled: !!el.disabled });
+    out.push({ n: n, tag: el.tagName.toLowerCase(), type: type, name: name(el), href: el.tagName === "A" ? (el.getAttribute("href") || "").slice(0, 80) : "", disabled: !!el.disabled, multiple: !!el.multiple });
     n++;
   }
   return { elements: out, text: (document.body ? document.body.innerText : "").replace(/\\s+/g, " ").slice(0, 1800) };
@@ -46,6 +48,8 @@ interface Element {
   name: string;
   href: string;
   disabled: boolean;
+  /** A file box that takes several files. */
+  multiple?: boolean;
 }
 
 const Step = z.object({
@@ -79,6 +83,11 @@ export interface ExploreResult {
   pageErrors: string[];
   failedRequests: string[];
   stopped: string[];
+  /** Round 8: the AI model did not answer, so GLV's rules explored instead (why). */
+  brainError?: string;
+  /** Round 8: what the page said at the end (alerts, error and status text), and the network log (HAR). */
+  messages?: string[];
+  har?: string;
 }
 
 export interface ExploreGoalOptions {
@@ -115,7 +124,7 @@ export function monkeyStep(elements: Element[], tried: Set<string>, onSite: (hre
   const fresh = elements.filter((e) => !e.disabled && !tried.has(key(e)) && !MONKEY_NEVER.test(`${e.name} ${e.href}`));
   const pick = (e: Element, type: StepChoice["action"]["type"], value: string | null, thought: string): StepChoice => {
     tried.add(key(e));
-    return { thought, action: { type, element: e.n, value, files: type === "upload" ? "good" : null }, bug: null, verdict: "continue" };
+    return { thought, action: { type, element: e.n, value, files: type === "upload" ? (e.multiple ? "several" : "good") : null }, bug: null, verdict: "continue" };
   };
   const field = fresh.find((e) => (e.tag === "input" && /^(|text|email|search|tel|url|number|password)$/.test(e.type)) || e.tag === "textarea");
   if (field) {
@@ -123,7 +132,7 @@ export function monkeyStep(elements: Element[], tried: Set<string>, onSite: (hre
     return pick(field, "fill", v, `An empty field "${field.name || field.type}": type something odd into it, the way a curious visitor might.`);
   }
   const file = fresh.find((e) => e.tag === "input" && e.type === "file");
-  if (file) return pick(file, "upload", null, "A file box: give it a test file.");
+  if (file) return pick(file, "upload", null, file.multiple ? "A file box that takes several files: give it the test files, in order." : "A file box: give it a test file.");
   const button = fresh.find((e) => e.tag === "button" || (e.tag === "input" && /^(submit|button)$/.test(e.type)) || (e.tag !== "a" && !e.href && e.name));
   if (button) return pick(button, "click", null, `Press "${button.name || button.tag}" and see what happens.`);
   const link = fresh.find((e) => e.tag === "a" && e.href && onSite(e.href));
@@ -134,11 +143,12 @@ export function monkeyStep(elements: Element[], tried: Set<string>, onSite: (hre
 /** One AI-led exploratory session towards a goal. */
 export async function exploreGoal(o: ExploreGoalOptions): Promise<ExploreResult> {
   const r: ExploreResult = { steps: [], actions: [{ do: "open", url: o.url }], bugs: [], verdict: "unfinished", outputs: [], consoleErrors: [], pageErrors: [], failedRequests: [], stopped: [] };
-  const context = await o.browser.newContext({ viewport: { width: 1366, height: 900 }, acceptDownloads: true, ...(o.storageState ? { storageState: o.storageState as BrowserContextOptions["storageState"] } : {}) });
+  const har = `tool-ai-tester-${o.id}.har`;
+  const context = await o.browser.newContext({ viewport: { width: 1366, height: 900 }, acceptDownloads: true, recordHar: { path: path.join(o.artifactsDir, har), content: "omit" }, ...(o.storageState ? { storageState: o.storageState as BrowserContextOptions["storageState"] } : {}) });
   const g = await guard(context, o.mode);
   r.stopped = g.stopped;
   const page = await context.newPage();
-  page.on("console", (m) => m.type() === "error" && r.consoleErrors.length < 30 && r.consoleErrors.push(m.text().slice(0, 300)));
+  page.on("console", (m) => m.type() === "error" && r.consoleErrors.length < 30 && !isOwnBlock(m.text()) && r.consoleErrors.push(m.text().slice(0, 300)));
   page.on("pageerror", (e) => r.pageErrors.length < 20 && r.pageErrors.push(e.message.slice(0, 300)));
   context.on("response", (res) => res.status() >= 500 && r.failedRequests.length < 30 && r.failedRequests.push(`${res.status()} ${res.request().method()} ${res.url().slice(0, 200)}`));
   const site = registrableDomain(new URL(o.url).hostname);
@@ -163,7 +173,9 @@ export async function exploreGoal(o: ExploreGoalOptions): Promise<ExploreResult>
         await page.goBack().catch(() => page.goto(o.url));
       }
       const seen = (await page.evaluate(EXPLORE_ELEMENTS_JS).catch(() => ({ elements: [], text: "" }))) as { elements: Element[]; text: string };
-      const rules = o.brain.kind === "rules";
+      // Round 8 (Lucky: "3 passed tasks but 0 steps"): when the AI model does not answer, GLV's
+      // rules carry on exploring, so the goal is really tried, and the report says so.
+      const rules = o.brain.kind === "rules" || Boolean(r.brainError);
       const shot = rules ? undefined : await page.screenshot({ type: "jpeg", quality: 55 }).catch(() => undefined);
       const prompt = `Goal: ${o.goal}
 You are on ${page.url()} ("${await page.title().catch(() => "")}"). Step ${n} of ${o.budget}.
@@ -182,8 +194,13 @@ Pick ONE next action. Report a bug only when the screen proves it. A button mark
       try {
         step = rules ? monkeyStep(seen.elements, tried, onSite) : await o.brain.ask(Step, prompt, shot && o.brain.vision ? [{ data: shot, type: "image/jpeg" }] : undefined, { maxTokens: 3000 });
       } catch (e) {
-        o.log(`Explorer stopped: ${(e as Error).message}`);
-        break;
+        if (rules) {
+          o.log(`Explorer stopped: ${(e as Error).message}`);
+          break;
+        }
+        r.brainError = (e as Error).message.split("\n")[0].slice(0, 160);
+        o.log(`Explorer: the AI model did not answer (${r.brainError}); GLV's rules explore instead`);
+        step = monkeyStep(seen.elements, tried, onSite);
       }
       const t0 = Date.now();
       const errorsBefore = r.pageErrors.length;
@@ -199,7 +216,12 @@ Pick ONE next action. Report a bug only when the screen proves it. A button mark
             if (NEVER_CLICK.test(el.name)) throw new Error(`Not clicked in safe mode: "${el.name}"`);
             rec.text = `Click "${el.name || el.tag}"`;
             // Like a person: a greyed-out button is not pressed (Remove pages needs a page chosen first).
-            if (el.disabled || !(await loc.isEnabled({ timeout: 2000 }).catch(() => true))) throw new Error(`"${el.name || el.tag}" is disabled until something is chosen first: choose it (a page, a file, an option), then press the button`);
+            if (el.disabled || !(await loc.isEnabled({ timeout: 2000 }).catch(() => true))) {
+              // Round 8: like a person, read the page's hint and do it ("Select at least one page").
+              const ready = await getReady(page, { maxMs: 8000, after: "looking at the page" }).catch(() => undefined);
+              if (!ready || !(await loc.isEnabled({ timeout: 2000 }).catch(() => false))) throw new Error(`"${el.name || el.tag}" is disabled until something is chosen first: choose it (a page, a file, an option), then press the button`);
+              rec.text += " (after doing what the page's hint asked)";
+            }
             await loc.click({ timeout: 10_000 });
             r.actions.push({ do: "click", target: el.name || `[data-glv-x="${el.n}"]` });
             break;
@@ -223,6 +245,9 @@ Pick ONE next action. Report a bug only when the screen proves it. A button mark
             const input = page.locator("input[type=file]").first();
             await input.setInputFiles(files, { timeout: 10_000 });
             r.actions.push({ do: "upload", target: "input[type=file]", files });
+            // Round 8: wait like a person until the tool has read the file (its button turns on).
+            const ready = await getReady(page, { maxMs: 20_000, after: "the file was added" }).catch(() => undefined);
+            if (ready?.kind === "button") rec.text += `; waited until "${ready.text}" turned on`;
             break;
           }
           case "press":
@@ -289,7 +314,9 @@ Pick ONE next action. Report a bug only when the screen proves it. A button mark
   } catch (e) {
     r.steps.push({ n: r.steps.length + 1, text: `Open ${o.url}`, ok: false, ms: 0, error: (e as Error).message.split("\n")[0] });
   } finally {
+    r.messages = ((await page.evaluate(MESSAGES_JS).catch(() => [])) as string[]).slice(0, 8);
     await context.close().catch(() => {});
+    r.har = har;
   }
   return r;
 }

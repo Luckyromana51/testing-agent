@@ -37,7 +37,8 @@ export function HumanTab({ runId }: { runId: string }) {
         <div className="human-counts">
           <span className="hc bad">{n("failed")} failed</span>
           <span className="hc ok">{n("passed")} passed</span>
-          <span className="hc muted">{n("skipped") + n("blocked")} skipped</span>
+          <span className="hc muted">{n("blocked")} could not test or need a manual check</span>
+          <span className="hc muted">{n("skipped")} skipped</span>
         </div>
       </div>
       {report.changes && (
@@ -121,7 +122,8 @@ function Check({ label, v }: { label: string; v: boolean | null }) {
 function CaseCard({ c, runId }: { c: CaseResult; runId: string }) {
   const [open, setOpen] = useState(c.status === "failed");
   const [big, setBig] = useState<string | null>(null);
-  const label = c.status === "passed" ? "Passed" : c.status === "failed" ? "Failed" : c.status === "blocked" ? "Could not run" : "Skipped";
+  // Round 8 (Lucky): the same words as the bug list.
+  const label = c.status === "passed" ? "Passed" : c.status === "failed" ? "Failed" : c.status === "blocked" ? (/^Needs manual check/i.test(c.actual) ? "Needs manual check" : "Could not test") : "Skipped";
   return (
     <div className={`card case-card case-${c.status}`}>
       <button className="case-head" onClick={() => setOpen(!open)}>
@@ -198,6 +200,14 @@ function CaseCard({ c, runId }: { c: CaseResult; runId: string }) {
               )}
             </div>
           ))}
+          {(c.status === "failed" || c.status === "blocked") && (
+            <div className="small">
+              <b>What the page said:</b> {c.messages && c.messages.length ? c.messages.slice(0, 3).map((m) => `"${m}"`).join(" | ") : "nothing (no message, alert or error text showed)"}
+              <br />
+              <b>Browser console:</b> {c.consoleErrors.length ? `${c.consoleErrors.length} error(s)` : "no errors"} · <b>Network:</b>{" "}
+              {c.failedRequests.length ? `${c.failedRequests.length} call(s) failed` : "no failed calls"}
+            </div>
+          )}
           {c.consoleErrors.length > 0 && <div className="small bad">Browser errors: {c.consoleErrors.slice(0, 4).join(" | ")}</div>}
           {c.failedRequests.length > 0 && <div className="small bad">Failed calls: {c.failedRequests.slice(0, 4).join(" | ")}</div>}
           {c.tracking && c.tracking.length > 0 && <div className="small muted">Tracking seen: {c.tracking.join(", ")}</div>}

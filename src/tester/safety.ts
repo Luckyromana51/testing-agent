@@ -34,7 +34,7 @@ export const NEVER = new RegExp(`${NEVER_PAY.source}|${DELETES.source}`, "i");
 export const NEVER_CLICK = /\b(place (my )?order|confirm (and )?pay|pay now|pay ₹|pay \$|complete (purchase|order)|buy now and pay|submit payment|delete (my )?account|close (my )?account|unsubscribe|cancel (my )?(subscription|plan|order))\b/i;
 
 /** Analytics and ad beacons always go through (the tracking checks need to see them). */
-const BEACON = /google-analytics\.com|googletagmanager\.com|analytics\.google\.com|facebook\.com\/tr|connect\.facebook\.net|doubleclick\.net|clarity\.ms|hotjar|linkedin\.com\/(px|li)|bat\.bing\.com|snap\.licdn|tiktok\.com\/(i18n|api\/v2\/pixel)|plausible|matomo|segment\.(io|com)|mixpanel|amplitude/i;
+export const BEACON = /google-analytics\.com|googletagmanager\.com|analytics\.google\.com|facebook\.com\/tr|connect\.facebook\.net|doubleclick\.net|clarity\.ms|hotjar|linkedin\.com\/(px|li)|bat\.bing\.com|snap\.licdn|tiktok\.com\/(i18n|api\/v2\/pixel)|plausible|matomo|segment\.(io|com)|mixpanel|amplitude/i;
 
 const UPLOADISH = /upload|convert|process|merge|compress|split|resize|file|image|pdf|api|job|task|tool/i;
 /** Requests that send a personal enquiry, a sign-up or a comment: only with "Send forms" on. */

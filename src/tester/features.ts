@@ -5,7 +5,8 @@ import { signIn } from "../runner/login.js";
 import { TOAST_WATCH } from "../runner/verify-login.js";
 import type { Login, RoleLogin } from "../types.js";
 import { COMPONENTS_JS } from "./discover.js";
-import { ENQUIRY, fileKey, planCases, REFUSE, SUCCESS } from "./flows.js";
+import { ENQUIRY, fileKey, planCases, REFUSE, SUCCESS, toolSteps, toolTask } from "./flows.js";
+import { pairwise } from "../tools/pairwise.js";
 import { guard, NEVER_CLICK } from "./safety.js";
 import type { FileSet } from "./testfiles.js";
 import type { Action, CaseKind, CaseResult, Component, PageInfo, SiteMap, StepRecord, TestCase } from "./types.js";
@@ -629,27 +630,134 @@ export function formErrorCases(site: SiteMap, fileSets: Map<string, FileSet>, te
       by: "rules",
       testMode: true,
     });
-  }
-  // A file tool: the server fails during the conversion.
-  for (const p of site.pages) {
-    const c = p.components.find((x) => x.kind === "file-upload");
-    const set = c ? fileSets.get(fileKey(p.url, c)) : undefined;
-    if (!c || !set) continue;
+    out.push(...pairwiseFormCases(cp.url, where, scope, email));
+    // Round 8 (Lucky: race conditions): a visitor double-clicks Send while the server is slow.
     out.push({
-      id: "error500tool",
-      kind: "form-server-error",
-      title: `${p.heading || p.title}: the server fails (500) during the conversion`,
-      why: "Servers fail sometimes. The visitor must get a clear message, not a spinner for ever or a broken file. (The error is made up in the test browser: nothing reaches the site.)",
-      url: p.url,
-      steps: [{ do: "server-error" }, { do: "upload", target: c.selector ?? "input[type=file]", files: [set.good[0].path] }, { do: "wait", ms: 1500 }, { do: "click", target: "@action" }, { do: "wait", ms: 5000 }],
-      expected: "A message says the conversion failed; no broken file is given.",
-      severity: "medium",
+      id: "double-send",
+      kind: "double-submit",
+      title: `Contact form on ${where}: press Send twice quickly while the server is slow`,
+      why: "Many visitors double-click. If the button stays on while the message is sending, the site gets the same enquiry twice. (The slow server is made in the test browser, and in test mode nothing reaches the site.)",
+      url: cp.url,
+      steps: [...all(), { do: "slow-server", ms: 4000, any: true }, { do: "click", target: "@submit", scope, twice: true }, { do: "wait", ms: 6000 }],
+      expected: "The form sends once: the second press is ignored (the button turns off or shows it is sending).",
+      severity: "low",
       by: "rules",
       testMode: true,
     });
-    break;
+  }
+  // A file tool: no connection, a server error, a slow server, and trying again after an error
+  // (round 8, Lucky: "test network errors, server errors, timeouts and retry options"). Each gets the
+  // same files and steps as the tool's main task, so its button turns on (3 files for a merge, a page
+  // chosen for a page tool). The failures are made up in the test browser: nothing reaches the site.
+  let tools = 0;
+  for (const p of site.pages) {
+    const c = p.components.find((x) => x.kind === "file-upload");
+    const set = c ? fileSets.get(fileKey(p.url, c)) : undefined;
+    if (!c || !set || tools >= 2) continue;
+    tools++;
+    const task = toolTask(p, c, set);
+    const prep = toolSteps(c, task);
+    const name = p.heading || p.title;
+    const k = tools === 1 ? "" : String(tools);
+    out.push({
+      id: `error500tool${k}`,
+      kind: "form-server-error",
+      title: `${name}: the server fails (500) during the conversion`,
+      why: "Servers fail sometimes. The visitor must get a clear message, not a spinner for ever or a broken file. (The error is made up in the test browser: nothing reaches the site.)",
+      url: p.url,
+      // The failure starts after the files are in, so it hits the conversion, not the upload.
+      steps: [...prep, { do: "server-error" }, { do: "click", target: "@action" }, { do: "wait", ms: 5000 }],
+      expected: "A message says the conversion failed; no broken file is given.",
+      severity: "medium",
+      by: "rules",
+    });
+    out.push({
+      id: `offline-tool${k}`,
+      kind: "form-offline",
+      title: `${name}: the internet drops before the button is pressed`,
+      why: "On a phone the connection drops. The visitor must be told it did not work, not left waiting; a tool that works in the browser should still give the file.",
+      url: p.url,
+      steps: [...prep, { do: "offline" }, { do: "click", target: "@action" }, { do: "wait", ms: 4000 }],
+      expected: "A message says there is no connection (or the tool works offline and gives the file); no endless spinner.",
+      severity: "low",
+      by: "rules",
+    });
+    out.push({
+      id: `slow-tool${k}`,
+      kind: "slow-server",
+      title: `${name}: the server is slow (answers after 15 s)`,
+      why: "A busy server answers late. The visitor must see that the tool is working (a message, a spinner, a greyed-out button), and the file must still come back. (The delay is made in the test browser.)",
+      url: p.url,
+      steps: [...prep, { do: "slow-server", ms: 15_000 }, { do: "download", target: "@action", expect: task.expect }],
+      expected: `The page shows it is working while it waits, then gives back ${task.says}.`,
+      severity: "low",
+      by: "rules",
+    });
+    out.push({
+      id: `double-tool${k}`,
+      kind: "double-submit",
+      title: `${name}: press the main button twice quickly`,
+      why: "Many visitors double-click, or press again when nothing seems to happen. The tool should still give back one correct file, without an error or a stuck page.",
+      url: p.url,
+      steps: [...prep, { do: "slow-server", ms: 2500 }, { do: "download", target: "@action", expect: task.expect, twice: true }],
+      expected: `The second press is ignored or harmless: the tool gives back ${task.says}, with no error.`,
+      severity: "medium",
+      by: "rules",
+    });
+    out.push({
+      id: `retry-tool${k}`,
+      kind: "retry-after-error",
+      title: `${name}: the server fails once, then the visitor tries again`,
+      why: "After a server hiccup, a visitor presses the button again. It should work without reloading the page and adding the files again. (The error is made up in the test browser: nothing reaches the site.)",
+      url: p.url,
+      steps: [...prep, { do: "server-error", times: 1 }, { do: "click", target: "@action" }, { do: "wait", ms: 3000 }, { do: "download", target: "@retry", expect: task.expect }],
+      expected: `A message says the first try failed; pressing again gives back ${task.says}.`,
+      severity: "low",
+      by: "rules",
+    });
   }
   return out;
+}
+
+/**
+ * Round 8 (Lucky: "pairwise form tests"): the contact form's fields, each with a good value and the
+ * wrong ones a visitor types, combined two by two (all pairs, the way PICT does it) instead of one
+ * field at a time. A combination with something wrong in it must be refused. The cases the single
+ * checks above already cover (one wrong field alone) and the all-good one are left out.
+ */
+export function pairwiseFormCases(url: string, where: string, scope: string | undefined, email: string): TestCase[] {
+  const fields = [
+    { name: "name", values: ["good", "empty"] },
+    { name: "email", values: ["good", "empty", "name@", "name.example.com"] },
+    { name: "message", values: ["good", "empty"] },
+  ];
+  const good: Record<string, string> = { name: ENQUIRY.name, email, message: ENQUIRY.message };
+  const rows = pairwise(fields)
+    .map((r) => Object.fromEntries(fields.map((f, i) => [f.name, r[i]])) as Record<string, string>)
+    .filter((r) => Object.values(r).filter((v) => v !== "good").length >= 2);
+  return rows.slice(0, 4).map((r, i) => {
+    const wrongEmail = r.email !== "good" && r.email !== "empty";
+    const empties = fields.map((f) => f.name).filter((n) => r[n] === "empty");
+    const steps: Action[] = [
+      // Left empty, a field must be marked required for the form to refuse; with a wrong email it is refused anyway.
+      ...(!wrongEmail && empties.length ? [{ do: "if-required", target: `@field:${empties[0]}`, scope } as Action] : []),
+      ...fields.filter((f) => r[f.name] !== "empty").map((f) => ({ do: "fill", target: `@field:${f.name}`, value: r[f.name] === "good" ? good[f.name] : r[f.name], scope }) as Action),
+      { do: "click", target: "@submit", scope },
+      { do: "wait", ms: 2000 },
+    ];
+    const said = fields.map((f) => `${f.name} ${r[f.name] === "good" ? "filled in" : r[f.name] === "empty" ? "empty" : `"${r[f.name]}"`}`).join(", ");
+    return {
+      id: `pair${i + 1}`,
+      kind: "form-combos" as const,
+      title: `Contact form on ${where}: combination ${i + 1} (${said})`,
+      why: "Pairwise test: two wrong fields at once, a mix a visitor really makes. The form must catch it before sending.",
+      url,
+      steps,
+      expected: "The form says what is wrong, and nothing is sent.",
+      severity: "low" as const,
+      by: "rules" as const,
+    };
+  });
 }
 
 // ---------------------------------------------------------------- 16. Emails and one-time codes

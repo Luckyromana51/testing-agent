@@ -33,7 +33,7 @@ export interface HandbookType {
  * "not-connected": its checks need an optional connection or permission the project does not have;
  * "off": none of its checks was part of this test (switched off or not chosen).
  */
-export type HandbookStatus = "fails" | "passes" | "platform" | "not-run" | "not-connected" | "not-applicable" | "off" | "manual";
+export type HandbookStatus = "fails" | "passes" | "partial" | "platform" | "not-run" | "not-connected" | "not-applicable" | "off" | "manual";
 
 export interface HandbookRow extends HandbookType {
   status: HandbookStatus;
@@ -391,11 +391,12 @@ t("AI agent and tool-use safety", "An AI agent cannot run tools, send email or c
 t("AI regression and drift", "A fixed question set, run over time; alert when answers get worse after a model or prompt change.", ["website", "app"], { tools: ["ai-eval"], rules: ["aieval:regression", "aieval:low-score"] });
 t("MCP server security", "Tool poisoning, over-broad tools and missing auth on MCP servers.", ["api"], { tools: ["mcp-attack"], rules: ["mcp:*"] });
 t("Lookalike / typosquat domains", "Typo domains a phisher could register in your name.", ["website", "app"], { tools: ["lookalike"], rules: ["lookalike:*"] });
-t("Race conditions", "The same once-only action sent at the exact same instant.", ["website", "app", "api"], { tools: ["race"], rules: ["race:*"] });
+t("Race conditions", "The same once-only action sent at the exact same instant.", ["website", "app", "api"], { tools: ["race"], rules: ["race:*", "ai-tester:double-submit"] });
+t("Error handling (pages and tools)", "No connection, a server error (500), a slow server and trying again: the visitor is told, and nothing is lost.", ["website", "app"], { rules: ["ai-tester:form-offline", "ai-tester:form-server-error", "ai-tester:slow-server", "ai-tester:retry-after-error"], manual: "The AI tester (Tested like a human) makes these failures in its own browser when the site has a form or a file tool." });
 t("HTTP smuggling, cache poisoning, host header", "Front-end and back-end read a request differently.", ["website", "app"], { tools: ["glv-attack"], rules: ["attack:request-smuggling", "attack:cache-poisoning", "sec:host-header-*"] });
 t("OAuth / OpenID / SAML flaws", "Redirect tricks, missing state/PKCE, unsigned SAML.", ["website", "app"], { agents: ["sec.oauth"], rules: ["oauth:*", "saml:*"] });
 t("File upload attacks", "Web shells, script in SVG, huge files, EXIF location in photos.", ["website", "app"], { agents: ["app.file-upload", "privacy.photo-exif"], rules: ["app:upload-runs-code", "privacy:photo-*"] });
-t("Business logic (stores)", "Negative prices, fractional or huge quantities, coupon stacking.", ["website"], { tools: ["glv-attack"], rules: ["logic:*"] });
+t("Business logic (stores)", "Negative prices, fractional or huge quantities, coupon stacking.", ["website"], { tools: ["glv-attack"], rules: ["logic:*", "ai-tester:cart-quantity", "ai-tester:cart-coupon"] });
 t("Network vulnerability scan", "Known CVEs on every open service of the client's servers.", ["website", "app", "api"], { tools: ["ports"], rules: ["netscan:*"] });
 t("Cloud account posture", "Public buckets, open security groups, no MFA, logging off (AWS/GCP/Azure).", ["website", "app", "api", "code"], { tools: ["cloud"], rules: ["cloud:*"] });
 t("Server hardening score", "CIS-style audit of Linux servers (firewall, updates, kernel, SSH).", ["website", "app"], { tools: ["conn-ssh"], rules: ["server:*", "certin:*"] });
@@ -409,7 +410,7 @@ t("API breaking-change and lint", "Diff two OpenAPI files for breaking changes; 
 t("API mocks / service virtualisation", "Fake a payment gateway or third-party API for tests.", ["api"], { tools: ["api-mock"] });
 t("Payment gateway test flows", "Razorpay, Stripe, PayU, PayPal, UPI test-mode payment, failure and refund.", ["website", "api"], { tools: ["payments"], rules: ["payments:*"] });
 t("Email template testing", "HTML email in Gmail/Outlook widths, dark mode, links, unsubscribe, spam score.", ["website", "app"], { tools: ["email-render"], rules: ["email:*"] });
-t("Pairwise / combinatorial for forms", "The smallest set of input combinations that covers all value pairs.", RUN, { tools: ["pairwise"], rules: ["pairwise:*"] });
+t("Pairwise / combinatorial for forms", "The smallest set of input combinations that covers all value pairs.", RUN, { tools: ["pairwise"], rules: ["pairwise:*", "ai-tester:form-combos"] });
 t("Export tests as code", "Download journeys as Playwright / Appium files the client keeps.", RUN, { tools: ["export-code"] });
 t("Local SEO", "Consistent name/address/phone, LocalBusiness schema, map, Google Business.", ["website"], { agents: ["seo.local"], rules: ["seo:no-localbusiness-schema", "seo:nap-*", "seo:no-map", "seo:no-gbp-link"] });
 t("hreflang / international SEO", "Return links, valid language codes, x-default.", ["website"], { agents: ["seo.hreflang"], rules: ["seo:hreflang-*"] });
@@ -534,7 +535,8 @@ export function handbookReport(result: ScanResult, product: ProductType): Handbo
     else if (h.platform) status = "platform";
     else status = "manual";
     const p = proofs.get(h.name);
-    if (p && !hits.length) status = p.status === "fails" ? "passes" : p.status;
+    // Round 8 (Lucky): a tool's row that failed but whose bugs all went to "Needs manual check" is not Passed.
+    if (p && !hits.length) status = p.status === "fails" ? "manual" : p.status;
     return {
       ...h,
       status,
@@ -545,7 +547,7 @@ export function handbookReport(result: ScanResult, product: ProductType): Handbo
       ...(p ? { proof: p.proof, ...(p.shots?.length ? { shots: p.shots } : {}) } : {}),
     };
   });
-  const counts = { fails: 0, passes: 0, platform: 0, "not-run": 0, "not-connected": 0, "not-applicable": 0, off: 0, manual: 0 } as Record<HandbookStatus, number>;
+  const counts = { fails: 0, passes: 0, partial: 0, platform: 0, "not-run": 0, "not-connected": 0, "not-applicable": 0, off: 0, manual: 0 } as Record<HandbookStatus, number>;
   for (const r of rows) counts[r.status]++;
   const cases = stats.reduce((n, s) => n + (s.cases ?? 0), 0);
   const casesFailed = stats.reduce((n, s) => n + (s.casesFailed ?? 0), 0);

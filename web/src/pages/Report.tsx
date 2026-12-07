@@ -1066,8 +1066,8 @@ function WcagTab({ run }: { run: Run }) {
   );
 }
 
-const TYPE_TEXT: Record<HandbookStatus, string> = { fails: "Problems found", passes: "Tested, no problems", platform: "Done by the platform", "not-run": "Could not test this time", "not-connected": "Not connected (optional)", "not-applicable": "Not applicable", off: "Not part of this test", manual: "Needs a person" };
-const TYPE_CLASS: Record<HandbookStatus, string> = { fails: "fails", passes: "passes", platform: "passes", "not-run": "not-tested", "not-connected": "manual", "not-applicable": "manual", off: "manual", manual: "manual" };
+const TYPE_TEXT: Record<HandbookStatus, string> = { fails: "Problems found", passes: "Tested, no problems", partial: "Partial: some tasks could not be done", platform: "Done by the platform", "not-run": "Could not test this time", "not-connected": "Not connected (optional)", "not-applicable": "Not applicable", off: "Not part of this test", manual: "Needs a person" };
+const TYPE_CLASS: Record<HandbookStatus, string> = { fails: "fails", passes: "passes", partial: "manual", platform: "passes", "not-run": "not-tested", "not-connected": "manual", "not-applicable": "manual", off: "manual", manual: "manual" };
 
 /** Every testing type of the testing handbook for this product, with what this test did for it. */
 function TypesTab({ run }: { run: Run }) {
@@ -1080,7 +1080,7 @@ function TypesTab({ run }: { run: Run }) {
   return (
     <div>
       <div className="wcag-summary">
-        {(["fails", "passes", "platform", "not-run", "not-connected", "not-applicable", "off", "manual"] as HandbookStatus[]).map((st) => (
+        {(["fails", "passes", "partial", "platform", "not-run", "not-connected", "not-applicable", "off", "manual"] as HandbookStatus[]).map((st) => (
           <button key={st} className={`card wcag-tile st-${TYPE_CLASS[st]}${show === st ? " active" : ""}`} onClick={() => setShow(show === st ? "all" : st)}>
             <b>{report.counts[st]}</b>
             <span>{TYPE_TEXT[st]}</span>

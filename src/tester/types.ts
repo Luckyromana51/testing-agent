@@ -97,7 +97,8 @@ export interface SiteMap {
 export type Action =
   | { do: "open"; url: string }
   /** label: what a person calls it ("the menu link About"), for the steps in the report. */
-  | { do: "click"; target: string; label?: string; scope?: string }
+  /** twice: press it a second time 0.12 s later, like a double-click (round 8: race-condition tests). */
+  | { do: "click"; target: string; label?: string; scope?: string; twice?: boolean }
   /**
    * target may be "@field:name", "@field:email", "@field:message", "@field:phone" or "@field:subject":
    * the field is found the way a person would (label, placeholder, role), also when it loads late,
@@ -115,7 +116,7 @@ export type Action =
   | { do: "not-see"; text: string }
   | { do: "url-has"; text: string }
   | { do: "hidden"; target: string }
-  | { do: "download"; target: string; expect?: OutputExpectation }
+  | { do: "download"; target: string; expect?: OutputExpectation; twice?: boolean }
   | { do: "screenshot"; label?: string }
   /** The page that is open now answered without an error and is not a "page not found" screen. */
   | { do: "page-ok" }
@@ -128,7 +129,13 @@ export type Action =
    * Round 7: from now on, the site's own sends (POST, PUT...) get a made-up "500 server error" in
    * the browser. Nothing reaches the site: it is how a tester sees the page handle a server failure.
    */
-  | { do: "server-error" }
+  | { do: "server-error"; times?: number }
+  /** Round 8: the site's own sends wait this long before they go (a slow server), in the test browser. */
+  | { do: "slow-server"; ms: number; any?: boolean }
+  /** Round 8: in the cart, type this quantity into the first item's quantity box and update the cart. */
+  | { do: "cart-quantity"; value: string }
+  /** Round 8: in the cart, type a coupon code and apply it (opens "Have a coupon?" first when needed). */
+  | { do: "coupon"; code: string }
   /** Something a person can see: a field, a button (a CSS selector or plain words). */
   | { do: "visible"; target: string; label?: string }
   /**
@@ -152,6 +159,10 @@ export interface OutputExpectation {
   smallerThan?: number;
   /** Each page must have something on it. */
   noBlankPages?: boolean;
+  /** Round 8: why that many pages ("3 files of 2 pages each"), for the check's own words. */
+  pagesWhy?: string;
+  /** Round 8: what the page order should follow ("the order the files were uploaded"). */
+  coloursWhy?: string;
 }
 
 export type CaseKind =
@@ -192,7 +203,14 @@ export type CaseKind =
   | "form-combos"
   | "form-offline"
   | "form-server-error"
-  | "email-arrives";
+  | "email-arrives"
+  /** Round 8: error handling for tools: a slow server (timeouts) and trying again after a server error. */
+  | "slow-server"
+  | "retry-after-error"
+  /** Round 8: race conditions (a button pressed twice quickly) and a shop's business rules. */
+  | "double-submit"
+  | "cart-quantity"
+  | "cart-coupon";
 
 export interface TestCase {
   id: string;
@@ -270,6 +288,8 @@ export interface CaseResult {
   outputs: OutputCheck[];
   consoleErrors: string[];
   failedRequests: string[];
+  /** Round 8 (Lucky): what the page itself said during the case (alerts, error and status text), as evidence. */
+  messages?: string[];
   /** The network log of the case (HAR), in the artifacts folder. */
   har?: string;
   /** The page's accessibility tree at the end of the case. */

@@ -1,7 +1,7 @@
 import { couldNotAct } from "../manual-checks.js";
 import type { Severity } from "../types.js";
 import type { RunData } from "./runner.js";
-import type { FileSet } from "./testfiles.js";
+import { TEST_COLOURS, type FileSet } from "./testfiles.js";
 import type { Action, CaseKind, Component, OutputExpectation, PageInfo, SiteMap, TestCase } from "./types.js";
 
 /*
@@ -36,6 +36,41 @@ export function toolExpectation(p: PageInfo, files: FileSet, uploaded: number): 
   if (files.family === "image" && /(to|2) ?png/.test(text)) return { expect: { type: "png" }, says: "a PNG picture" };
   if (files.family === "image" && /(to|2) ?webp/.test(text)) return { expect: { type: "webp" }, says: "a WebP picture" };
   return { expect: { minBytes: 50 }, says: "a working file (not an error page)" };
+}
+
+/** Round 8: a PDF page tool (remove, extract, rotate pages): it needs a page chosen before it runs. */
+export const PAGE_TOOL = /\b(remove|delete|extract|rotate|organi[sz]e|reorder|rearrange|select)[\s-]+(pdf[\s-]+)?pages?\b|\bpages?[\s-]+(remover|deleter|extractor)\b/i;
+const MERGE_TOOL = /merge|combine|join/i;
+
+/**
+ * Round 8 (Lucky: "the agent could not complete the 3-file merge test", "Remove pages: the agent
+ * could not download the file"): what a person would upload to the tool, and what must come back.
+ * A merge tool gets 3 files of 2 pages each (one at a time when its picker takes one), so 6 pages in
+ * that order must come back. A page tool gets one 4-page file; the test chooses page 2, so removing
+ * gives pages 1, 3 and 4, and extracting gives page 2.
+ */
+export function toolTask(p: PageInfo, c: Component, set: FileSet): { files: string[]; n: number; expect: OutputExpectation; says: string; tool: "merge" | "pages" | "other" } {
+  const text = `${p.heading} ${p.title} ${p.url}`;
+  const c4 = set.pages4 ? TEST_COLOURS.slice(0, 4) : [];
+  if (set.family === "pdf" && set.pages4 && PAGE_TOOL.test(text)) {
+    const files = [set.pages4.path];
+    if (/extract|select/i.test(text)) return { files, n: 1, tool: "pages", expect: { type: "pdf", pages: 1, pageColours: [c4[1]], noBlankPages: true, pagesWhy: "page 2 of the 4-page file", coloursWhy: "page 2 of the original" }, says: "a PDF with only page 2 of the 4-page file" };
+    if (/rotate|organi[sz]e|reorder|rearrange/i.test(text)) return { files, n: 1, tool: "pages", expect: { type: "pdf", pages: 4, noBlankPages: true, pagesWhy: "all 4 pages of the file" }, says: "a PDF with all 4 pages" };
+    return { files, n: 1, tool: "pages", expect: { type: "pdf", pages: 3, pageColours: [c4[0], c4[2], c4[3]], noBlankPages: true, pagesWhy: "the 4-page file with page 2 removed", coloursWhy: "pages 1, 3 and 4 of the original, in order" }, says: "a PDF with pages 1, 3 and 4 of the 4-page file (page 2 removed)" };
+  }
+  if (set.family === "pdf" && MERGE_TOOL.test(text)) {
+    const n = Math.min(3, set.good.length);
+    const colours = set.good.slice(0, n).flatMap((f, i) => [f.colour ?? TEST_COLOURS[i], TEST_COLOURS[(i + 1) % TEST_COLOURS.length]] as [number, number, number][]);
+    return { files: set.good.slice(0, n).map((f) => f.path), n, tool: "merge", expect: { type: "pdf", pages: n * 2, pageColours: colours, noBlankPages: true, pagesWhy: `${n} files of 2 pages each`, coloursWhy: "the order the files were uploaded" }, says: `one PDF with all ${n * 2} pages, in the order the files were uploaded` };
+  }
+  const n = c.meta?.multiple ? Math.min(3, set.good.length) : 1;
+  const { expect, says } = toolExpectation(p, set, n);
+  return { files: set.good.slice(0, n).map((f) => f.path), n, tool: "other", expect, says };
+}
+
+/** The steps that get a tool to its result: add the files, wait, and press its button (which waits for the files to be read). */
+export function toolSteps(c: Component, task: ReturnType<typeof toolTask>): Action[] {
+  return [{ do: "upload", target: c.selector ?? "input[type=file]", files: task.files }, { do: "wait", ms: 1500 }, { do: "screenshot", label: "files added" }];
 }
 
 /** A realistic enquiry (round 6: spam filters block "test" text). The email is the owner's test address when given. */
@@ -86,21 +121,16 @@ export function planCases(input: PlanInput): TestCase[] {
     for (const c of comps.filter((x) => x.kind === "file-upload").slice(0, 1)) {
       const set = input.fileSets.get(fileKey(p.url, c));
       if (!set || out.filter((t) => t.kind === "upload-convert").length >= 4) continue;
-      const n = c.meta?.multiple ? Math.min(3, set.good.length) : 1;
-      const { expect, says } = toolExpectation(p, set, n);
-      const fileIds = set.good.slice(0, n).map((f) => f.path);
+      const task = toolTask(p, c, set);
+      const { n, expect, says } = task;
+      const verb = task.tool === "merge" ? "merge them" : task.tool === "pages" ? "choose a page as the page asks, run the tool" : "convert";
       out.push({
         id: id("upload-convert"),
         kind: "upload-convert",
-        title: `${p.heading || p.title}: upload ${n === 1 ? "a file" : `${n} files`}, convert, and check the result`,
+        title: `${p.heading || p.title}: upload ${task.tool === "pages" ? "a 4-page PDF" : n === 1 ? "a file" : `${n} files`}, ${verb}, and check the result`,
         why: `${p.url} has an upload form (${c.label.replace(/^Upload: /, "")}). This is what visitors come for.`,
         url: p.url,
-        steps: [
-          { do: "upload", target: c.selector ?? "input[type=file]", files: fileIds },
-          { do: "wait", ms: 1500 },
-          { do: "screenshot", label: "files added" },
-          { do: "download", target: "@action", expect },
-        ],
+        steps: [...toolSteps(c, task), { do: "download", target: "@action", expect }],
         expected: `The site gives back ${says}.`,
         severity: "critical",
         by: "rules",
@@ -111,7 +141,9 @@ export function planCases(input: PlanInput): TestCase[] {
         title: `${p.heading || p.title}: upload a file of the wrong kind`,
         why: "Real users pick the wrong file. The tool should say so politely, not break or hand back a broken file.",
         url: p.url,
-        steps: [{ do: "upload", target: c.selector ?? "input[type=file]", files: [set.wrong.path] }, { do: "wait", ms: 1500 }, { do: "click", target: "@action" }, { do: "wait", ms: 3000 }],
+        // Round 8: a tool that needs 2 or more files gets the wrong file next to a good one, so its
+        // button is not greyed out only for having too few files.
+        steps: [{ do: "upload", target: c.selector ?? "input[type=file]", files: task.tool === "merge" || (c.meta?.multiple && n > 1) ? [set.wrong.path, set.good[0].path] : [set.wrong.path] }, { do: "wait", ms: 1500 }, { do: "click", target: "@action" }, { do: "wait", ms: 3000 }],
         expected: "A clear message that the file is not supported, and no broken file.",
         severity: "medium",
         by: "rules",
@@ -347,7 +379,7 @@ export function planCases(input: PlanInput): TestCase[] {
         why: `${p.url} has an add-to-cart button. Buying is the shop's main task.`,
         url: p.url,
         steps: [
-          { do: "click", target: cart.selector as string },
+          { do: "click", target: cart.selector as string, label: `the "${cart.label.replace(/^Add to cart: /, "")}" button` },
           { do: "wait", ms: 2500 },
           { do: "open", url: "/cart" },
           { do: "wait", ms: 1500 },
@@ -358,6 +390,30 @@ export function planCases(input: PlanInput): TestCase[] {
         ],
         expected: "The product is in the cart and the checkout page opens with its form. The test stops there: no order is placed.",
         severity: "critical",
+        by: "rules",
+      });
+      // Round 8 (Lucky: business-logic tests for shops). Only the cart changes: nothing is ordered or paid.
+      const toCart: Action[] = [{ do: "click", target: cart.selector as string, label: `the "${cart.label.replace(/^Add to cart: /, "")}" button` }, { do: "wait", ms: 2500 }, { do: "open", url: "/cart" }, { do: "wait", ms: 1500 }, { do: "not-see", text: "cart is empty" }];
+      out.push({
+        id: id("cart-quantity"),
+        kind: "cart-quantity",
+        title: "Cart: a quantity of -1 is not accepted",
+        why: `${p.url} has an add-to-cart button. A quantity below 1 must never lower the order total.`,
+        url: p.url,
+        steps: [...toCart, { do: "cart-quantity", value: "-1" }, { do: "screenshot", label: "the cart after typing -1" }],
+        expected: "The cart refuses -1 (a message, or the box goes back to 1 or removes the item); no amount goes below zero.",
+        severity: "medium",
+        by: "rules",
+      });
+      out.push({
+        id: id("cart-coupon"),
+        kind: "cart-coupon",
+        title: "Cart: a made-up coupon code is refused",
+        why: `${p.url} has an add-to-cart button. A shop that accepts any coupon code gives discounts to anyone.`,
+        url: p.url,
+        steps: [...toCart, { do: "coupon", code: "GLV-NOT-A-REAL-CODE" }, { do: "screenshot", label: "the cart after the made-up code" }],
+        expected: "The shop says the code is not valid, and the total stays the same.",
+        severity: "medium",
         by: "rules",
       });
     }
@@ -475,6 +531,8 @@ export interface Verdict {
 }
 
 const has = (texts: string[], re: RegExp) => texts.some((t) => re.test(t));
+const FAILED_RE = /went wrong|error|failed|could not|couldn't|unable|try again|problem/i;
+const slowMs = (tc: TestCase) => tc.steps.reduce((ms, s) => (s.do === "slow-server" ? s.ms : ms), 0);
 
 /** Decides whether a case passed, from what happened, the way a tester would read the screen. */
 export function judge(tc: TestCase, d: RunData): Verdict {
@@ -489,14 +547,20 @@ export function judge(tc: TestCase, d: RunData): Verdict {
   if (failedStep && /^Skip: /.test(failedStep.error ?? "")) return { status: "skipped", actual: `Not needed: ${(failedStep.error ?? "").slice(6)}.` };
   // A button that is disabled until something is chosen (a page, a file) was not pressed: that is
   // the test's own order of steps, not a bug. Said as "could not test", never as a failure.
+  const bare = (failedStep?.error ?? "").replace(/^Could not test: /i, "");
   if (failedStep && /is disabled/i.test(failedStep.error ?? "") && tc.kind !== "upload-nothing") {
-    return { status: "blocked", actual: `Could not test: ${failedStep.error}.` };
+    return { status: "blocked", actual: `Could not test: ${bare}.` };
+  }
+  // Round 8: the button stayed greyed out although the test waited and did what the page asked.
+  // The page's own words are in the message. A wrong file that keeps the button off is judged below.
+  if (failedStep && /stayed disabled/i.test(failedStep.error ?? "") && tc.kind !== "upload-wrong-type" && tc.kind !== "retry-after-error") {
+    return { status: "blocked", actual: `Could not test: ${bare}.` };
   }
   // Round 6 (Lucky): when the test cannot find, fill, click or get an answer, it says "Could not
   // test" or "Needs manual check", never a bug. (A missing button is the expected result of two cases.)
   if (failedStep && /^Needs manual check/i.test(failedStep.error ?? "")) return { status: "blocked", actual: `${failedStep.error}.` };
-  if (failedStep && couldNotAct(failedStep.error) && tc.kind !== "upload-wrong-type" && tc.kind !== "upload-nothing") {
-    return { status: "blocked", actual: `Could not test: ${failedStep.text.replace(/^./, (c) => c.toLowerCase())}: ${failedStep.error}.` };
+  if (failedStep && couldNotAct(failedStep.error) && tc.kind !== "upload-wrong-type" && tc.kind !== "upload-nothing" && !(tc.kind === "retry-after-error" && /stayed disabled/i.test(bare))) {
+    return { status: "blocked", actual: `Could not test: ${failedStep.text.replace(/^./, (c) => c.toLowerCase())}: ${bare}.` };
   }
   switch (tc.kind) {
     case "book-meeting": {
@@ -524,6 +588,8 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       if (crashed) return { status: "failed", actual: `The page broke with a JavaScript error instead of a message: ${d.pageErrors[0]}`, severity: "medium" };
       if (has(d.messages, REFUSE)) return { status: "passed", actual: `The tool refused it: "${d.messages.find((m) => REFUSE.test(m))}".` };
       if (failedStep && /not find "@action"/.test(failedStep.error ?? "")) return { status: "passed", actual: "The tool did not offer to convert the wrong file." };
+      // Round 8: the button stayed off after the wrong file, but no message said why.
+      if (failedStep && /stayed disabled/i.test(failedStep.error ?? "")) return { status: "blocked", actual: `Needs manual check: after the wrong file was added, the tool's button stayed greyed out (so nothing broken came back), but no message told the visitor the file is wrong.${failedStep.error?.includes("the page said") ? ` ${failedStep.error.slice(failedStep.error.indexOf("the page said")).replace(/^./, (c) => c.toUpperCase())}.` : ""}` };
       return { status: "failed", actual: "Nothing happened and no message explained why: a real user would be stuck.", severity: "low" };
     }
     case "upload-nothing":
@@ -555,17 +621,21 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       if (failedStep) return { status: "failed", actual: `Not met: ${failedStep.error}.`, severity: tc.severity };
       return { status: "passed", actual: `Met: ${tc.expected}` };
     case "form-offline": {
-      if (failedStep) return { status: "blocked", actual: `Could not test: ${failedStep.error}` };
+      if (failedStep) return { status: "blocked", actual: `Could not test: ${bare}` };
+      const tool = tc.id.startsWith("offline-tool");
       const told = d.messages.find((m) => REFUSE.test(m) || /offline|connection|network|internet|try again|unable to (send|connect)|went wrong/i.test(m));
-      if (told) return { status: "passed", actual: `The page said it could not be sent: "${told.slice(0, 160)}".` };
+      if (told) return { status: "passed", actual: tool ? `With no connection, the page said it could not finish: "${told.slice(0, 160)}".` : `The page said it could not be sent: "${told.slice(0, 160)}".` };
+      // A tool that works in the browser needs no connection: its file is ready offline too.
+      if (tool && (/\b(download|ready|done|converted|merged|finished)\b/i.test(d.messages.join(" ")) || /your (new |merged |converted )?(pdf|file) is ready/i.test(d.finalText))) return { status: "passed", actual: "The tool worked with no connection (it works in your browser), and its result was ready." };
       if (/^chrome-error:/.test(d.finalUrl) || /ERR_INTERNET_DISCONNECTED|no internet|you are offline|you're offline/i.test(d.finalText)) return { status: "passed", actual: 'The browser showed its own "no internet" page, so the visitor can see it was not sent.' };
       if (crashed) return { status: "failed", actual: `With no connection, the page broke with a JavaScript error and said nothing: ${d.pageErrors[0]}`, severity: "low" };
       if (has(d.messages, SUCCESS) || /thank(s| you) for (contacting|your (message|enquiry|inquiry))|message (has been |was )?sent/i.test(d.finalText)) return { status: "failed", actual: "With no connection, the page still said the message was sent: the visitor thinks it went, but nothing left the browser.", severity: "medium" };
       return { status: "failed", actual: "With no connection, nothing told the visitor the message could not be sent: they may think it went.", severity: "low" };
     }
     case "form-server-error": {
-      if (failedStep) return { status: "blocked", actual: `Could not test: ${failedStep.error}` };
+      if (failedStep) return { status: "blocked", actual: `Could not test: ${bare}` };
       if (!d.simulated) {
+        if (tc.id.startsWith("error500tool")) return { status: "skipped", actual: "Not applicable: the tool works in your browser. Its button was pressed, but nothing was sent to the site's server, so a server failure cannot happen here." };
         return { status: "skipped", actual: stoppedSend ? `Not checked: the form sends to another service (${d.stopped[0].replace(/ — .*$/, "")}), whose answer the test does not make up.` : "Not checked: nothing was sent to the site's server (the page works in the browser, or sends in a way the test cannot see)." };
       }
       if (has(d.messages, SUCCESS) || /thank(s| you) for (contacting|your (message|enquiry|inquiry))|message (has been |was )?sent|converted successfully|download (is )?ready/i.test(d.finalText)) return { status: "failed", actual: "The server failed (500), but the page said it worked: the visitor thinks it went through, and it is lost.", severity: "medium" };
@@ -574,6 +644,75 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       if (/500|internal server error|something went wrong|try again later/i.test(d.finalText.slice(0, 1500))) return { status: "passed", actual: "The page showed the server's error, so the visitor can see it did not work." };
       if (crashed) return { status: "failed", actual: `The server failed (500), and the page broke with a JavaScript error instead of a message: ${d.pageErrors[0]}`, severity: "low" };
       return { status: "failed", actual: "The server failed (500), and nothing told the visitor: the page looks as if it is still working.", severity: "low" };
+    }
+    case "slow-server": {
+      // Round 8 (Lucky: "test timeouts"): the server answers late. The page should show it is working, then give the file.
+      const busy = [...(d.busy ?? []), ...(d.during ?? []).filter((m) => !FAILED_RE.test(m)).map((m) => `"${m.slice(0, 80)}"`)];
+      if (!d.slowed && !failedStep) return { status: "skipped", actual: "Not applicable: the tool works in your browser; nothing was sent to the site's server, so a slow server cannot slow it down." };
+      if (failedStep && /^The page said/i.test(failedStep.error ?? "")) return { status: "passed", actual: `The server was slow, and the page told the visitor: ${failedStep.error?.replace(/^The page said: /, "")}` };
+      if (failedStep) return { status: "failed", actual: `With a slow server (${Math.round(slowMs(tc) / 1000)} s), ${failedStep.error?.replace(/^No file came back: /, "no file came back: ")}`, severity: "low" };
+      if (outputsBad.length) return { status: "failed", actual: `With a slow server, a file came back, but: ${outputsBad.join("; ")}.`, severity: "medium" };
+      if (!busy.length) return { status: "blocked", actual: `Needs manual check: the file came back after the slow answer (${Math.round(slowMs(tc) / 1000)} s), but the test saw no sign the tool was working while it waited (no message, spinner or greyed-out button). Check by eye that visitors can see it is working.` };
+      return { status: "passed", actual: `The server answered ${Math.round(slowMs(tc) / 1000)} s late; while it waited the page showed ${busy.slice(0, 2).join(" and ")}, and then the file came back and checked out.` };
+    }
+    case "retry-after-error": {
+      // Round 8 (Lucky: "test the retry option"): the first send fails (500), the next works.
+      if (!d.simulated) return { status: "skipped", actual: "Not applicable: the tool works in your browser; nothing was sent to the site's server, so there was no server error to recover from." };
+      if (failedStep && /stayed disabled|not find/i.test(failedStep.error ?? "")) return { status: "failed", actual: `After the server error, the visitor cannot try again: ${bare}. They must reload the page and add the files again.`, severity: "low" };
+      if (failedStep) return { status: "failed", actual: `Trying again after the server error did not work: ${failedStep.text}: ${bare}`, severity: "low" };
+      if (outputsBad.length) return { status: "failed", actual: `After trying again, a file came back, but: ${outputsBad.join("; ")}.`, severity: "medium" };
+      {
+        const said = [...(d.seen ?? []), ...(d.during ?? [])].find((m) => FAILED_RE.test(m));
+        return { status: "passed", actual: `The first try failed with a server error${said ? ` and the page said "${said.slice(0, 120)}"` : " (the page showed no message about it)"}; pressing again worked and the file came back and checked out.` };
+      }
+    }
+    case "double-submit": {
+      // Round 8 (Lucky: race conditions): the button pressed twice quickly.
+      const tool = tc.id.startsWith("double-tool");
+      const counts = new Map<string, number>();
+      for (const s of d.sends ?? []) counts.set(s, (counts.get(s) ?? 0) + 1);
+      const [most, times] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0] ?? ["", 0];
+      const where = most ? most.replace(/^(\w+) https?:\/\/[^/]+/, "$1 ") : "";
+      if (tool) {
+        if (failedStep && /^The page said/i.test(failedStep.error ?? "")) return { status: "failed", actual: `After the button was pressed twice quickly, the tool gave an error instead of the file: ${failedStep.error?.replace(/^The page said: /, "")}`, severity: "medium" };
+        if (failedStep && /No file came back/i.test(failedStep.error ?? "")) return { status: "failed", actual: `After the button was pressed twice quickly, ${failedStep.error?.replace(/^No file came back: /, "no file came back: ")}`, severity: "medium" };
+        if (failedStep) return { status: "blocked", actual: `Could not test: ${bare}` };
+        if (crashed) return { status: "failed", actual: `Pressing the button twice quickly caused a JavaScript error: ${d.pageErrors[0]}`, severity: "medium" };
+        if (outputsBad.length) return { status: "failed", actual: `After the button was pressed twice quickly, a file came back, but: ${outputsBad.join("; ")}.`, severity: "medium" };
+        const shown = [...outputsGood.filter((t) => /pages?|order|follow/i.test(t)), ...outputsGood].slice(0, 2);
+        return { status: "passed", actual: `Pressed twice quickly${d.second ? ` (${d.second})` : ""}: the tool still gave back a correct file (${shown.join("; ")})${times >= 2 ? `. It sent the work to the server ${times} times (${where}), which costs the server double work but did no harm` : ""}.` };
+      }
+      if (failedStep) return { status: "blocked", actual: `Could not test: ${bare}` };
+      if (times >= 2) return { status: "failed", actual: `Pressing Send twice quickly sent the form ${times} times (${times} × ${where}): a visitor who double-clicks sends the same enquiry ${times} times. Turn the button off (or show "Sending...") after the first press.${tc.testMode ? " (Test mode: the sends were stopped in the browser, nothing reached the site.)" : ""}`, severity: "low" };
+      if (times === 1) return { status: "passed", actual: `Pressing Send twice quickly sent the form once (${where})${d.second ? `: ${d.second}` : ": the second press was ignored"}.` };
+      const refused = d.messages.find((m) => REFUSE.test(m));
+      if (refused) return { status: "blocked", actual: `Could not test: the form did not send at all (it said "${refused.slice(0, 120)}").` };
+      return { status: "blocked", actual: "Needs manual check: no send was seen after pressing Send twice (the form may send in a way the test cannot see). Double-click Send by hand and check only one message arrives." };
+    }
+    case "cart-quantity": {
+      // Round 8 (Lucky: business-logic tests for shops): a quantity below 1 must not be accepted.
+      if (failedStep && /not-see|cart is empty/i.test(`${failedStep.text} ${failedStep.error}`)) return { status: "blocked", actual: `Could not test: the product did not go into the cart (${bare}).` };
+      if (failedStep) return { status: "blocked", actual: `Could not test: ${bare}` };
+      const c = d.cart;
+      if (!c) return { status: "blocked", actual: "Could not test: the cart's quantity box could not be read." };
+      if (c.negative) return { status: "failed", actual: `The cart took a quantity of -1 and now shows a negative amount ("${c.negative}"): a buyer could lower the order total.`, severity: "medium" };
+      const told = d.messages.find((m) => REFUSE.test(m) || /at least|minimum|positive|greater than/i.test(m));
+      if (told) return { status: "passed", actual: `The cart refused a quantity of -1: "${told.slice(0, 140)}".` };
+      if (!c.valid) return { status: "passed", actual: "The quantity box does not accept -1 (the browser marks it as not allowed), so the cart was not changed." };
+      const n = Number(c.value);
+      if (c.value === "" || (Number.isFinite(n) && n >= 0)) return { status: "passed", actual: `The cart did not keep -1: the quantity box now shows ${c.value === "" ? "nothing" : c.value}${n === 0 ? " (the item was removed)" : ""}.` };
+      return { status: "blocked", actual: `Needs manual check: the quantity box still shows ${c.value} and no message showed, but no negative amount was seen. Check the cart total by hand.` };
+    }
+    case "cart-coupon": {
+      // Round 8: a made-up coupon code must be refused, and the total must not go down.
+      if (failedStep && /not-see|cart is empty/i.test(`${failedStep.text} ${failedStep.error}`)) return { status: "blocked", actual: `Could not test: the product did not go into the cart (${bare}).` };
+      if (failedStep) return { status: "blocked", actual: `Could not test: ${bare}` };
+      const all = [...(d.seen ?? []), ...d.messages];
+      const ok = all.find((m) => /(coupon|code|discount|promo).{0,30}(applied|accepted|added|success)|you saved|you save/i.test(m) && !/not (been )?applied|invalid|not valid|does not exist|doesn't exist|expired/i.test(m));
+      const no = all.find((m) => /invalid|not valid|does not exist|doesn't exist|not found|expired|not (be )?applied|unknown|incorrect|wrong|isn't|is not/i.test(m));
+      if (no) return { status: "passed", actual: `The shop refused the made-up code: "${no.slice(0, 140)}".` };
+      if (ok) return { status: "failed", actual: `The shop accepted a made-up coupon code ("${ok.slice(0, 140)}"): anyone can get a discount by typing any code.`, severity: "medium" };
+      return { status: "blocked", actual: "Needs manual check: after applying a made-up coupon code, no message showed (neither refused nor applied). Check by hand that the total did not change." };
     }
     case "signup-validation":
     case "contact-validation":

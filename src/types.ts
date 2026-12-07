@@ -97,6 +97,8 @@ export interface ManualCheck {
   rule: string;
   agent?: string;
   screenshot?: string;
+  /** Round 8 (Lucky): what the test saw (the page's message, the console and the network), in plain lines. */
+  evidence?: string[];
 }
 
 export interface Box {

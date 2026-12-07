@@ -1,6 +1,8 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { crc32, deflateSync } from "node:zlib";
+import { shopApi, shopPage } from "./shop-site.js";
+import { TOOL_PAGES, toolApi } from "./tools-site.js";
 
 /*
  * The known-bug test site (Lucky, December 2026): a small website with bugs planted on purpose,
@@ -15,7 +17,7 @@ const head = (title: string, extra = "") =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="${title}: a page of the GLV known-bug test site, used to check the testing tool finds planted bugs and raises no false alarms.">${extra}</head>`;
 
 const nav = `<nav><a href="/">Home</a> · <a href="/terms">Terms</a> · <a href="/blog/security-story">Blog</a> · <a href="/offer">Offer</a> · <a href="/real-sale">Sale</a></nav>`;
-const LINKS = ["/sticky-bar", "/terms", "/overlap", "/labels", "/images", "/broken", "/script-error", "/form", "/spam", "/slow", "/offer", "/blog/security-story", "/menu", "/real-sale", "/ellipsis", "/strict-csp", "/honeypot", "/contact-chat", "/insights/hiring-guide", "/sign-in-with", ...KNOWN_GOOD_LINKS()];
+const LINKS = ["/sticky-bar", "/terms", "/overlap", "/labels", "/images", "/broken", "/script-error", "/form", "/spam", "/slow", "/offer", "/blog/security-story", "/menu", "/real-sale", "/ellipsis", "/strict-csp", "/csp-inline", "/honeypot", "/contact-chat", "/insights/hiring-guide", "/sign-in-with", ...KNOWN_GOOD_LINKS()];
 const policy = Array.from({ length: 30 }, (_, i) => `<p>Clause ${i + 1}. You agree to use the service fairly and to keep your account details private. We may update these terms and will tell you when we do.</p>`).join("");
 
 /*
@@ -23,20 +25,27 @@ const policy = Array.from({ length: 30 }, (_, i) => `<p>Clause ${i + 1}. You agr
  * real site. The tool must pass them with no High or Critical bug.
  */
 function KNOWN_GOOD_LINKS(): string[] {
-  return ["/phone-menu", "/late-form", "/spam-form", "/book", "/carousel", "/privacy-notice", "/busy"];
+  // Round 8: the two PDF tools the AI tester could not finish on a real site, and a broken copy.
+  // Round 8: and a small shop (its cart takes any coupon code: a planted bug).
+  return ["/phone-menu", "/late-form", "/spam-form", "/book", "/carousel", "/privacy-notice", "/busy", "/tools/merge-pdf", "/tools/remove-pages", "/tools/broken-merge", "/shop/widget"];
 }
 
 /** The shared script of the two contact forms: sends with fetch and shows the site's answer. */
 const FORM_JS = (endpoint: string) => `function wire(f) {
   f.addEventListener("submit", function (e) {
     e.preventDefault();
-    var note = f.querySelector(".form-note");
+    var note = f.querySelector(".form-note"), btn = f.querySelector("button[type=submit]");
+    // Round 8: a well-built form turns its button off while it sends (no double enquiries).
+    if (btn.disabled) return;
+    btn.disabled = true; btn.textContent = "Sending...";
     fetch("${endpoint}", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(new FormData(f)).toString() })
       .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
       .then(function (x) {
         if (x.ok) { f.querySelectorAll("label, button").forEach(function (el) { el.style.display = "none"; }); note.className = "form-note success"; note.setAttribute("role", "status"); note.textContent = "Thank you! Your message has been sent. We will get back to you within one working day."; }
         else { note.className = "form-note error"; note.setAttribute("role", "alert"); note.textContent = x.j.error; }
-      });
+        btn.disabled = false; btn.textContent = "Send message";
+      })
+      .catch(function () { note.className = "form-note error"; note.setAttribute("role", "alert"); note.textContent = "Your message could not be sent. Please check your connection and try again."; btn.disabled = false; btn.textContent = "Send message"; });
   });
 }`;
 const FORM_HTML = `<form class="contact-form" method="post" action="/api/enquiry"><input type="text" name="your_name_hp" tabindex="-1" autocomplete="off" aria-label="Leave this empty" style="position:absolute;left:-9999px;width:1px;height:1px"><label>Your name <input type="text" name="fullname" required></label><label>Email address <input type="email" name="email" required></label><label>How can we help? <textarea name="message" required minlength="20"></textarea></label><button type="submit">Send message</button><p class="form-note"></p></form>`;
@@ -106,6 +115,11 @@ export const PAGES: Record<string, string> = {
 
   // Trap: a bar that stays at the bottom of the screen; the page text scrolls under it by design.
   "/sticky-bar": `${head("Help centre", `<style>.help{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid #ccc;padding:12px;font-size:16px}</style>`)}<body>${nav}<main><h1>Help centre</h1>${Array.from({ length: 25 }, (_, i) => `<p>Answer ${i + 1}: most questions about orders, delivery and returns are answered here in plain words.</p>`).join("")}</main><div class="help">Need more help? Chat with us.</div></body></html>`,
+
+  // Round 8 bug: the site's own Content-Security-Policy blocks its inline script (Lucky saw this in
+  // Chrome's Console: "(index):276"). The card must show the message, the line and the hash.
+  "/csp-inline": `${head("Order tracking")}<body>${nav}<main><h1>Order tracking</h1><p id="track">Loading your orders...</p></main>
+<script>document.getElementById("track").textContent = "No orders yet.";</script></body></html>`,
 
   // Trap: a strict Content-Security-Policy. The tool's own checks must not cause violations here.
   "/strict-csp": `${head("Secure page")}<body>${nav}<main><h1>Secure page</h1><p>This page allows only its own files.</p></main></body></html>`,
@@ -253,6 +267,13 @@ export async function startKnownBugSite(port = 0): Promise<{ server: Server; url
       return;
     }
     if (path === "/pixel.png") return void res.writeHead(200, { "content-type": "image/png" }).end(PIXEL);
+    if (toolApi(path, req, res)) return;
+    if (shopApi(path, req, res)) return;
+    {
+      const shop = shopPage(path, req);
+      if (shop) return void res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }).end(shop);
+    }
+    if (TOOL_PAGES[path]) return void res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(TOOL_PAGES[path]);
     // Round 7: Cloudflare's own files answer 403 to a test browser (the bot check).
     if (path.startsWith("/cdn-cgi/")) return void res.writeHead(403, { "content-type": "text/plain" }).end("Forbidden");
     // Round 7: the small signed-in app.
@@ -288,6 +309,7 @@ export async function startKnownBugSite(port = 0): Promise<{ server: Server; url
     if (!page) return void res.writeHead(404, { "content-type": "text/html" }).end(`${head("Page not found")}<body>${nav}<h1>Page not found</h1><a href="/">Home</a></body></html>`);
     const headers: Record<string, string> = { "content-type": "text/html; charset=utf-8" };
     if (path === "/strict-csp") headers["content-security-policy"] = "default-src 'self'; style-src 'self'; script-src 'self'";
+    if (path === "/csp-inline") headers["content-security-policy"] = "script-src 'self'";
     if (path === "/") headers["set-cookie"] = "__cf_bm=known-bug-test-cloudflare; Path=/";
     res.writeHead(200, headers).end(page);
   });

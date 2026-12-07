@@ -25,15 +25,20 @@ const esc = (s: unknown) =>
  * Round 7 (Lucky): no "…" cut-offs. A long text keeps its whole sentences up to the length (the
  * first sentence always, whole), never half a sentence.
  */
-const cut = (s: string, n: number) => {
+/**
+ * Shortens to whole sentences. Round 8 (Lucky: "Fix: org").", "Measured: 19)"): a sentence ends at
+ * . ! or ? followed by a space, never at the dot inside "letsencrypt.org" or "3.5 s". When the first
+ * sentence alone is too long, it is cut at a word with "…".
+ */
+export const cut = (s: string, n: number) => {
   if (s.length <= n) return s;
-  const sentences = s.match(/[^.!?]+[.!?]+(\s|$)|[^.!?]+$/g) ?? [s];
   let out = "";
-  for (const x of sentences) {
-    if (out && (out + x).length > n) break;
-    out += x;
+  for (const x of s.split(/(?<=[.!?])\s+/)) {
+    const next = out ? `${out} ${x}` : x;
+    if (next.length > n) break;
+    out = next;
   }
-  return out.trim();
+  return out ? out.trim() : `${s.slice(0, n).replace(/\s+\S*$/, "").replace(/[\s,;:(]+$/, "")}…`;
 };
 const firstOf = (s: string) => {
   const m = /^(.{20,260}?[.!?])(\s|$)/.exec(s);
@@ -81,7 +86,7 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e3e7ed;
 .tag{display:inline-block;font-size:10px;font-weight:700;padding:1px 6px;border-radius:4px;border:1px solid #16a34a;color:#15803d;margin-left:4px}.tag.new{border-color:#2563eb;color:#1d4ed8}.tag.back{border-color:#dc2626;color:#b91c1c}
 .bug{border:1px solid #e3e7ed;border-left:4px solid #ea580c;border-radius:6px;padding:10px 12px;margin:10px 0;page-break-inside:avoid}.bug.critical{border-left-color:#b91c1c}
 .bug p{margin:5px 0}.bug ol{margin:4px 0 4px 18px;padding:0}.fix{background:#effaf3;padding:6px 8px;border-radius:4px}
-.manual{border:1px dashed #94a3b8;border-left:4px solid #64748b;border-radius:6px;padding:8px 12px;margin:8px 0;page-break-inside:avoid}.manual p{margin:4px 0}.manual ol{margin:4px 0 4px 18px;padding:0}.mkind{display:inline-block;font-size:10.5px;font-weight:600;background:#e2e8f0;color:#334155;border-radius:4px;padding:1px 6px;margin-right:4px}
+.manual{border:1px dashed #94a3b8;border-left:4px solid #64748b;border-radius:6px;padding:8px 12px;margin:8px 0;page-break-inside:avoid}.manual p{margin:4px 0}.manual ol,.manual ul{margin:4px 0 4px 18px;padding:0}.mkind{display:inline-block;font-size:10.5px;font-weight:600;background:#e2e8f0;color:#334155;border-radius:4px;padding:1px 6px;margin-right:4px}
 .ea{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:6px 0}.ea.three{grid-template-columns:1fr 1fr 1fr}.ea div{background:#f6f8fa;border-radius:4px;padding:6px 8px}.ea .act{background:#fef2f2}.ea .meas{background:#eff6ff}
 .mini-ea{font-size:11.5px;margin:3px 0}.mini-ea span{display:block}.parts{margin:6px 0;font-size:11.5px}.parts th{font-size:10px}
 .tag.still{border-color:#64748b;color:#475569}.tag.env{border-color:#7c3aed;color:#6d28d9}
@@ -182,7 +187,7 @@ export function manualSection(r: NonNullable<Run["result"]>, dir?: string, max =
       return `<div class="manual"><div><span class="mkind">${esc(MANUAL_LABEL[m.kind])}</span><b>${esc(m.title)}</b> <span class="muted">(${sev(m.severity)} if a person confirms it)</span></div>
 <p class="muted"><b>Where:</b> ${pageLinks([m.pageUrl])}</p>
 <p>${esc(m.why)}</p>
-<b>To check it</b><ol>${m.steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${pic ? `<img class="shot" src="${pic}" alt="What the test saw">` : ""}</div>`;
+${m.evidence?.length ? `<b>What the test saw</b><ul>${m.evidence.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}<b>To check it</b><ol>${m.steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${pic ? `<img class="shot" src="${pic}" alt="What the test saw">` : ""}</div>`;
     })
     .join("");
   return `<section><h2>Needs manual check (${items.length})</h2><p class="muted">The test could not confirm these by a second, different check, or could not do the step at all (a field it could not find, a page that gave no answer). They are <b>not bugs</b> and <b>not in the score</b>. A person can check each one in a minute with the steps below.</p>${cards}${items.length > max ? `<p class="muted">And ${items.length - max} more in the online report.</p>` : ""}</section>`;
@@ -276,9 +281,11 @@ export function reportHtml(run: Run, projectName: string, brand = process.env.RE
   const tester = (r.tools ?? []).find((t) => t.id === "ai-tester");
   const tasks = (tester?.tasks ?? []).filter((t) => t.status !== "skipped");
   const TASK_WORD = { passed: "✓ Passed", failed: "✗ Failed", blocked: "Could not test", skipped: "Skipped" } as const;
+  // Round 8 (Lucky): the same words as the bug list: a task that needs a person says "Needs manual check".
+  const taskWord = (t: { status: keyof typeof TASK_WORD; manual?: boolean }) => (t.status === "blocked" && t.manual ? "Needs manual check" : TASK_WORD[t.status]);
   const taskRows = tasks
     .slice(0, 12)
-    .map((t) => `<tr><td>${esc(t.title)}</td><td class="st ${t.status === "failed" ? "fails" : t.status === "passed" ? "passes" : "not-tested"}">${TASK_WORD[t.status]}</td><td>${t.steps}</td><td>${esc(cut(t.checked, 180))}</td></tr>`)
+    .map((t) => `<tr><td>${esc(t.title)}</td><td class="st ${t.status === "failed" ? "fails" : t.status === "passed" ? "passes" : "not-tested"}">${taskWord(t)}</td><td>${t.steps}</td><td>${esc(cut(t.checked, 180))}</td></tr>`)
     .join("");
   const trend = scoreTrend(earlier, shown.overall);
   const loaded = r.findings.filter((f) => f.underLoad && f.severity === "info").length;
@@ -335,19 +342,21 @@ export function appendixHtml(run: Run, projectName: string, brand = process.env.
     .join("");
   const tester = (r.tools ?? []).find((t) => t.id === "ai-tester");
   const TASK_WORD = { passed: "✓ Passed", failed: "✗ Failed", blocked: "Could not test", skipped: "Skipped" } as const;
+  // Round 8 (Lucky): the same words as the bug list: a task that needs a person says "Needs manual check".
+  const taskWord = (t: { status: keyof typeof TASK_WORD; manual?: boolean }) => (t.status === "blocked" && t.manual ? "Needs manual check" : TASK_WORD[t.status]);
   const taskRows = (tester?.tasks ?? [])
     .map((t) => {
       const pic = inline(opts.artifactsDir, t.screenshot);
-      return `<tr><td>${esc(t.title)}</td><td class="st ${t.status === "failed" ? "fails" : t.status === "passed" ? "passes" : "not-tested"}">${TASK_WORD[t.status]}</td><td>${t.steps}</td><td>${esc(t.checked)}${pic ? `<br><img class="shot" src="${pic}" alt="Last step of ${esc(t.title)}">` : ""}</td></tr>`;
+      return `<tr><td>${esc(t.title)}</td><td class="st ${t.status === "failed" ? "fails" : t.status === "passed" ? "passes" : "not-tested"}">${taskWord(t)}</td><td>${t.steps}</td><td>${esc(t.checked)}${pic ? `<br><img class="shot" src="${pic}" alt="Last step of ${esc(t.title)}">` : ""}</td></tr>`;
     })
     .join("");
   const isWeb = r.pages.length > 0 && /^https?:/.test(r.pages[0].url);
   const wcag = isWeb ? wcagReport(r) : null;
   const types = handbookReport(r, run.product ?? "website");
   const outcomes = checkOutcomes(r);
-  const TYPE_TEXT = { fails: "Failed", passes: "Passed", platform: "Passed (done by the platform)", "not-run": "Could not test", "not-connected": "Not connected (optional)", "not-applicable": "Not applicable", off: "Not part of this test", manual: "Needs a person" } as const;
+  const TYPE_TEXT = { fails: "Failed", passes: "Passed", partial: "Partial (some tasks could not be done)", platform: "Passed (done by the platform)", "not-run": "Could not test", "not-connected": "Not connected (optional)", "not-applicable": "Not applicable", off: "Not part of this test", manual: "Needs a person" } as const;
   const typeRows = types.rows
-    .map((t) => `<tr><td>${esc(t.section)}</td><td><b>${esc(t.name)}</b></td><td class="st ${t.status === "fails" ? "fails" : t.status === "passes" || t.status === "platform" ? "passes" : t.status === "manual" || t.status === "not-applicable" ? "manual" : "not-tested"}">${TYPE_TEXT[t.status]}${t.findings ? ` (${t.findings})` : ""}</td><td>${t.problems.map(esc).join("<br>") || esc(t.proof ?? (t.ranBy.join(", ") || t.platform || t.manual || ""))}${t.problems.length && t.proof ? `<br><span class="muted">${esc(t.proof)}</span>` : ""}</td></tr>`)
+    .map((t) => `<tr><td>${esc(t.section)}</td><td><b>${esc(t.name)}</b></td><td class="st ${t.status === "fails" ? "fails" : t.status === "passes" || t.status === "platform" ? "passes" : t.status === "manual" || t.status === "not-applicable" || t.status === "partial" ? "manual" : "not-tested"}">${TYPE_TEXT[t.status]}${t.findings ? ` (${t.findings})` : ""}</td><td>${t.problems.map(esc).join("<br>") || esc(t.proof ?? (t.ranBy.join(", ") || t.platform || t.manual || ""))}${t.problems.length && t.proof ? `<br><span class="muted">${esc(t.proof)}</span>` : ""}</td></tr>`)
     .join("");
   const wcagRows = wcag
     ? wcag.results
@@ -376,7 +385,7 @@ export function appendixHtml(run: Run, projectName: string, brand = process.env.
 <header><div><div class="brand">${esc(brand)}</div><h1>${esc(projectName)}: appendix</h1><div class="muted">${esc(r.startUrl)} · test run ${esc(run.id)}</div></div></header>
 <p>The detailed tables behind the short report.</p>
 <h2>Testing types</h2><p>These numbers count <b>testing types</b> (${types.rows.length} rows of the testing handbook), not checks: one check can cover several testing types, and one testing type can need several checks, so they differ from the ${outcomes.list.length} checks in the short report.</p>
-<p><b>${types.counts.fails}</b> testing types failed · <b>${types.counts.passes + types.counts.platform}</b> passed · <b>${types.counts["not-run"]}</b> could not test this time (a check they need should have run but could not) · <b>${types.counts["not-connected"]}</b> not connected (optional: they need a connection the project does not have) · <b>${types.counts["not-applicable"]}</b> not applicable (the site has nothing for them) · <b>${types.counts.off}</b> not part of this test (their checks were switched off or not chosen) · <b>${types.counts.manual}</b> need a person.${types.cases ? ` ${types.cases.toLocaleString("en-IN")} test cases counted, ${types.casesFailed.toLocaleString("en-IN")} failed.` : ""}</p>
+<p><b>${types.counts.fails}</b> testing types failed · <b>${types.counts.passes + types.counts.platform}</b> passed · ${types.counts.partial ? `<b>${types.counts.partial}</b> partial (some of their tasks could not be done) · ` : ""}<b>${types.counts["not-run"]}</b> could not test this time (a check they need should have run but could not) · <b>${types.counts["not-connected"]}</b> not connected (optional: they need a connection the project does not have) · <b>${types.counts["not-applicable"]}</b> not applicable (the site has nothing for them) · <b>${types.counts.off}</b> not part of this test (their checks were switched off or not chosen) · <b>${types.counts.manual}</b> need a person.${types.cases ? ` ${types.cases.toLocaleString("en-IN")} test cases counted, ${types.casesFailed.toLocaleString("en-IN")} failed.` : ""}</p>
 <table><tr><th>Group</th><th>Testing type</th><th>Result</th><th>Details</th></tr>${typeRows}</table>
 ${
   wcag
