@@ -374,7 +374,7 @@ describe("round 9, F: known-bug site", () => {
     };
     const c = compareWithHuman(list, [
       bug({}),
-      bug({ id: "C", key: "page-error-status|x", title: "Page returned HTTP 404", category: "functional", pages: ["http://s.test/this-page-does-not-exist"], why: "Visitors see an error instead of the page. Linked from http://s.test/broken." }),
+      bug({ id: "C", key: "page-error-status|x", title: "Page returned HTTP 404", category: "functional", pages: ["http://s.test/this-page-does-not-exist"], why: "Visitors see an error instead of the page.", actual: "Page returned HTTP 404 (on /this-page-does-not-exist). Linked from /broken: fix or remove the link there." }),
       bug({ id: "D", key: "ai-tester:upload-convert|x", title: "Merge PDF files: upload 3 files, merge them, and check the result: failed", category: "functional", pages: ["http://s.test/tools/broken-merge"] }),
     ]);
     assert.equal(c.counts.both, 4, JSON.stringify(c.onlyHuman));

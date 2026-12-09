@@ -546,6 +546,9 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
         : useSpeed
           ? `${(lcp.length ? "Main content appeared after " : "")}${speed!.value}${seenOn}`
           : `${plainText(rep.title).replace(/\.$/, "")}${foundLines && !similar(foundLines, plainText(rep.title)) && !measured ? `: ${foundLines}` : ""}${g.pages.length === 1 ? ` (on ${where(rep.pageUrl)})` : ""}.${seenOn}`;
+  // Round 9: a page that answers with an error says which page links to it, so the link can be fixed.
+  const linkedFrom = /^(page-error-status|page-load-failed)$/.test(rep.rule) ? /Linked from (\S+?)\.?(?:\s|$)/.exec(rep.detail)?.[1] : undefined;
+  const actualText = linkedFrom && !actual.includes("Linked from") ? `${actual} Linked from ${where(linkedFrom)}: fix or remove the link there.` : actual;
   // Round 8: a CSP block's own fix names the exact hash to add; it beats the general advice.
   const ownFix = rep.rule === "csp-violation" ? /\bFix: (.+)$/s.exec(rep.detail)?.[1] : undefined;
   const fixText = FAMILY_FIX[g.key] ?? (ownFix ? plainText(ownFix) : fix.steps === rep.detail ? split.fix ?? split.about : plainText(fix.steps));
@@ -563,7 +566,7 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
     // The speed family keeps the re-measured page's own steps (they time the page 3 times).
     steps: stepsOf(g, rep, found, v, expected, joined && g.key !== "family:slow-load"),
     expected,
-    actual,
+    actual: actualText,
     ...(measured ? { measured } : {}),
     ...(parts.length ? { parts } : {}),
     found,

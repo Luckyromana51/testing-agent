@@ -106,7 +106,7 @@ function bugText(b: Bug): string {
 
 /** The pages a bug was linked from ("Linked from https://site/broken."), for a broken link the tool reports on its target. */
 function linkedFrom(b: Bug): string[] {
-  return [...`${b.why ?? ""} ${(b.steps ?? []).join(" ")}`.matchAll(/Linked from (\S+)/g)].map((m) => pathOf(m[1].replace(/[.,;)]+$/, "")));
+  return [...`${b.why ?? ""} ${(b.steps ?? []).join(" ")} ${b.actual ?? ""}`.matchAll(/Linked from (the home page|\S+)/g)].map((m) => (m[1] === "the home page" ? "/" : pathOf(m[1].replace(/[.,;:)]+$/, ""))));
 }
 
 /** How alike a human's line and a tool's bug are: 0 is not the same bug. */
