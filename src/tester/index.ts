@@ -343,6 +343,14 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
         cases.push(plainResult(tc, "blocked", "Could not test (sign-in failed): the signed-in browser was not available."));
         continue;
       }
+      // Round 9 (Lucky: "report Could not test (email verification needed)"): once a form's Send is
+      // found waiting for an email code, its other tasks are not tried one by one (each would only
+      // say the same thing): the first one says why, the rest are skipped.
+      const waits = tc.steps.some((x) => x.do === "click" && x.target === "@submit") && cases.find((c) => c.url === tc.url && c.status === "blocked" && /email verification needed/i.test(c.actual));
+      if (waits) {
+        cases.push(plainResult(tc, "skipped", `Not run: this form's Send button stays off until the email is verified with a code (see "${waits.title}": Could not test, email verification needed).`));
+        continue;
+      }
       // A requirement that is about other tasks is settled once they have run.
       if (tc.kind === "requirement" && !tc.steps.length) {
         later.push(tc);

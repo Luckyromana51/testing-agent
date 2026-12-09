@@ -78,6 +78,8 @@ const TOPICS: [string, RegExp][] = [
   ["video", /\b(videos?|play(s|ing)?|player)\b/i],
   ["email", /\b(e-?mails?|otp|one-time code|verification code|inbox)\b/i],
   ["search", /\b(search|filter|sort)\b/i],
+  // Round 9: file tools ("the merge tool leaves out a file" against "Merge PDF files: ... failed").
+  ["file-tool", /\b(merge[sd]?|convert(s|ed|ing|er)?|conversion|upload(s|ed|ing)?|download(s|ed|ing)?|pdfs?|files?)\b/i],
 ];
 
 const STOP = new Set("the a an and or of on in at to is are was were be been it its this that with for from by as not no does do did has have had page site when after before there their they them should can could would will just very only also some any".split(" "));
@@ -102,11 +104,17 @@ function bugText(b: Bug): string {
   return `${b.title} ${b.key.split("|")[0].replace(/[:_\-]/g, " ")} ${b.category} ${b.actual ?? ""}`;
 }
 
+/** The pages a bug was linked from ("Linked from https://site/broken."), for a broken link the tool reports on its target. */
+function linkedFrom(b: Bug): string[] {
+  return [...`${b.why ?? ""} ${(b.steps ?? []).join(" ")}`.matchAll(/Linked from (\S+)/g)].map((m) => pathOf(m[1].replace(/[.,;)]+$/, "")));
+}
+
 /** How alike a human's line and a tool's bug are: 0 is not the same bug. */
 export function similarity(h: HumanBug, b: Bug): number {
   if (h.page) {
     const want = pathOf(h.page);
-    if (!b.pages.some((p) => pathOf(p) === want)) return 0;
+    // Round 9: a human names the page with the broken link; the tool names the page it leads to.
+    if (!b.pages.some((p) => pathOf(p) === want) && !linkedFrom(b).includes(want)) return 0;
   }
   const text = bugText(b);
   const [ht, bt] = [topicsOf(h.text), topicsOf(text)];
@@ -119,7 +127,11 @@ export function similarity(h: HumanBug, b: Bug): number {
   return sharedTopics * 2 + sharedWords + (h.page ? 1 : 0) + ratio;
 }
 
-/** Matches the human's bugs to the tool's, one to one, best match first. */
+/**
+ * Matches the human's bugs to the tool's, best match first. One tool bug can hold several pages
+ * (the same CSP problem on two pages is one bug); a human lists each page, so a bug matches one
+ * human line for each of its pages, and a line with no page only once.
+ */
 export function compareWithHuman(list: HumanList, bugs: Bug[]): HumanCompare {
   const pairs: { h: number; b: number; s: number }[] = [];
   list.bugs.forEach((h, i) =>
@@ -129,12 +141,17 @@ export function compareWithHuman(list: HumanList, bugs: Bug[]): HumanCompare {
     }),
   );
   pairs.sort((x, y) => y.s - x.s || x.h - y.h || x.b - y.b);
-  const [usedH, usedB] = [new Set<number>(), new Set<number>()];
+  const usedH = new Set<number>();
+  // For each tool bug that matched: the pages its human lines named ("" for a line with no page).
+  const usedB = new Map<number, Set<string>>();
   const both: HumanCompare["both"] = [];
   for (const p of pairs) {
-    if (usedH.has(p.h) || usedB.has(p.b)) continue;
+    if (usedH.has(p.h)) continue;
+    const page = list.bugs[p.h].page ? pathOf(list.bugs[p.h].page!) : "";
+    const pages = usedB.get(p.b);
+    if (pages && (!page || pages.has("") || pages.has(page) || bugs[p.b].pages.length < 2)) continue;
     usedH.add(p.h);
-    usedB.add(p.b);
+    usedB.set(p.b, new Set([...(pages ?? []), page]));
     const b = bugs[p.b];
     both.push({ human: list.bugs[p.h], bug: { id: b.id, title: b.title, severity: b.severity } });
   }

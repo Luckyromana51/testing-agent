@@ -701,6 +701,22 @@ runs it on every push (GitHub checks): every planted bug must be found and no tr
 prints the scorecard and what changed since the last run, and keeps the history in
 `data/benchmark-history.jsonl`.
 
+Round 9 added the false alarms seen on a real site as traps (a phone number inside a CSS file's
+version, "undefined" inside a heading, a "Privacy questions and grievances" section, a menu with a
+dropdown, a two-step booking wizard, a form whose Send waits for an email code), two planted bugs
+(prices that say "₹NaN", a call blocked by the page's own CSP `connect-src`), and checks that run
+the CRM suite on a good test copy (nothing may fail, nothing may be left behind) and on a copy with
+planted CRM bugs. Each run also compares the tool with a human tester's list of the same site
+(GLV's own hand test, or yours):
+
+```bash
+npm run benchmark -- --repeat 3                # 3 runs on fresh copies: lists the flaky checks
+npm run benchmark -- --human list.txt --tester "Asha"   # compare with this release's hand test
+```
+
+With `--repeat`, a planted bug counts as found only when every run found it, a false alarm counts
+when any run raised it, and anything that changed between runs is listed as flaky.
+
 ## Not built yet (next steps from the plan)
 
 - GraphQL mutations on a test server

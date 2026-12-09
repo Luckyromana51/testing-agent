@@ -88,7 +88,8 @@ function caseManual(c: CaseResult): Finding | null {
   // Round 8 (Lucky): every task the table shows as "Could not test" or "Needs manual check" is in
   // the bug list's manual section too, with the same words (not scored, not a bug).
   if (c.status !== "blocked") return null;
-  const kind = /^Needs manual check/i.test(c.actual) ? "not-confirmed" : "could-not-test";
+  // "Needs manual check: Could not test (email verification needed)" is a could-not-test (round 9).
+  const kind = /^Needs manual check/i.test(c.actual) && !/Could not test/i.test(c.actual) ? "not-confirmed" : "could-not-test";
   const steps = [
     ...c.steps.filter((s) => !/^(Take a picture|Wait \d)/i.test(s.text)).slice(0, 2).map((s) => s.text),
     `Check that: ${c.expected.replace(/\.$/, "")}.`,

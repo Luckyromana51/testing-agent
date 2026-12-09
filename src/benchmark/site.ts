@@ -27,7 +27,8 @@ const policy = Array.from({ length: 30 }, (_, i) => `<p>Clause ${i + 1}. You agr
 function KNOWN_GOOD_LINKS(): string[] {
   // Round 8: the two PDF tools the AI tester could not finish on a real site, and a broken copy.
   // Round 8: and a small shop (its cart takes any coupon code: a planted bug).
-  return ["/phone-menu", "/late-form", "/spam-form", "/book", "/carousel", "/privacy-notice", "/busy", "/tools/merge-pdf", "/tools/remove-pages", "/tools/broken-merge", "/shop/widget"];
+  // Round 9: the false alarms and the missed bug Lucky saw on a real site, rebuilt here.
+  return ["/phone-menu", "/late-form", "/spam-form", "/book", "/carousel", "/privacy-notice", "/busy", "/tools/merge-pdf", "/tools/remove-pages", "/tools/broken-merge", "/shop/widget", "/lifecycle", "/pricing", "/csp-connect", "/nav-dropdown", "/book-wizard", "/verify-form"];
 }
 
 /** The shared script of the two contact forms: sends with fetch and shows the site's answer. */
@@ -53,9 +54,8 @@ const FORM_CSS = `<style>.contact-form label{display:block;margin:10px 0}.contac
 const DPDP_NOTICE = [
   "This privacy notice explains how we handle your personal data under India's Digital Personal Data Protection Act 2023 and the DPDP Rules 2025.",
   "Purpose: we collect your name, email address and message only for the purpose of answering your enquiry. We use the following data for this purpose and nothing else.",
-  "Consent: you can withdraw your consent at any time, as easily as you gave it, by writing to the grievance officer below.",
+  "Consent: you can withdraw your consent at any time, as easily as you gave it, by writing to us at the address in the questions and grievances section below.",
   "Your rights: you have the right to access, correct, update and erase your personal data.",
-  "Grievance officer: Priya Sharma, grievance officer, privacy@known-bug.test, +91 11 4000 0000. We answer within 7 days.",
   "If you are not satisfied, you can complain to the Data Protection Board of India.",
   "You can nominate another person to exercise your rights if you die or cannot act.",
   "Retention: we keep enquiries for one year and erase them after that.",
@@ -63,16 +63,23 @@ const DPDP_NOTICE = [
   "If there is a personal data breach, we will tell you and the Board.",
 ]
   .map((t) => `<p>${t}</p>`)
-  .join("");
+  .join("") +
+  // Round 9 (Lucky: "the page has a Privacy questions and grievances section with a Grievance Officer
+  // contact", and the tool said there was none): the officer sits in a section with its own heading,
+  // written with a no-break space, as on the real site.
+  '<h2>Privacy questions and grievances</h2><p>If you have a question or a complaint about your data, write to our Grievance&nbsp;Officer, Priya Sharma, at <a href="mailto:privacy@known-bug.test">privacy@known-bug.test</a> or call +91 11 4000 0000. We answer within 7 days.</p>';
 
 /** The pages, by path. Planted bugs and traps are listed in benchmark/index.ts. */
 export const PAGES: Record<string, string> = {
   // Round 7 (Lucky): the home page loads Cloudflare's own bot-check file (it answers 403) and gets
   // Cloudflare's __cf_bm cookie, as a site behind Cloudflare does: neither is the site's bug.
-  "/": `${head("Known-bug test site")}<body>${nav}<main><h1>Known-bug test site</h1><p>Every page below has one planted bug or one trap.</p><ul>${LINKS.map((l) => `<li><a href="${l}">${l}</a></li>`).join("")}</ul></main><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js" async></script></body></html>`,
+  // Round 9 (Lucky: "+919041442356 vs 19071333190", the second number was part of the CSS file's
+  // version, /assets/style.css?v=13d1e19071333190): the home page has that file and an address but
+  // no phone number; /terms has the real number. One number, not two.
+  "/": `${head("Known-bug test site", '<link rel="stylesheet" href="/assets/style.css?v=13d1e19071333190">')}<body>${nav}<main><h1>Known-bug test site</h1><p>Every page below has one planted bug or one trap.</p><p>Office: 4th floor, Sector 62, Noida 201301, India.</p><ul>${LINKS.map((l) => `<li><a href="${l}">${l}</a></li>`).join("")}</ul></main><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js" async></script></body></html>`,
 
   // Planted: on a phone, a fixed bottom bar covers the "I agree" tick box.
-  "/terms": `${head("Terms of service", `<style>.bar{position:fixed;left:0;right:0;bottom:0;height:120px;background:#123;color:#fff;padding:10px;z-index:10}main{padding-bottom:0}@media(min-width:700px){.bar{display:none}}</style>`)}<body>${nav}<main><h1>Terms of service</h1><p>Please read and accept the terms and conditions before you continue.</p>${policy}<label style="display:block;margin:0 0 30px"><input type="checkbox" name="agree"> I agree to the Terms &amp; Conditions</label></main><div class="bar">Questions? Call us any time.</div></body></html>`,
+  "/terms": `${head("Terms of service", `<style>.bar{position:fixed;left:0;right:0;bottom:0;height:120px;background:#123;color:#fff;padding:10px;z-index:10}main{padding-bottom:0}@media(min-width:700px){.bar{display:none}}</style>`)}<body>${nav}<main><h1>Terms of service</h1><p>Please read and accept the terms and conditions before you continue.</p>${policy}<label style="display:block;margin:0 0 30px"><input type="checkbox" name="agree"> I agree to the Terms &amp; Conditions</label></main><div class="bar">Questions? Call us any time on <a href="tel:+919041442356" style="color:#fff">+91 90414 42356</a>.</div></body></html>`,
 
   // Planted: a heading drawn on top of a paragraph.
   "/overlap": `${head("Overlapping text")}<body>${nav}<main style="position:relative"><h1>Our services</h1><div style="position:relative;height:40px"><h2 style="position:absolute;top:0;left:0;margin:0;font-size:20px">Fast delivery to every city</h2><p style="position:absolute;top:4px;left:0;margin:0;font-size:18px">We ship every order within one working day of payment.</p></div></main></body></html>`,
@@ -163,6 +170,34 @@ export const PAGES: Record<string, string> = {
   // Known good (7 of 7): slow only when the server is busy (many requests at once), fast alone; and a
   // block that appears only when the page is scrolled (a layout jump the visitor's first load never has).
   "/busy": `${head("Busy page")}<body>${nav}<div id="lazy"></div><main><h1 style="font-size:14px">Busy page</h1><img src="/busy-hero.png" width="900" height="500" alt="The team at work" style="max-width:100%;height:auto">${Array.from({ length: 20 }, (_, i) => `<p>Paragraph ${i + 1}: this page is fast when the server is quiet.</p>`).join("")}</main><script>window.addEventListener("scroll", function once() { window.removeEventListener("scroll", once); var d = document.getElementById("lazy"); d.style.height = "420px"; d.style.background = "#fde"; d.textContent = "An offer loaded while you scrolled"; }, { passive: true });</script></body></html>`,
+
+  // Round 9 trap (Lucky: "Automating an undefined lifecycle stage" is a heading, not a bug): the
+  // words undefined and NaN inside sentences.
+  "/lifecycle": `${head("Lifecycle stages")}<body>${nav}<main><h1>Automating an undefined lifecycle stage</h1><p>When a new lead has no stage yet, the CRM treats it as undefined and asks its owner to choose one within a day.</p><p>Reports never show NaN or empty numbers: a stage with no leads counts as zero.</p></main></body></html>`,
+
+  // Round 9 planted bug: prices and a name that failed to load show the raw value (a whole element
+  // that says "₹NaN", "$NaN" and "undefined undefined").
+  "/pricing": `${head("Pricing")}<body>${nav}<main><h1>Pricing</h1><p>Welcome back, <span class="user-name">undefined undefined</span></p><div class="plan"><h2>Starter</h2><p class="price">₹NaN</p><p>per month</p></div><div class="plan"><h2>Team</h2><p class="price">$NaN</p><p>per month</p></div></main></body></html>`,
+
+  // Round 9 planted bug (Lucky: "Connecting to https://snofje0za8n8.cloud.run/events?cee=no violates the
+  // Content Security Policy directive connect-src"): the page's own CSP blocks a tracking call. The
+  // address ends in .invalid, and the browser blocks it before it leaves anyway.
+  "/csp-connect": `${head("Our clients")}<body>${nav}<main><h1>Our clients</h1><p>We have built software for teams in 12 countries.</p></main><script>fetch("https://snofje0za8n8.cloud.run.invalid/events?cee=no", { method: "POST", body: "{}" }).catch(function () {});</script></body></html>`,
+
+  // Round 9 trap (Lucky: "the site has Services and Demo Panel, but the task lists only Work, Products,
+  // About, Careers and Insights"): the main menu has a dropdown (Services) and a Demo Panel link; the
+  // footer has other links. The menu must be read from the header, dropdown included.
+  "/nav-dropdown": `${head("GLV demo company", `<style>.site-head{display:flex;justify-content:space-between;align-items:center;padding:10px;border-bottom:1px solid #ddd}.menu{list-style:none;display:flex;gap:16px;margin:0;padding:0}.menu>li{position:relative}.sub{display:none;position:absolute;top:100%;left:0;list-style:none;margin:0;padding:8px;background:#fff;border:1px solid #ccc;min-width:160px;z-index:5}.sub a{display:block;padding:6px 0}.has-sub:hover .sub,.has-sub:focus-within .sub,.has-sub.open .sub{display:block}.has-sub button{font:inherit;background:none;border:0;cursor:pointer;padding:0}footer{margin-top:40px;border-top:1px solid #ddd;padding:10px}</style>`)}<body><header class="site-head"><a href="/">GLV demo</a><nav aria-label="Main"><ul class="menu"><li class="has-sub"><button type="button" aria-expanded="false" aria-haspopup="true">Services ▾</button><ul class="sub"><li><a href="/work">Web apps</a></li><li><a href="/about">CRM building</a></li></ul></li><li><a href="/demo-panel">Demo Panel</a></li><li><a href="/work">Work</a></li><li><a href="/about">About</a></li></ul></nav></header><main><h1>Software for growing teams</h1><p>We build websites, apps and CRMs, and test them.</p></main><footer><nav aria-label="Footer"><a href="/work">Products</a> · <a href="/about">Careers</a> · <a href="/blog/security-story">Insights</a></nav></footer><script>var hs = document.querySelector(".has-sub"), hb = hs.querySelector("button"); hb.addEventListener("click", function () { var open = !hs.classList.contains("open"); hs.classList.toggle("open", open); hb.setAttribute("aria-expanded", String(open)); });</script></body></html>`,
+  "/demo-panel": `${head("Demo panel")}<body>${nav}<main><h1>Demo panel</h1><p>Try our demos: a shop, a CRM and a booking app.</p></main></body></html>`,
+
+  // Round 9 trap (Lucky: "Book a meeting is a 2-step wizard, 1 Contact then 2 Schedule, with Google
+  // Meet, Zoom or Calendly, name, email with a Verify button, phone, and a Choose a time button"):
+  // the wizard opening is a pass; the test stops before confirming.
+  "/book-wizard": `${head("Book a consultation", `<style>#wiz{border:1px solid #ccc;border-radius:8px;padding:12px;margin-top:12px;max-width:460px}#wiz label{display:block;margin:8px 0}.steps{display:flex;gap:8px;list-style:none;padding:0}.steps .on{font-weight:bold}</style>`)}<body>${nav}<main><h1>Book a consultation</h1><p>Pick a time to talk to our team about your project.</p><button type="button" id="open-book">Book a meeting</button><div id="wiz" role="dialog" aria-label="Book a meeting" hidden><ol class="steps"><li class="on">1 Contact</li><li aria-hidden="true">→</li><li>2 Schedule</li></ol><form id="step1"><fieldset><legend>Meet on</legend><label><input type="radio" name="via" value="meet" checked> Google Meet</label><label><input type="radio" name="via" value="zoom"> Zoom</label><label><input type="radio" name="via" value="calendly"> Calendly</label></fieldset><label>Name <input type="text" name="name" required></label><label>Email <input type="email" name="email" required></label><button type="button" id="verify-email">Verify</button><p id="vmsg" role="status"></p><label>Phone <input type="tel" name="phone" required></label><button type="submit">Choose a time</button></form><div id="step2" hidden><h2>Choose a time</h2><label>Date <input type="date" name="date"></label><label>Time <select name="time"><option>10:00</option><option>15:00</option></select></label><button type="button">Confirm booking</button></div></div></main><script>var verified = false; document.getElementById("open-book").addEventListener("click", function () { document.getElementById("wiz").hidden = false; }); document.getElementById("verify-email").addEventListener("click", function () { document.getElementById("vmsg").textContent = "We sent a 6-digit code to your email."; }); document.getElementById("step1").addEventListener("submit", function (e) { e.preventDefault(); if (!verified) { document.getElementById("vmsg").textContent = "Please verify your email first."; return; } document.getElementById("step2").hidden = false; });</script></body></html>`,
+
+  // Round 9 trap (Lucky: "Handle the email Verify button, or report Could not test (email verification
+  // needed)"): the Send button stays off until the email is verified with a code from the inbox.
+  "/verify-form": `${head("Start a project", FORM_CSS)}<body>${nav}<main><h1>Start a project</h1><p>Verify your email, then tell us about your project.</p><form class="contact-form" id="vf"><label>Your name <input type="text" name="fullname" required></label><label>Email address <input type="email" name="email" required></label><button type="button" id="verify">Verify</button><p id="vmsg" role="status"></p><label>How can we help? <textarea name="message" required minlength="20"></textarea></label><button type="submit" disabled>Send message</button><p class="form-note"></p></form></main><script>document.getElementById("verify").addEventListener("click", function () { document.getElementById("vmsg").textContent = "We sent a 6-digit code to your email. Type it here to continue."; }); document.getElementById("vf").addEventListener("submit", function (e) { e.preventDefault(); });</script></body></html>`,
 };
 
 /** Round 7: the test account of the small signed-in app (/app/...), for the wrong-password test. */
@@ -267,6 +302,7 @@ export async function startKnownBugSite(port = 0): Promise<{ server: Server; url
       return;
     }
     if (path === "/pixel.png") return void res.writeHead(200, { "content-type": "image/png" }).end(PIXEL);
+    if (path === "/assets/style.css") return void res.writeHead(200, { "content-type": "text/css" }).end("body{font-family:system-ui,sans-serif;line-height:1.5}");
     if (toolApi(path, req, res)) return;
     if (shopApi(path, req, res)) return;
     {
@@ -310,6 +346,7 @@ export async function startKnownBugSite(port = 0): Promise<{ server: Server; url
     const headers: Record<string, string> = { "content-type": "text/html; charset=utf-8" };
     if (path === "/strict-csp") headers["content-security-policy"] = "default-src 'self'; style-src 'self'; script-src 'self'";
     if (path === "/csp-inline") headers["content-security-policy"] = "script-src 'self'";
+    if (path === "/csp-connect") headers["content-security-policy"] = "default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self'";
     if (path === "/") headers["set-cookie"] = "__cf_bm=known-bug-test-cloudflare; Path=/";
     res.writeHead(200, headers).end(page);
   });

@@ -60,7 +60,10 @@ export const TEST_DATA: Record<DataField, FieldData> = {
       { value: "Hello, I would like to know more about your services. (GLV test)", says: "a plain message" },
       { value: "Price < ₹5,000 & \"urgent\" — 😀 (GLV test)", says: "symbols, quotes, a rupee sign and an emoji" },
     ],
-    bad: [{ value: "a", says: "one letter" }],
+    bad: [
+      { value: "a", says: "one letter" },
+      { value: "     ", says: "only spaces" },
+    ],
   },
   number: {
     good: [

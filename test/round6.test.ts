@@ -264,7 +264,7 @@ describe("round 6: the known-good cases of the benchmark", () => {
       assert.equal(v.state, "ok");
       if (v.state === "ok") {
         assert.match(v.how, /^browser/);
-        assert.match(v.text, /grievance officer/i);
+        assert.match(v.text, /grievance\s+officer/i);
       }
     } finally {
       await context.close();

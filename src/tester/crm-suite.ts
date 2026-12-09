@@ -68,15 +68,16 @@ export function listTotal(text: string): number | undefined {
 }
 
 /**
- * The dashboard against the records: equal, or both up by one after the test added a record,
- * passes; anything else is for a person to check (a dashboard may count this month only). Pure.
+ * The dashboard against the records: equal (and both up by one after the test added a record)
+ * passes; a steady gap, or anything else, is for a person to check (a dashboard may count this
+ * month only, or archived records). Pure.
  */
 export function dashboardVerdict(entity: string, before: { dash?: number; list?: number }, after: { dash?: number; list?: number }): { status: CaseResult["status"]; actual: string } {
   const E = entity.replace(/^./, (c) => c.toUpperCase());
   if (after.dash === undefined) return { status: "skipped", actual: `Not needed: the dashboard shows no number for ${entity}.` };
   if (after.list === undefined) return { status: "blocked", actual: `Needs manual check: the dashboard says ${E} ${after.dash}, but the ${entity} list shows no total to compare with.` };
   if (before.dash !== undefined && before.list !== undefined && after.list === before.list + 1) {
-    if (after.dash === before.dash + 1) return { status: "passed", actual: `After the test added one record, the ${entity} list went from ${before.list} to ${after.list} and the dashboard from ${before.dash} to ${after.dash}: they agree.` };
+    if (after.dash === before.dash + 1 && after.dash === after.list) return { status: "passed", actual: `After the test added one record, the ${entity} list went from ${before.list} to ${after.list} and the dashboard from ${before.dash} to ${after.dash}: they agree.` };
     if (after.dash === before.dash) return { status: "blocked", actual: `Needs manual check: after the test added one record, the ${entity} list went from ${before.list} to ${after.list}, but the dashboard stayed at ${after.dash}. It may update later or count something else (this month, open only): check by hand.` };
   }
   if (after.dash === after.list) return { status: "passed", actual: `The dashboard says ${E} ${after.dash}, and the ${entity} list has ${after.list} records: they agree.` };
