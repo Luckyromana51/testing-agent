@@ -271,12 +271,12 @@ describe("round 9, E: test data and state tests", () => {
     assert.equal(v.status, "skipped");
   });
 
-  it("refresh after a classic form's made-up answer is a Needs manual check, never a bug", () => {
+  it("refresh after a classic form's made-up answer is not checked in test mode, never a bug", () => {
     const tc: TestCase = { id: "refresh-form", kind: "refresh-after-submit", title: "Refresh after sending", why: "", url: "http://x.test/contact", steps: [{ do: "fake-success" }, { do: "reload" }], expected: "", severity: "low", by: "rules", testMode: true };
     const d = { steps: [{ text: "Refresh the page (F5)", ok: true }], outputs: [], consoleErrors: [], pageErrors: [], failedRequests: [], messages: [], stopped: [], during: [], seen: [], finalText: "Thank you", finalUrl: "http://x.test/contact", sends: ["POST http://x.test/contact", "POST http://x.test/contact"], resent: ["POST http://x.test/contact"], docSend: true, simulated: true, afterNav: { url: "http://x.test/contact", status: 200, text: "Thank you" } };
     const v = judge(tc, d as never);
-    assert.equal(v.status, "blocked");
-    assert.match(v.actual, /^Needs manual check: this is a classic form/);
+    assert.equal(v.status, "skipped");
+    assert.match(v.actual, /^Not checked in test mode: this is a classic form/);
     // A form that sends without leaving the page and sends again on refresh is a real (low) bug.
     const js = judge(tc, { ...d, docSend: false } as never);
     assert.equal(js.status, "failed");

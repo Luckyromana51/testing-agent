@@ -115,7 +115,11 @@ describe("AI tester: planning and judging", () => {
     assert.equal(judge(tc("upload-wrong-type"), data({})).severity, "low");
     assert.equal(judge(tc("login-wrong-password"), data({ messages: ["Incorrect email or password"] })).status, "passed");
     assert.equal(judge(tc("login-wrong-password"), data({ failedRequests: ["500 POST https://x.test/login"] })).status, "failed");
-    assert.equal(judge(tc("contact-validation"), data({ stopped: ["POST x.test/contact — not sent"] })).status, "failed");
+    // Round 9 (Lucky): a form that sent with a field empty was stopped by test mode, so the server's
+    // answer is unknown: "Needs manual check", with the note that no validation message appeared.
+    const sent = judge(tc("contact-validation"), data({ stopped: ["POST x.test/contact — not sent"] }));
+    assert.equal(sent.status, "blocked");
+    assert.match(sent.actual, /no validation message appeared before sending/);
     assert.equal(judge(tc("contact-submit"), data({ finalText: "Thank you! We will be in touch." })).status, "passed");
     assert.equal(judge(tc("search-nothing"), data({ finalText: "No results found for zzqxglvnothing" })).status, "passed");
     assert.equal(
@@ -169,7 +173,14 @@ describe("AI tester: end to end on an image-to-PDF converter", () => {
       const c = goodRun.report.cases.find((x) => x.kind === kind);
       assert.equal(c?.status, "passed", `${kind}: ${c?.actual}`);
     }
-    assert.equal(goodRun.findings.filter((f) => f.rule.startsWith("ai-tester:")).length, 0);
+    // No bug on the good site; anything the test could not settle is "Needs manual check", not a bug.
+    const bugs = goodRun.findings.filter((f) => f.rule.startsWith("ai-tester:") && !f.manual);
+    assert.equal(bugs.length, 0, bugs.map((f) => `${f.title}: ${f.actual}`).join("; "));
+    // Round 9: a classic form's slow-server, retry and refresh tests are not guesses.
+    for (const kind of ["form-timeout", "retry-after-error", "refresh-after-submit"] as const) {
+      const c = goodRun.report.cases.find((x) => x.kind === kind && /^Contact form/.test(x.title));
+      assert.ok(c && c.status !== "failed", `${kind}: ${c?.status} ${c?.actual}`);
+    }
   });
 
   it("catches the broken converter: missing page and wrong order, re-run before reporting", () => {
@@ -187,9 +198,12 @@ describe("AI tester: end to end on an image-to-PDF converter", () => {
     assert.ok(f.reproduced && f.reproduced.failed === 2);
   });
 
-  it("catches the crash on a wrong file and the form that sends empty", () => {
+  it("catches the crash on a wrong file, and flags the form that sends empty for a person", () => {
     assert.equal(badRun.report.cases.find((x) => x.kind === "upload-wrong-type")?.status, "failed");
-    assert.equal(badRun.report.cases.find((x) => x.kind === "contact-validation")?.status, "failed");
+    // Round 9 (Lucky): test mode stopped the send, so whether the server refuses it is not known.
+    const empty = badRun.report.cases.find((x) => x.kind === "contact-validation");
+    assert.equal(empty?.status, "blocked");
+    assert.match(empty?.actual ?? "", /no validation message appeared before sending/);
   });
 
   it("safe mode never sends an enquiry", () => {

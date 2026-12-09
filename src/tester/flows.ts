@@ -624,7 +624,8 @@ export function judge(tc: TestCase, d: RunData): Verdict {
   // Round 6 (Lucky): when the test cannot find, fill, click or get an answer, it says "Could not
   // test" or "Needs manual check", never a bug. (A missing button is the expected result of two cases.)
   if (failedStep && /^Needs manual check/i.test(failedStep.error ?? "")) return { status: "blocked", actual: `${failedStep.error}.` };
-  if (failedStep && couldNotAct(failedStep.error) && tc.kind !== "upload-wrong-type" && tc.kind !== "upload-nothing" && !(tc.kind === "retry-after-error" && /stayed disabled/i.test(bare))) {
+  // (Round 9: the contact form's retry judges a missing Send button itself: a classic form shows the server's error page.)
+  if (failedStep && couldNotAct(failedStep.error) && tc.kind !== "upload-wrong-type" && tc.kind !== "upload-nothing" && tc.id !== "retry-form" && !(tc.kind === "retry-after-error" && /stayed disabled/i.test(bare))) {
     return { status: "blocked", actual: `Could not test: ${failedStep.text.replace(/^./, (c) => c.toLowerCase())}: ${bare}.` };
   }
   switch (tc.kind) {
@@ -744,6 +745,8 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       if (!d.slowed) return { status: "skipped", actual: stoppedSend ? `Not checked: the form sends to another service (${d.stopped[0].replace(/ — .*$/, "")}), not the site's own server.` : "Not checked: nothing was sent to the site's own server (the form sends in a way the test cannot see)." };
       if (has(d.messages, SUCCESS) || /thank(s| you) for (contacting|your (message|enquiry|inquiry))|message (has been |was )?sent/i.test(d.finalText)) return { status: "failed", actual: "The server had not answered yet (the test held the answer for 25 s), but the page already said thank you: if the send then fails, the visitor never knows.", severity: "low" };
       if (d.busy?.length) return { status: "passed", actual: `While the server had not answered, the page showed it was sending: ${d.busy.slice(0, 2).join(" and ")}, and no thank-you.` };
+      // A classic form (the whole page is sent) cannot say thank you before the answer, and the browser shows its own loading sign.
+      if (d.docSend) return { status: "skipped", actual: "Not needed: this is a classic form (the whole page is sent), so it cannot say thank you before the server answers, and the browser shows its own loading sign while it waits. Whether a second press sends it twice is checked by the double-send test." };
       return { status: "blocked", actual: "Needs manual check: while the server had not answered (the test held it for 25 s), the test saw no sign the form was sending (no greyed-out button, \"Sending…\" or spinner). A visitor may press Send again or leave. Check by hand on a slow connection." };
     }
     case "refresh-after-submit": {
@@ -753,7 +756,7 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       // A classic form (the whole page is sent): the answer was made up in the test browser, so it
       // cannot show whether the real site redirects after sending. A browser always offers to send a
       // made-up page again on F5, so "sent again" here would be a false alarm.
-      if (d.docSend && d.simulated) return { status: "blocked", actual: "Needs manual check: this is a classic form (the whole page is sent), and in test mode the site's answer is made up in the test browser, so the test cannot see whether your site redirects after sending (Post/Redirect/Get). Send the form once by hand, press F5 on the thank-you page, and check the browser does not offer to send it again." };
+      if (d.docSend && d.simulated) return { status: "skipped", actual: "Not checked in test mode: this is a classic form (the whole page is sent), and the site's answer is made up in the test browser, so the test cannot see whether your site redirects after sending (Post/Redirect/Get). To check: send the form once by hand, press F5 on the thank-you page, and see that the browser does not offer to send it again." };
       if (d.resent?.length) return { status: "failed", actual: `Refreshing the page after sending sent the form again (${d.resent[0].replace(/^(\w+) https?:\/\/[^/]+/, "$1 ")}): a visitor who presses F5 on the thank-you page sends the same enquiry twice. After a send, redirect to a thank-you address (Post/Redirect/Get). (Test mode: the answers were made up in the browser, nothing reached the site.)`, severity: "low" };
       return { status: "passed", actual: `After sending, refreshing the page did not send the form again (${d.afterNav?.url ?? d.finalUrl}).` };
     }

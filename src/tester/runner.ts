@@ -560,6 +560,8 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
         if (data.sends.length < 50) data.sends.push(`${req.method()} ${req.url().replace(/[?#].*$/, "")}`);
         if (!a.any && !ownSite(req.url(), tc.url)) return route.fallback();
         data.slowed = true;
+        // Round 9: a classic form sends the whole page (the browser shows its own loading sign).
+        if (req.resourceType() === "document") data.docSend = true;
         await new Promise((ok) => setTimeout(ok, a.ms));
         return route.fallback().catch(() => {});
       });
