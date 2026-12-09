@@ -10,6 +10,7 @@ import { registrableDomain } from "../agents/web/domain.js";
 import { BEACON, guard, NEVER_CLICK, type WriteMode } from "./safety.js";
 import type { Action, OutputCheck, OutputExpectation, StepRecord, TestCase } from "./types.js";
 import { getReady, mainButton, MESSAGES_JS, pressAndWait, type Got } from "./tool-steps.js";
+import { newEmail } from "./features.js";
 
 /*
  * Act: does a test case in a real browser, step by step, and keeps the proof a tester would
@@ -42,7 +43,21 @@ export interface RunData {
    * What a visitor can use on the screen at the end (round 6): date and time fields, a calendar,
    * booking widgets in a frame. A "Book a meeting" panel that opens on the same page counts.
    */
-  controls?: { dateTime: number; calendar: boolean; bookingFrame: string };
+  controls?: {
+    dateTime: number;
+    calendar: boolean;
+    bookingFrame: string;
+    /** Round 9: contact fields (name, email, phone) on screen or in an open panel, by kind. */
+    contact?: string[];
+    /** Round 9: a step-by-step form ("1 Contact → 2 Schedule"), as the page words it. */
+    wizard?: string;
+    /** Round 9: meeting choices on screen (Google Meet, Zoom, Calendly…). */
+    meetingTypes?: string[];
+    /** Round 9: a "Choose a time" kind of button, by its words. */
+    timeButton?: string;
+    /** Round 9: an open dialog or panel. */
+    dialog?: boolean;
+  };
   /** Round 7: what a second, different method saw (the raw page from the server, with no browser). */
   proof?: string;
   /** Round 7: the case made up a server error in the browser ("server-error"): those 500s are not the site's. */
@@ -61,6 +76,12 @@ export interface RunData {
   second?: string;
   /** Round 8: the cart's quantity box after a quantity was typed and the cart updated. */
   cart?: { value: string; valid: boolean; negative: string | null };
+  /** Round 9: sends a reload or Back started again ("METHOD address"). */
+  resent?: string[];
+  /** Round 9: the form's send opened a new page (a classic form), not a call in the background. */
+  docSend?: boolean;
+  /** Round 9: the screen after a reload or Back. */
+  afterNav?: { url: string; status: number; text: string; error?: string };
 }
 
 export interface RunOptions {
@@ -75,6 +96,8 @@ export interface RunOptions {
   pause?: number;
   /** Fills in the test files' paths by their id. */
   files?: Record<string, string>;
+  /** Round 9: the test mailbox, for a form that verifies the email address with a code. */
+  mailUrl?: string;
 }
 
 /** Which tracking event a beacon is. */
@@ -201,6 +224,20 @@ function describeStep(a: Action, files: Record<string, string>): string {
       return "Check the page asks to sign in (signed out, it must not show the signed-in page)";
     case "if-required":
       return `Check the form marks the ${a.target.replace(/^@field:/, "")} field as required`;
+    case "if-field":
+      return `Check the form has a ${a.target.replace(/^@field:/, "")} field`;
+    case "fake-success":
+      return 'Make the site\'s server answer "200 OK" to every send (made up in the test browser: nothing reaches the site)';
+    case "reload":
+      return "Refresh the page (F5)";
+    case "back":
+      return "Press the browser's Back button";
+    case "expire-session":
+      return "End the session (clear the cookies and saved sign-in data, as after a timeout)";
+    case "app-link":
+      return "Click a link in the app's menu (the next thing a user does)";
+    case "watch-busy":
+      return `Watch the page for ${Math.round(a.ms / 1000)} s for signs it is sending (a greyed-out button, "Sending…", a spinner)`;
   }
 }
 
@@ -374,7 +411,7 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
     case "click": {
       if (NEVER_CLICK.test(a.target)) throw new Error(`Not clicked in safe mode: "${a.target}" would place an order, pay or delete`);
       if (a.target === "@menu") return openMenu(page);
-      if (a.target === "@submit") return clickSubmit(page, state, a.scope, 8000, a.twice, data);
+      if (a.target === "@submit") return clickSubmit(page, state, a.scope, 8000, a.twice, data, { mailUrl: opts.mailUrl, canSend: opts.mode === "forms" || opts.mode === "test-copy" }, tc.steps.some((x) => x.do === "slow-server"));
       // Round 8: after files were added, wait like a person until the tool has read them and do
       // what its hint asks (choose a page...), then press the main button.
       if (a.target === "@action" && state.uploaded) {
@@ -550,6 +587,101 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
     case "needs-login":
       await needsLogin(page, a.heading, data);
       return;
+    case "if-field": {
+      const kind = a.target.replace(/^@field:/, "") as FieldKind;
+      if (!(await findField(page, kind, a.scope, 6000).catch(() => undefined))) throw new Error(`Skip: the form has no ${kind} field`);
+      return;
+    }
+    case "fake-success":
+      await context.route("**/*", async (route) => {
+        const req = route.request();
+        if (["GET", "HEAD", "OPTIONS"].includes(req.method()) || isInfraUrl(req.url()) || BEACON.test(req.url())) return route.fallback();
+        if (!ownSite(req.url(), tc.url)) return route.fallback();
+        data.sends ??= [];
+        if (data.sends.length < 50) data.sends.push(`${req.method()} ${req.url().replace(/[?#].*$/, "")}`);
+        data.simulated = true;
+        if (req.resourceType() === "document") {
+          data.docSend = true;
+          return route.fulfill({ status: 200, contentType: "text/html", headers: { "x-glv-simulated": "1" }, body: "<!doctype html><title>Thank you</title><h1>Thank you (a test answer made up in the browser)</h1>" });
+        }
+        return route.fulfill({ status: 200, contentType: "application/json", headers: { "x-glv-simulated": "1" }, body: '{"ok":true,"success":true,"message":"Thank you (a test answer)"}' });
+      });
+      return;
+    case "reload":
+    case "back": {
+      const sent: string[] = [];
+      // Only a send to an address the form already sent to counts as sent again (not the page's other calls).
+      const before = new Set(data.sends ?? []);
+      const on = (r: import("playwright").Request) => {
+        if (!["GET", "HEAD", "OPTIONS"].includes(r.method()) && !isInfraUrl(r.url()) && !BEACON.test(r.url())) sent.push(`${r.method()} ${r.url().replace(/[?#].*$/, "")}`);
+      };
+      page.on("request", on);
+      let error: string | undefined;
+      try {
+        if (a.do === "reload") await page.reload({ waitUntil: "domcontentloaded", timeout: 30_000 });
+        else if (!(await page.goBack({ waitUntil: "domcontentloaded", timeout: 30_000 }))) error = "There was no page to go back to";
+        await page.waitForTimeout(2000);
+      } catch (e) {
+        error = (e as Error).message.split("\n")[0].slice(0, 200);
+      } finally {
+        page.off("request", on);
+      }
+      data.resent = [...(data.resent ?? []), ...sent.filter((x) => before.has(x))];
+      const status = (await page.evaluate("(performance.getEntriesByType('navigation')[0] || {}).responseStatus || 0").catch(() => 0)) as number;
+      const text = ((await page.evaluate("document.body ? document.body.innerText : ''").catch(() => "")) as string).replace(/\s+/g, " ").slice(0, 800);
+      data.afterNav = { url: page.url(), status, text, ...(error ? { error } : {}) };
+      return;
+    }
+    case "expire-session":
+      await context.clearCookies();
+      await page.evaluate("try { localStorage.clear(); sessionStorage.clear(); } catch (e) {}").catch(() => {});
+      return;
+    case "app-link": {
+      const here = new URL(page.url());
+      const links = page.locator("nav a[href], header a[href], aside a[href], [role=navigation] a[href], [class*=sidebar i] a[href], [class*=menu i] a[href]").filter({ visible: true });
+      const n = Math.min(await links.count().catch(() => 0), 40);
+      for (let i = 0; i < n; i++) {
+        const l = links.nth(i);
+        const href = (await l.getAttribute("href").catch(() => "")) ?? "";
+        const words = ((await l.innerText({ timeout: 1000 }).catch(() => "")) || "").trim();
+        if (!href || /^(mailto:|tel:|javascript:)/i.test(href) || NEVER_CLICK.test(words) || /log ?out|sign ?out|log off/i.test(`${words} ${href}`)) continue;
+        let to: URL;
+        try {
+          to = new URL(href, here);
+        } catch {
+          continue;
+        }
+        if (to.origin !== here.origin || `${to.pathname}${to.hash}` === `${here.pathname}${here.hash}`) continue;
+        await l.click({ timeout: 10_000 });
+        await page.waitForLoadState("domcontentloaded", { timeout: 15_000 }).catch(() => {});
+        state.pressed = words || to.pathname;
+        return;
+      }
+      throw new Error("Could not find a link inside the app to click (no menu links to another screen)");
+    }
+    case "watch-busy": {
+      data.busy ??= [];
+      const end = Date.now() + a.ms;
+      while (Date.now() < end) {
+        const sign = (await page
+          .evaluate(`(function () {
+            var b = document.querySelector("form button[type=submit], form input[type=submit], form button:not([type])");
+            if (b && (b.disabled || b.getAttribute("aria-disabled") === "true")) return "the Send button turned grey (" + ((b.innerText || b.value || "").trim().slice(0, 30) || "disabled") + ")";
+            if (b && /sending|submitting|please wait|loading|processing/i.test(b.innerText || b.value || "")) return '"' + (b.innerText || b.value).trim().slice(0, 40) + '"';
+            var s = document.querySelector('[aria-busy="true"], [role="progressbar"], .spinner, .loader, [class*="spinner"]');
+            if (s) { var r = s.getBoundingClientRect(); if (r.width > 1 && r.height > 1) return "a spinner"; }
+            var t = (document.body ? document.body.innerText : "").match(/\\b(sending|submitting|please wait)\\b[^\\n]{0,30}/i);
+            return t ? '"' + t[0].trim() + '"' : "";
+          })()`)
+          .catch(() => "")) as string;
+        if (sign) {
+          if (!data.busy.includes(sign)) data.busy.push(sign);
+          return;
+        }
+        await page.waitForTimeout(300);
+      }
+      return;
+    }
     case "if-required": {
       const kind = a.target.replace(/^@field:/, "") as FieldKind;
       const field = await findField(page, kind, a.scope, 6000).catch(() => undefined);
@@ -816,7 +948,7 @@ async function applyCoupon(page: Page, code: string): Promise<void> {
   await page.waitForTimeout(3000);
 }
 
-async function clickSubmit(page: Page, state: StepState, scope?: string, waitMs = 8000, twice = false, data?: RunData): Promise<void> {
+async function clickSubmit(page: Page, state: StepState, scope?: string, waitMs = 8000, twice = false, data?: RunData, verify?: { mailUrl?: string; canSend: boolean }, noWait = false): Promise<void> {
   // The form the last field was typed in, the form the explorer found, or (a form that loads late,
   // or was drawn again) the visible form with a message box or an email field.
   const end = Date.now() + waitMs;
@@ -828,10 +960,22 @@ async function clickSubmit(page: Page, state: StepState, scope?: string, waitMs 
     ].filter((x): x is Locator => Boolean(x));
     for (const form of forms) {
       if (!(await form.count().catch(() => 0))) continue;
+      // Round 9 (Lucky: "Handle the email Verify button (use a test inbox), or report Could not test
+      // (email verification needed)"): a form whose Send waits for the email to be verified.
+      const v = await verifyButton(form);
+      if (v && !(await firstUsableButton(form))) {
+        if (!verify?.mailUrl || !verify.canSend)
+          throw new Error(
+            `Needs manual check: Could not test (email verification needed). The form has a "Verify" button by the email field and its Send button stays greyed out until the email is verified with a code. ${verify?.mailUrl ? 'Turn on "Send forms" for a test copy' : "Turn on the test mailbox for a test copy"} so the test can read the code, or check the form by hand`,
+          );
+        await verifyEmail(page, form, v, verify.mailUrl, state);
+        continue;
+      }
       const btn = await firstUsableButton(form);
       if (btn) {
         await btn.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {});
-        await btn.click({ timeout: 15_000, ...(twice ? { noWaitAfter: true } : {}) });
+        // A slow server holds a classic form's new page: the press does not wait for it (round 9).
+        await btn.click({ timeout: 15_000, ...(twice || noWait ? { noWaitAfter: true } : {}) });
         if (twice) await pressAgain(page, btn, data);
         return;
       }
@@ -842,13 +986,52 @@ async function clickSubmit(page: Page, state: StepState, scope?: string, waitMs 
   throw new Error("Could not find the form's Send button");
 }
 
-async function firstUsableButton(form: Locator): Promise<Locator | undefined> {
+/** Buttons inside a form that are not its Send button (round 9: the email "Verify" button came first). */
+export const NOT_SEND = /^(verify( (email|e-mail|it))?|send (otp|code|verification( code)?)|get (otp|code)|resend( code| otp)?|show( password)?|hide( password)?|×|✕|x|close|remove|clear|reset|cancel|back|previous|upload|add files?|browse|choose files?)$/i;
+
+async function firstUsableButton(form: Locator, allowDisabled = false): Promise<Locator | undefined> {
   const list = form.locator("button[type=submit], input[type=submit], button:not([type]), [role=button], button");
-  const n = Math.min(await list.count().catch(() => 0), 6);
+  const n = Math.min(await list.count().catch(() => 0), 10);
+  const usable: { b: Locator; submit: boolean; sendy: boolean }[] = [];
   for (let i = 0; i < n; i++) {
     const b = list.nth(i);
-    if ((await b.isVisible().catch(() => false)) && (await b.isEnabled().catch(() => false))) return b;
+    if (!(await b.isVisible().catch(() => false))) continue;
+    if (!allowDisabled && !(await b.isEnabled().catch(() => false))) continue;
+    const words = ((await b.innerText({ timeout: 1000 }).catch(() => "")) || (await b.getAttribute("value").catch(() => "")) || (await b.getAttribute("aria-label").catch(() => "")) || "").replace(/\s+/g, " ").trim();
+    if (NOT_SEND.test(words)) continue;
+    const type = ((await b.getAttribute("type").catch(() => "")) || "").toLowerCase();
+    usable.push({ b, submit: type === "submit", sendy: /send|submit|book|request|enquir|inquir|contact|subscribe|sign ?up|register|get (a )?(quote|call|consultation|started)|continue|next|choose a time|schedule/i.test(words) });
   }
+  return (usable.find((u) => u.submit) ?? usable.find((u) => u.sendy) ?? usable[0])?.b;
+}
+
+/** Presses Verify, reads the code from the test mailbox and types it in (round 9; test copies only). */
+async function verifyEmail(page: Page, form: Locator, button: Locator, mailUrl: string, state: StepState): Promise<void> {
+  const email = form.locator("input[type=email], input[name*=mail i]").first();
+  const address = (await email.inputValue({ timeout: 2000 }).catch(() => "")).trim();
+  if (!address) throw new Error("Needs manual check: Could not test (email verification needed): the email field is empty, so there is nowhere to send the code");
+  const since = Date.now() - 2000;
+  await button.click({ timeout: 8000 });
+  await state.sub?.(`Press "Verify" by the email field (a code goes to ${address} in the test mailbox)`);
+  const mail = await newEmail(mailUrl, address, since, 60_000);
+  const code = mail && /\b(\d{4,8})\b/.exec(`${mail.subject}\n${mail.text}`)?.[1];
+  if (!code) throw new Error(`Needs manual check: Could not test (email verification needed): no code reached the test mailbox for ${address} in 60 seconds`);
+  const otp = page.locator('input[autocomplete="one-time-code"], input[name*=otp i], input[name*=code i], input[inputmode=numeric][maxlength]').filter({ visible: true });
+  const n = await otp.count().catch(() => 0);
+  if (!n) throw new Error(`Needs manual check: Could not test (email verification needed): the code ${code} arrived, but the test found no box to type it into`);
+  if (n === 1) await otp.first().fill(code);
+  else for (let i = 0; i < Math.min(n, 8); i++) await otp.nth(i).fill(code[i] ?? "").catch(() => {});
+  const confirm = page.locator("button, [role=button]").filter({ hasText: /^\s*(verify|confirm|submit code|check code|ok)\s*$/i }).filter({ visible: true }).first();
+  if (await confirm.count().catch(() => 0)) await confirm.click({ timeout: 5000 }).catch(() => {});
+  await page.waitForTimeout(1500);
+  await state.sub?.(`Type the code ${code} from the email`);
+}
+
+/** A "Verify" button by the email field of a form (round 9), or undefined. */
+async function verifyButton(form: Locator): Promise<Locator | undefined> {
+  const list = form.locator("button, [role=button], a, input[type=button]").filter({ hasText: /^\s*(verify( email| e-mail)?|send (otp|code|verification code)|get (otp|code))\s*$/i });
+  const n = Math.min(await list.count().catch(() => 0), 3);
+  for (let i = 0; i < n; i++) if (await list.nth(i).isVisible().catch(() => false)) return list.nth(i);
   return undefined;
 }
 
@@ -867,7 +1050,32 @@ const CONTROLS_JS = `(function () {
   var frame = "";
   var frames = document.querySelectorAll("iframe[src]");
   for (var j = 0; j < frames.length; j++) { var src = frames[j].getAttribute("src") || ""; if (shown(frames[j]) && /calendly|cal\\.com|hubspot\\.com\\/meetings|youcanbook|tidycal|zcal|calendar\\.google|zoho\\.com\\/bookings|setmore|acuity/i.test(src)) { frame = src.slice(0, 200); break; } }
-  return { dateTime: dt, calendar: cal, bookingFrame: frame };
+  // Round 9 (Lucky: "Book a meeting" is a 2-step wizard, 1 Contact then 2 Schedule, with Google Meet,
+  // Zoom or Calendly, name, email with a Verify button, phone, and a "Choose a time" button).
+  var dialogs = Array.prototype.slice.call(document.querySelectorAll("[role=dialog], [aria-modal=true], dialog[open], .modal.show, .modal.open, .modal.is-open, [class*=drawer i][class*=open i], [class*=popup i][class*=open i], [class*=offcanvas i].show")).filter(shown);
+  function onScreen(el) { var r = el.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; }
+  var kinds = {};
+  for (var k = 0; k < fields.length; k++) {
+    var g = fields[k]; if (!shown(g)) continue;
+    var inPanel = dialogs.some(function (d) { return d.contains(g); });
+    if (!inPanel && !onScreen(g)) continue;
+    var gt = (g.getAttribute("type") || "").toLowerCase();
+    var gw = ((g.getAttribute("name") || "") + " " + (g.getAttribute("placeholder") || "") + " " + (g.getAttribute("autocomplete") || "") + " " + (g.id || "") + " " + ((g.labels && g.labels[0] && g.labels[0].innerText) || "")).toLowerCase();
+    if (gt === "email" || /e-?mail/.test(gw)) kinds.email = 1;
+    else if (gt === "tel" || /phone|mobile|whatsapp|\\btel\\b/.test(gw)) kinds.phone = 1;
+    else if (/\\bname\\b|full.?name|first.?name|your name/.test(gw)) kinds.name = 1;
+  }
+  var text = (document.body ? document.body.innerText : "").slice(0, 20000);
+  var wiz = "";
+  var m = /\\b(1|one)\\s*[.):-]?\\s*(contact|details|your details|about you|info)\\b[\\s\\S]{0,60}?\\b(2|two)\\s*[.):-]?\\s*(schedule|time|date|slot|pick a time|book)\\b/i.exec(text) || /\\bstep\\s*1\\s*(of|\\/)\\s*\\d\\b/i.exec(text);
+  if (m) wiz = m[0].replace(/\\s+/g, " ").slice(0, 60);
+  else if (document.querySelector("[aria-current=step], [class*=stepper i], [class*=wizard i], [class*=steps i] [class*=active i]")) wiz = "a step-by-step form";
+  var types = [];
+  [["Google Meet", /google meet/i], ["Zoom", /\\bzoom\\b/i], ["Calendly", /calendly/i], ["Microsoft Teams", /microsoft teams|\\bms teams\\b/i], ["Phone call", /phone call|call me/i], ["WhatsApp call", /whatsapp (video )?call/i]].forEach(function (t) { if (t[1].test(text)) types.push(t[0]); });
+  var tb = "";
+  var buttons = document.querySelectorAll("button, a, [role=button], input[type=submit], input[type=button]");
+  for (var b = 0; b < buttons.length; b++) { var w = (buttons[b].innerText || buttons[b].value || "").trim(); if (shown(buttons[b]) && /^(choose|pick|select|see|view|find) (a |your )?(time|date|slot|day)|available times|^(next|continue)[: ]+(schedule|choose a time|pick a time)/i.test(w)) { tb = w.slice(0, 40); break; } }
+  return { dateTime: dt, calendar: cal, bookingFrame: frame, contact: Object.keys(kinds), wizard: wiz, meetingTypes: types, timeButton: tb, dialog: dialogs.length > 0 };
 })()`;
 
 const DOWNLOAD_WORDS = /download|save|get (your )?(file|pdf)|export/i;

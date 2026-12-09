@@ -514,6 +514,12 @@ function whyNotRun(h: HandbookType, stats: NonNullable<ScanResult["agentStats"]>
   return kinds.includes("not-connected") ? "not-connected" : "off";
 }
 
+/**
+ * Round 9 (Lucky: "Do not claim coverage that was not tested"): tools that only plan test cases (the
+ * pairwise tool makes a table of combinations) and do not run them on the site.
+ */
+const PLAN_ONLY = new Set(["pairwise"]);
+
 /** The handbook, type by type, for one test's result. */
 export function handbookReport(result: ScanResult, product: ProductType): HandbookReport {
   const mod = moduleOf(product);
@@ -525,11 +531,14 @@ export function handbookReport(result: ScanResult, product: ProductType): Handbo
   const proofs = new Map([...tools.values()].flatMap((t) => (t.types ?? []).map((p) => [p.type, p] as const)));
   const rows: HandbookRow[] = HANDBOOK.filter((h) => h.modules.includes(mod)).map((h) => {
     const hits: Finding[] = live.filter((f) => (h.rules ?? []).some((r) => matches(f.rule, r)) || (h.agents ?? []).includes(f.agent ?? ""));
-    const by = [...(h.agents ?? []).filter((a) => ran.has(a)).map((a) => ran.get(a)!.name), ...(h.tools ?? []).filter((x) => tools.has(x)).map((x) => tools.get(x)!.name)];
+    const by = [...(h.agents ?? []).filter((a) => ran.has(a)).map((a) => ran.get(a)!.name), ...(h.tools ?? []).filter((x) => tools.has(x) && !PLAN_ONLY.has(x)).map((x) => tools.get(x)!.name)];
+    const planned = (h.tools ?? []).filter((x) => tools.has(x) && PLAN_ONLY.has(x)).map((x) => tools.get(x)!.name);
     const cases = (h.agents ?? []).reduce((n, a) => n + (ran.get(a)?.cases ?? 0), 0);
     let status: HandbookStatus;
     if (hits.length) status = "fails";
     else if (by.length) status = "passes";
+    // Round 9: cases were only planned (a table to run), not run on the site: a person runs them.
+    else if (planned.length) status = "manual";
     else if (h.platform && !h.agents?.length && !h.tools?.length) status = "platform";
     else if (h.agents?.length || h.tools?.length) status = h.platform ? "platform" : h.manual ? "manual" : whyNotRun(h, stats, result.tools ?? []);
     else if (h.platform) status = "platform";

@@ -171,10 +171,16 @@ export const jsErrorsAgent: PageAgent = {
 };
 
 /** What a CSP console message says, in parts: what was blocked, where, the rule, and the hash the browser asks for. */
-export function cspParts(c: { text: string; source: string; line?: number; column?: number }, pageUrl: string): { what: string; where: string; directive?: string; hash?: string } {
+export function cspParts(c: { text: string; source: string; line?: number; column?: number }, pageUrl: string): { what: string; where: string; directive?: string; hash?: string; blocked?: string } {
   const t = c.text;
-  const file = /Refused to (?:load|execute|connect to|frame|apply)[^']*'([^']+)'/i.exec(t)?.[1];
-  const what = /inline script/i.test(t) ? "an inline script (a <script> written in the page)" : /inline (style|event handler)/i.test(t) ? `an inline ${/style/i.test(t) ? "style" : "event handler (onclick=...)"}` : /eval/i.test(t) ? "eval() in a script" : file ? `the file ${file}` : "something the page tried to load or run";
+  // Round 9 (Lucky: "Connecting to 'https://snofje0za8n8.cloud.run/events?cee=no' violates the Content
+  // Security Policy directive connect-src"): Chrome's newer wording, "Connecting to 'X' violates...",
+  // "Loading the script 'X' violates...", next to the older "Refused to connect to 'X'".
+  const file =
+    /Refused to (?:load|execute|connect to|frame|apply)[^']*'([^']+)'/i.exec(t)?.[1] ??
+    /(?:Connecting to|Loading(?: the)? (?:script|stylesheet|image|font|media|frame|worker|manifest|resource)?|Framing|Fetching) '([^']+)' violates/i.exec(t)?.[1];
+  const connect = /Connecting to|connect to|connect-src/i.test(t);
+  const what = /inline script|Executing inline script/i.test(t) ? "an inline script (a <script> written in the page)" : /inline (style|event handler)|Applying inline style/i.test(t) ? `an inline ${/style/i.test(t) ? "style" : "event handler (onclick=...)"}` : /eval/i.test(t) ? "eval() in a script" : file ? (connect ? `a connection to ${file}` : `the file ${file}`) : "something the page tried to load or run";
   let where = c.source || pageUrl;
   try {
     const u = new URL(where);
@@ -183,9 +189,9 @@ export function cspParts(c: { text: string; source: string; line?: number; colum
   } catch {
     /* keep the source as given */
   }
-  const directive = /directive:?\s*"([^"]+)"/i.exec(t)?.[1];
+  const directive = /directive:?\s*"([^"]+)"/i.exec(t)?.[1] ?? /directive:?\s*'?([a-z-]+-src(?:-elem|-attr)?)\b/i.exec(t)?.[1];
   const hash = /'(sha(?:256|384|512)-[A-Za-z0-9+/=]+)'/.exec(t)?.[1];
-  return { what, where, ...(directive ? { directive } : {}), ...(hash ? { hash } : {}) };
+  return { what, where, ...(directive ? { directive } : {}), ...(hash ? { hash } : {}), ...(file && /^(https?:|wss?:|data:|blob:)/i.test(file) ? { blocked: file } : {}) };
 }
 
 /**
@@ -194,7 +200,7 @@ export function cspParts(c: { text: string; source: string; line?: number; colum
  * (page and line), the rule that blocked it and the hash Chrome asks for, so a developer can fix it
  * in one go. Each different message is its own line of proof.
  */
-function cspFindings(url: string, csp: PageSignals["consoleErrors"]): Finding[] {
+export function cspFindings(url: string, csp: PageSignals["consoleErrors"], note?: { when?: string; confirmedBy?: string }): Finding[] {
   const seen = new Map<string, PageSignals["consoleErrors"][number]>();
   for (const c of csp) if (!seen.has(c.text)) seen.set(c.text, c);
   const list = [...seen.values()];
@@ -204,11 +210,29 @@ function cspFindings(url: string, csp: PageSignals["consoleErrors"]): Finding[] 
   const hashes = [...new Set(parts.map((x) => x.p.hash).filter(Boolean))] as string[];
   const evidence = parts
     .slice(0, 8)
-    .map(({ c, p }, i) => [`${i + 1}. Console message: ${c.text}`, `   Blocked: ${p.what}`, `   Where: ${p.where}`, ...(p.directive ? [`   Rule that blocked it: ${p.directive}`] : []), ...(p.hash ? [`   Hash the browser asks for: '${p.hash}'`] : [])].join("\n"))
+    .map(({ c, p }, i) =>
+      [
+        `${i + 1}. Console message: ${c.text}`,
+        `   Blocked: ${p.what}`,
+        ...(p.blocked ? [`   Blocked address: ${p.blocked}`] : []),
+        ...(p.directive ? [`   Rule that blocked it: ${p.directive.split(" ")[0]}${p.directive.includes(" ") ? ` (the full rule: ${p.directive})` : ""}`] : []),
+        `   ${p.blocked ? "Script that caused it" : "Where"}: ${p.where}`,
+        ...(p.hash ? [`   Hash the browser asks for: '${p.hash}'`] : []),
+      ].join("\n"),
+    )
     .join("\n");
+  const blockedHosts = [...new Set(parts.map((x) => x.p.blocked).filter(Boolean).map((b) => {
+    try {
+      return new URL(b!).origin;
+    } catch {
+      return b!;
+    }
+  }))];
   const fix = hashes.length
     ? `Add ${hashes.map((h) => `'${h}'`).join(" ")} to the ${first.p.directive?.split(" ")[0] ?? "script-src"} part of the Content-Security-Policy header, or move the script into a file on your own domain. (If the script is not yours, it was injected: find where it comes from before allowing it.)`
-    : "Allow that source in the Content-Security-Policy header, or remove what the page tries to load. If you do not recognise it, it was injected: find where it comes from first.";
+    : blockedHosts.length
+      ? `If ${blockedHosts.join(" and ")} ${blockedHosts.length === 1 ? "is" : "are"} yours or a service you use, add ${blockedHosts.length === 1 ? "it" : "them"} to the ${first.p.directive?.split(" ")[0] ?? "connect-src"} part of the Content-Security-Policy header. If not, find the script that calls ${blockedHosts.length === 1 ? "it" : "them"} (named above) and remove it.`
+      : "Allow that source in the Content-Security-Policy header, or remove what the page tries to load. If you do not recognise it, it was injected: find where it comes from first.";
   return [
     {
       ...finding({
@@ -216,12 +240,13 @@ function cspFindings(url: string, csp: PageSignals["consoleErrors"]): Finding[] 
         rule: "csp-violation",
         severity: "medium",
         title: `${list.length} Content-Security-Policy violation(s)`,
-        detail: `The site's own security policy blocked ${first.p.what} at ${first.p.where}, so it does not run. Either the policy is too strict for a feature you use, or something unexpected was injected. Fix: ${fix}`,
+        detail: `The site's own security policy blocked ${first.p.what}${first.p.blocked ? `, called from ${first.p.where}` : ` at ${first.p.where}`}${note?.when ? ` ${note.when}` : ""}, so it does not run. Either the policy is too strict for a feature you use, or something unexpected was injected. Fix: ${fix}`,
         pageUrl: url,
         evidence,
         count: list.length,
       }),
-      steps: [`Open ${url} in Chrome`, "Open DevTools (F12) and the Console tab", `See the red line: "${first.c.text.slice(0, 160)}${first.c.text.length > 160 ? "…" : ""}"`],
+      ...(note?.confirmedBy ? { confirmedBy: note.confirmedBy } : {}),
+      steps: [`Open ${url} in Chrome`, ...(note?.when && /cookie/i.test(note.when) ? ["Accept the cookie banner"] : []), "Open DevTools (F12) and the Console tab", `See the red line: "${first.c.text.slice(0, 200)}"`],
       expected: "Everything the page needs runs under its own Content-Security-Policy: the Console shows no \"Refused to ...\" lines.",
       actual: `${first.c.text.slice(0, 400)}${first.p.hash ? ` (Chrome asks for '${first.p.hash}')` : ""}`,
     },

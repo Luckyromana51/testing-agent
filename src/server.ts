@@ -53,6 +53,7 @@ import { flakyIssues, trendPoints } from "./trends.js";
 import { cleanWatch, watchUrl, Watcher } from "./watch.js";
 import { appendixHtml, reportHtml, reportPdf } from "./report-html.js";
 import { bugList, bugsCsv, compareRuns, effectiveScore, falseAlarms, partialAreas, plainText } from "./bugs.js";
+import { releaseSummary, type ReleaseSummary } from "./release.js";
 import { checkOutcomes, notConnectedWhy } from "./outcomes.js";
 import { compareWithHuman, parseHumanList } from "./human-compare.js";
 import { validateTarget } from "./runner/urls.js";
@@ -843,11 +844,16 @@ export async function createApp(opts: AppOptions) {
     // Master control: what this test changed, in words, and which live switches it answers to.
     // Bugs compared with earlier tests of the same site by bug ID (kept even when a project was deleted).
     let siteSince: { new: number; still: number; cameBack: number; fixed: number; notFound: number; notRetested: number; falseAlarms: number; runs: number } | null = null;
+    let release: ReleaseSummary | null = null;
     if (run.status === "done" && run.result) {
-      const cmp = compareRuns(run, stores.runs.siteHistory(run), falseAlarms(run.projectId ? stores.issues.list(run.projectId) : []));
+      const issues = run.projectId ? stores.issues.list(run.projectId) : [];
+      const history = stores.runs.siteHistory(run);
+      const cmp = compareRuns(run, history, falseAlarms(issues));
       siteSince = cmp ? { ...cmp.counts, runs: cmp.runs } : null;
+      // Round 9: the release summary (coverage, not tested and why, risks, Go / No-go).
+      release = releaseSummary(run.result, bugList(run, issues, history), stores.projects.get(run.projectId ?? "")?.testPlan);
     }
-    return { ...run, siteSince, controlSummary: describeControl(run.control), liveActions: liveActionsFor(run.product ?? "website") };
+    return { ...run, siteSince, release, controlSummary: describeControl(run.control), liveActions: liveActionsFor(run.product ?? "website") };
   });
 
   /**
@@ -983,7 +989,8 @@ export async function createApp(opts: AppOptions) {
     if (!run) throw new HttpError(404, "Run not found");
     if (!run.result) throw new HttpError(409, "This test has no result yet.");
     const issues = run.projectId ? stores.issues.list(run.projectId) : [];
-    return { html: reportHtml(run, stores.projects.get(run.projectId ?? "")?.name ?? run.url, undefined, { issues, artifactsDir: queue.artifactsDir(run.id), earlier: stores.runs.siteHistory(run) }), name: exportOf(id).name };
+    const project = stores.projects.get(run.projectId ?? "");
+    return { html: reportHtml(run, project?.name ?? run.url, undefined, { issues, artifactsDir: queue.artifactsDir(run.id), earlier: stores.runs.siteHistory(run), ...(project?.testPlan ? { plan: project.testPlan } : {}) }), name: exportOf(id).name };
   };
   const runWithResult = (id: string) => {
     const run = stores.runs.get(id);
@@ -1023,7 +1030,7 @@ export async function createApp(opts: AppOptions) {
       fixed: cmp ? cmp.fixed.map((f) => ({ ref: f.id, title: plainText(f.title) })) : [],
       falseAlarms: issues
         .filter((i) => i.status === "false_alarm")
-        .map((i) => ({ key: i.fingerprint, ref: i.key, title: plainText(i.title), issueId: i.id, reason: i.falseAlarm?.reason ?? "", pages: i.falseAlarm?.pages ?? i.occurrences.map((o) => o.pageUrl), at: i.falseAlarm?.at, by: i.falseAlarm?.by, rule: i.rule })),
+        .map((i) => ({ key: i.fingerprint, ref: i.key, title: plainText(i.title), issueId: i.id, reason: i.falseAlarm?.reason ?? "", pages: i.falseAlarm?.pages ?? i.occurrences.map((o) => o.pageUrl), at: i.falseAlarm?.at, by: i.falseAlarm?.by, rule: i.rule, ...(i.falseAlarm?.kind ? { kind: i.falseAlarm.kind } : {}) })),
       manual: run.result!.manual ?? [],
       outcomes: {
         total: outcomes.list.length,
@@ -1047,13 +1054,15 @@ export async function createApp(opts: AppOptions) {
   });
   app.post<{ Params: { id: string } }>("/api/runs/:id/false-alarm", async (req) => {
     const run = runWithResult(req.params.id);
-    const b = body<{ key: string; reason: string; undo: boolean }>(req);
+    const b = body<{ key: string; reason: string; undo: boolean; kind?: string }>(req);
     if (!run.projectId) throw new HttpError(400, "This test has no project.");
     const issue = stores.issues.list(run.projectId).find((i) => i.fingerprint === String(b.key ?? ""));
     if (!issue) throw new HttpError(404, "That bug is not on the project's issue board yet.");
     const now = new Date().toISOString();
     const by = req.user!.name;
-    const reason = String(b.reason ?? "").trim().slice(0, 500);
+    // Round 9: "Mark as intended public" (an open demo host the owner wants public) is remembered the same way.
+    const intended = b.kind === "intended-public";
+    const reason = String(b.reason ?? "").trim().slice(0, 500) || (intended ? "Intended public: the owner made this host open to everyone on purpose" : "");
     // Round 6: remember the rule, the pages and the reason, so it stays a false alarm when the
     // wording of the check changes, and the report can say why.
     const group = groupFindings(run.result!.findings.filter((f) => f.severity !== "info")).find((g) => g.key === issue.fingerprint);
@@ -1062,10 +1071,10 @@ export async function createApp(opts: AppOptions) {
     const { falseAlarm: _old, ...rest } = issue;
     const next: Issue = {
       ...rest,
-      ...(b.undo ? {} : { falseAlarm: { rules, pages, reason, at: now, by, runId: run.id, ...(group ? { bugId: bugId(group) } : {}) } }),
+      ...(b.undo ? {} : { falseAlarm: { rules, pages, reason, at: now, by, runId: run.id, ...(group ? { bugId: bugId(group) } : {}), ...(intended ? { kind: "intended-public" as const } : {}) } }),
       status: b.undo ? "open" : "false_alarm",
       updatedAt: now,
-      history: [...issue.history, { at: now, type: "status", text: b.undo ? "No longer a false alarm: back in the report" : `Marked as a false alarm${reason ? `: ${reason}` : ""}. It stays out of reports.`, by, runId: run.id }],
+      history: [...issue.history, { at: now, type: "status", text: b.undo ? "No longer a false alarm: back in the report" : intended ? `Marked as intended public${reason ? `: ${reason}` : ""}. It stays out of reports.` : `Marked as a false alarm${reason ? `: ${reason}` : ""}. It stays out of reports.`, by, runId: run.id }],
     };
     stores.issues.save(next);
     return { ok: true, status: next.status };

@@ -14,6 +14,12 @@ import type { Action, CaseKind, Component, OutputExpectation, PageInfo, SiteMap,
 /** Words a site uses when it refuses something politely. */
 export const REFUSE = /invalid|not (a )?valid|not supported|unsupported|only .{0,30}(allowed|accepted|supported)|allowed|wrong|incorrect|error|failed|could not|couldn't|cannot|can't|please (select|choose|upload|add|enter|fill|provide)|required|must|too (short|weak|long)|no file|select (a )?file|choose (a )?file|doesn't match|do not match|mismatch|try again|not recogni[sz]ed|isn't|is not|unable/i;
 /** Words a site uses when something worked. */
+/**
+ * Round 9 (Lucky: "'Failed to fetch' is not a refusal ... it is our test mode stopping the send"): what
+ * a page shows when a send did not get through (the browser's own words), never the form's answer.
+ */
+export const NETWORK_NOISE = /failed to fetch|networkerror|network ?error|load failed|network request failed|net::err_|err_blocked_by_client|err_failed|fetch failed|request failed|could not connect to the server|the internet connection appears to be offline/i;
+
 export const SUCCESS = /thank(s| you)|received|we('ll| will) (be in touch|get back|contact)|message (has been |was )?sent|success|submitted|subscribed|confirm(ation)? (email|link)|check your (email|inbox)|added to (your )?(cart|bag|basket)/i;
 
 /** What the output of a file tool should be, from what the page says it does. */
@@ -460,24 +466,24 @@ export function planCases(input: PlanInput): TestCase[] {
         title: `Book a meeting: open "${booking.label.replace(/^Booking: /, "")}" (stop before confirming)`,
         why: `${p.url} offers to book a meeting or a call. Visitors who want to talk should reach a calendar with free times.`,
         url: p.url,
-        steps: [{ do: "click", target: booking.selector as string }, { do: "wait", ms: 3500 }, { do: "page-ok" }, { do: "screenshot", label: "booking calendar (nothing booked)" }],
-        expected: "A booking page or calendar opens with times to choose. The test stops there: nothing is booked.",
+        steps: [{ do: "click", target: booking.selector as string }, { do: "wait", ms: 3500 }, { do: "page-ok" }, { do: "screenshot", label: "booking opened (nothing booked)" }],
+        // Round 9 (Lucky: "Accept a form or date and time fields as booking opened. Do not require a calendar").
+        expected: "Booking opens: a booking page or calendar, date and time fields, or a booking form (name, email, phone, or a step-by-step form such as 1 Contact, 2 Schedule). The test stops there: nothing is sent or booked.",
         severity: "medium",
         by: "rules",
       });
     }
     const nav = comps.find((c) => c.kind === "nav");
-    const items = String(nav?.meta?.items ?? "")
-      .split("\n")
-      .map((l) => l.split("|"))
-      .filter((x) => x.length === 2 && x[0] && x[1])
-      .slice(0, 5);
-    if (nav && items.length >= 2 && first("menu")) {
+    // Round 9: every top-level entry, drop-down parents (Services) and the site's own subdomains (Demo Panel) too.
+    const entries = menuEntries(String(nav?.meta?.items ?? ""));
+    const items = entries.filter((x) => x.kind !== "dropdown").slice(0, 7).map((x) => [x.text, x.href] as [string, string]);
+    const drops = entries.filter((x) => x.kind === "dropdown").slice(0, 3);
+    if (nav && items.length + drops.length >= 2 && items.length >= 1 && first("menu")) {
       out.push({
         id: id("main-menu"),
         kind: "main-menu",
-        title: `Use the main menu: ${items.map((x) => x[0]).join(", ")}`,
-        why: "The menu is how visitors find their way. Each menu link should open its page, and the menu should work on a phone too.",
+        title: `Use the main menu: ${entries.map((x) => x.text).join(", ")}`,
+        why: "The menu is how visitors find their way. Each menu link should open its page, each drop-down should open, and the menu should work on a phone too.",
         url: p.url,
         steps: [
           ...items.flatMap(([text, href]): Action[] => [
@@ -487,6 +493,13 @@ export function planCases(input: PlanInput): TestCase[] {
             { do: "page-ok" },
             { do: "open", url: p.url },
           ]),
+          ...drops.flatMap((dd): Action[] => [
+            { do: "click", target: `css=:is(header nav, nav, [role=navigation]) :is(button, a, [role=button], [aria-haspopup], [aria-expanded]):has-text("${dd.text.replace(/"/g, "")}"):visible`, label: `the drop-down "${dd.text}"` },
+            { do: "wait", ms: 800 },
+            ...(dd.child ? [{ do: "menu-has", text: dd.child } as Action] : []),
+            { do: "screenshot", label: `the "${dd.text}" drop-down open` },
+            { do: "open", url: p.url },
+          ]),
           { do: "phone" },
           { do: "click", target: "@menu" },
           // Round 6 (Lucky): wait for the menu's animation, take the picture of the open menu, then
@@ -494,7 +507,7 @@ export function planCases(input: PlanInput): TestCase[] {
           { do: "screenshot", label: "menu open on a phone" },
           { do: "menu-has", text: items[0][0] },
         ],
-        expected: "Every menu link opens its page without an error, and on a phone the menu opens and shows its links.",
+        expected: "Every menu link opens its page without an error, each drop-down opens and shows its items, and on a phone the menu opens and shows its links.",
         severity: "high",
         by: "rules",
       });
@@ -534,7 +547,57 @@ const has = (texts: string[], re: RegExp) => texts.some((t) => re.test(t));
 const FAILED_RE = /went wrong|error|failed|could not|couldn't|unable|try again|problem/i;
 const slowMs = (tc: TestCase) => tc.steps.reduce((ms, s) => (s.do === "slow-server" ? s.ms : ms), 0);
 
+/**
+ * Round 9: after the session ended, the next screen did not ask to sign in. An error or a blank
+ * screen is a bug; anything else may be what the page already loaded, so a person checks. Pure.
+ */
+export function sessionVerdict(d: Pick<RunData, "finalText" | "finalUrl" | "pageErrors">, error: string): Verdict {
+  const text = d.finalText.replace(/\s+/g, " ").trim();
+  if (/session (has )?(expired|timed out|ended)|please (log|sign) ?in again|you have been (logged|signed) out/i.test(text)) return { status: "passed", actual: `After the session ended, the next screen said so: "${(/[^.]*(session|log|sign)[^.]*\./i.exec(text)?.[0] ?? text).slice(0, 140).trim()}".` };
+  if (text.length < 15) return { status: "failed", actual: `After the session ended, the next click left a blank screen at ${d.finalUrl}: the user is not told to sign in again.`, severity: "low" };
+  if (/something went wrong|an error occurred|internal server error|\b500\b|unexpected error|exception/i.test(text.slice(0, 2000)) || d.pageErrors.length) return { status: "failed", actual: `After the session ended, the next click showed an error instead of the sign-in page${d.pageErrors.length ? ` (the browser's error log: ${d.pageErrors[0].slice(0, 160)})` : ` ("${(/[^.]*(went wrong|error|exception|500)[^.]*/i.exec(text)?.[0] ?? "").trim().slice(0, 140)}")`}.`, severity: "low" };
+  return { status: "blocked", actual: `Needs manual check: after the session ended (cookies and saved sign-in data cleared), the next screen did not ask to sign in (${error.replace(/^Needs manual check: /, "").replace(/^Signed out, /, "")}). It may show what the page had already loaded. Check by hand that a timed-out session goes to the sign-in page.` };
+}
+
+/** Round 9: the contact form after one made-up server error, and a second press of Send. Pure. */
+export function retryFormVerdict(d: Pick<RunData, "simulated" | "stopped" | "messages" | "seen" | "during" | "finalText">, failedStep: { text: string; error?: string } | undefined, bare: string): Verdict {
+  // A classic form opens a new page when it sends: after the server's error page the visitor goes Back.
+  if (d.simulated && failedStep && /Send button/i.test(failedStep.error ?? "") && /500 Internal Server Error/.test(d.finalText)) return { status: "skipped", actual: "Not needed: the form opens a new page when it sends, so after a server error the visitor sees the server's error page and goes Back to send again (the Back test covers that)." };
+  if (!d.simulated) return { status: "skipped", actual: "Not checked: nothing was sent to the site's own server (the form sends to another service, or works in the browser), so there was no server error to recover from." };
+  if (failedStep && /stayed disabled|disabled until/i.test(failedStep.error ?? "")) return { status: "failed", actual: `After the server error, the visitor cannot press Send again (${bare}): they must reload the page and type everything again.`, severity: "low" };
+  if (failedStep) return { status: "blocked", actual: `Could not test: ${failedStep.text.replace(/^./, (c) => c.toLowerCase())}: ${bare}` };
+  const said = [...(d.seen ?? []), ...d.messages].find((m) => FAILED_RE.test(m) && !NETWORK_NOISE.test(m));
+  if (d.stopped.length) return { status: "passed", actual: `The first send failed (a server error made up in the browser)${said ? ` and the page said "${said.slice(0, 120)}"` : " (the page showed no message about it)"}; pressing Send again sent it again (stopped by test mode: nothing reached the site).` };
+  return { status: "blocked", actual: "Needs manual check: after the server error, pressing Send again started no new send the test could see. Check by hand that a visitor can try again after an error." };
+}
+
 /** Decides whether a case passed, from what happened, the way a tester would read the screen. */
+/** The menu's top-level entries from the page ("words|address|kind|first item" lines). Pure, for tests. */
+export function menuEntries(raw: string): { text: string; href: string; kind: "link" | "subdomain" | "dropdown"; child?: string }[] {
+  return raw
+    .split("\n")
+    .map((l) => l.split("|"))
+    .filter((x) => x.length >= 2 && x[0] && x[1])
+    .map(([text, href, kind, child]) => ({ text, href, kind: kind === "dropdown" ? ("dropdown" as const) : kind === "subdomain" ? ("subdomain" as const) : ("link" as const), ...(child ? { child } : {}) }));
+}
+
+/**
+ * Round 9 (Lucky: "After the click, the page showed a form (name, email, phone). Accept a form or date
+ * and time fields as booking opened. Do not require a calendar"): what the page showed that counts as
+ * booking opened, in words, or undefined. Pure, for tests.
+ */
+export function bookingOpened(c: RunData["controls"]): string | undefined {
+  if (!c) return undefined;
+  const contact = c.contact ?? [];
+  const names = contact.map((k) => (k === "phone" ? "phone" : k)).join(", ");
+  const types = c.meetingTypes?.length ? ` with ${c.meetingTypes.join(", ")}` : "";
+  const button = c.timeButton ? ` and a "${c.timeButton}" button` : "";
+  if (c.wizard) return `A step-by-step booking form opened (${c.wizard})${types}${contact.length ? `, ${names}` : ""}${button}.`;
+  if (c.timeButton && (contact.length || c.meetingTypes?.length)) return `A booking form opened${types}${contact.length ? `, ${names}` : ""}${button}.`;
+  if (contact.length >= 2) return `A booking form opened${c.dialog ? " in a panel" : ""}, with ${names} fields${types}${button}.`;
+  return undefined;
+}
+
 export function judge(tc: TestCase, d: RunData): Verdict {
   const failedStep = d.steps.find((s) => !s.ok);
   const outputsBad = d.outputs.flatMap((o) => o.checks.filter((c) => !c.ok).map((c) => c.text));
@@ -545,6 +608,8 @@ export function judge(tc: TestCase, d: RunData): Verdict {
 
   // Round 7: a combination the form does not need (the field is not marked required): skipped.
   if (failedStep && /^Skip: /.test(failedStep.error ?? "")) return { status: "skipped", actual: `Not needed: ${(failedStep.error ?? "").slice(6)}.` };
+  // Round 9: after the session ended, what the next screen showed (before the general "Needs manual check").
+  if (tc.kind === "session-timeout" && failedStep && /asks to sign in/i.test(failedStep.text)) return sessionVerdict(d, failedStep.error ?? "");
   // A button that is disabled until something is chosen (a page, a file) was not pressed: that is
   // the test's own order of steps, not a bug. Said as "could not test", never as a failure.
   const bare = (failedStep?.error ?? "").replace(/^Could not test: /i, "");
@@ -571,11 +636,18 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       const c = d.controls;
       if (c && (c.bookingFrame || c.dateTime >= 1 || c.calendar))
         return { status: "passed", actual: c.bookingFrame ? `A booking calendar opened on the same page (${c.bookingFrame.replace(/^https?:\/\//, "").split("/")[0]}). Nothing was booked.` : `A meeting panel opened on the same page, with ${c.dateTime ? "date and time fields" : "a calendar"} to choose. Nothing was booked.` };
-      return { status: "failed", actual: `The booking link opened ${d.finalUrl}, but no calendar, panel or times to choose showed.`, severity: "medium" };
+      // Round 9 (Lucky): a booking form or a step-by-step booking form counts as "booking opened".
+      const booked = bookingOpened(c);
+      if (booked) return { status: "passed", actual: `${booked} Nothing was filled in, sent or booked.` };
+      // Nothing recognised: a bug only when the click changed nothing at all (same page, no panel).
+      const samePage = d.finalUrl.split("#")[0] === tc.url.split("#")[0];
+      if (!samePage || c?.dialog)
+        return { status: "blocked", actual: `Needs manual check: the booking link opened ${c?.dialog ? "a panel" : d.finalUrl}, but the test did not recognise a calendar, a booking form or times to choose in it. Look at the picture.` };
+      return { status: "failed", actual: `The booking link was clicked, but nothing opened: the same page stayed, with no calendar, booking form or panel.`, severity: "medium" };
     }
     case "main-menu":
       if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}` };
-      return { status: "passed", actual: `Every menu link opened its page, and the menu opened on a phone (${d.steps.filter((s) => s.text.startsWith("Check the page opened")).length} pages checked).` };
+      return { status: "passed", actual: `Every menu link opened its page${d.steps.some((s) => /drop-down/.test(s.text)) ? ", each drop-down opened" : ""}, and the menu opened on a phone (${d.steps.filter((s) => s.text.startsWith("Check the page opened")).length} pages checked).` };
     case "upload-convert":
       if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}.${d.pageErrors.length ? ` The page also had a JavaScript error: ${d.pageErrors[0]}` : ""}` };
       if (outputsBad.length) return { status: "failed", actual: `A file came back, but: ${outputsBad.join("; ")}.` };
@@ -656,6 +728,7 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       return { status: "passed", actual: `The server answered ${Math.round(slowMs(tc) / 1000)} s late; while it waited the page showed ${busy.slice(0, 2).join(" and ")}, and then the file came back and checked out.` };
     }
     case "retry-after-error": {
+      if (tc.id === "retry-form") return retryFormVerdict(d, failedStep, bare);
       // Round 8 (Lucky: "test the retry option"): the first send fails (500), the next works.
       if (!d.simulated) return { status: "skipped", actual: "Not applicable: the tool works in your browser; nothing was sent to the site's server, so there was no server error to recover from." };
       if (failedStep && /stayed disabled|not find/i.test(failedStep.error ?? "")) return { status: "failed", actual: `After the server error, the visitor cannot try again: ${bare}. They must reload the page and add the files again.`, severity: "low" };
@@ -665,6 +738,39 @@ export function judge(tc: TestCase, d: RunData): Verdict {
         const said = [...(d.seen ?? []), ...(d.during ?? [])].find((m) => FAILED_RE.test(m));
         return { status: "passed", actual: `The first try failed with a server error${said ? ` and the page said "${said.slice(0, 120)}"` : " (the page showed no message about it)"}; pressing again worked and the file came back and checked out.` };
       }
+    }
+    case "form-timeout": {
+      if (failedStep) return { status: "blocked", actual: `Could not test: ${bare}` };
+      if (!d.slowed) return { status: "skipped", actual: stoppedSend ? `Not checked: the form sends to another service (${d.stopped[0].replace(/ — .*$/, "")}), not the site's own server.` : "Not checked: nothing was sent to the site's own server (the form sends in a way the test cannot see)." };
+      if (has(d.messages, SUCCESS) || /thank(s| you) for (contacting|your (message|enquiry|inquiry))|message (has been |was )?sent/i.test(d.finalText)) return { status: "failed", actual: "The server had not answered yet (the test held the answer for 25 s), but the page already said thank you: if the send then fails, the visitor never knows.", severity: "low" };
+      if (d.busy?.length) return { status: "passed", actual: `While the server had not answered, the page showed it was sending: ${d.busy.slice(0, 2).join(" and ")}, and no thank-you.` };
+      return { status: "blocked", actual: "Needs manual check: while the server had not answered (the test held it for 25 s), the test saw no sign the form was sending (no greyed-out button, \"Sending…\" or spinner). A visitor may press Send again or leave. Check by hand on a slow connection." };
+    }
+    case "refresh-after-submit": {
+      if (failedStep) return { status: "blocked", actual: `Could not test: ${bare}` };
+      const sends = (d.sends ?? []).length - (d.resent ?? []).length;
+      if (sends <= 0) return { status: "blocked", actual: "Needs manual check: no send to the site's own server was seen (the form may send to another service, or in a way the test cannot see). Send the form by hand, press F5 and check only one message arrives." };
+      // A classic form (the whole page is sent): the answer was made up in the test browser, so it
+      // cannot show whether the real site redirects after sending. A browser always offers to send a
+      // made-up page again on F5, so "sent again" here would be a false alarm.
+      if (d.docSend && d.simulated) return { status: "blocked", actual: "Needs manual check: this is a classic form (the whole page is sent), and in test mode the site's answer is made up in the test browser, so the test cannot see whether your site redirects after sending (Post/Redirect/Get). Send the form once by hand, press F5 on the thank-you page, and check the browser does not offer to send it again." };
+      if (d.resent?.length) return { status: "failed", actual: `Refreshing the page after sending sent the form again (${d.resent[0].replace(/^(\w+) https?:\/\/[^/]+/, "$1 ")}): a visitor who presses F5 on the thank-you page sends the same enquiry twice. After a send, redirect to a thank-you address (Post/Redirect/Get). (Test mode: the answers were made up in the browser, nothing reached the site.)`, severity: "low" };
+      return { status: "passed", actual: `After sending, refreshing the page did not send the form again (${d.afterNav?.url ?? d.finalUrl}).` };
+    }
+    case "back-after-submit": {
+      if (failedStep) return { status: "blocked", actual: `Could not test: ${bare}` };
+      if (!(d.sends ?? []).length) return { status: "blocked", actual: "Needs manual check: no send to the site's own server was seen. Send the form by hand, press Back and check the page comes back without a warning." };
+      if (!d.docSend) return { status: "skipped", actual: "Not needed: the form sends without leaving the page, so Back would leave the page itself." };
+      const nav = d.afterNav;
+      if (nav && (/confirm form resubmission|ERR_CACHE_MISS|document expired|webpage has expired/i.test(`${nav.text} ${nav.error ?? ""}`) || /^chrome-error:/.test(nav.url))) return { status: "failed", actual: `Going Back after sending showed the browser's "Confirm Form Resubmission" page (${nav.error ?? nav.url}) instead of the form. After a send, redirect to a thank-you address (Post/Redirect/Get).`, severity: "low" };
+      if (d.resent?.length) return { status: "failed", actual: `Going Back after sending sent the form again (${d.resent[0].replace(/^(\w+) https?:\/\/[^/]+/, "$1 ")}).`, severity: "low" };
+      if (nav?.error) return { status: "blocked", actual: `Could not test: ${nav.error}` };
+      if (nav && nav.status >= 400) return { status: "failed", actual: `Going Back after sending showed an error (HTTP ${nav.status}) at ${nav.url}.`, severity: "low" };
+      return { status: "passed", actual: `After sending, Back returned to ${nav?.url ?? d.finalUrl} without a warning, and nothing was sent again.` };
+    }
+    case "session-timeout": {
+      if (failedStep) return { status: "blocked", actual: `Could not test: ${failedStep.text.replace(/^./, (c) => c.toLowerCase())}: ${bare}` };
+      return { status: "passed", actual: `After the session ended, the next click (${d.steps.find((s) => /link in the app/.test(s.text))?.text.replace(/^Click a link in the app's menu.*$/, "a menu link") ?? "a menu link"}) took the user to the sign-in page (${d.finalUrl}).` };
     }
     case "double-submit": {
       // Round 8 (Lucky: race conditions): the button pressed twice quickly.
@@ -717,12 +823,26 @@ export function judge(tc: TestCase, d: RunData): Verdict {
     case "signup-validation":
     case "contact-validation":
     case "form-combos":
+    case "form-formats":
     case "forgot-password":
-    case "newsletter":
+    case "newsletter": {
       if (failedStep) return { status: "blocked", actual: `Could not fill the form: ${failedStep.error}` };
-      if (has(d.messages, REFUSE) || d.messages.some((m) => /:/.test(m))) return { status: "passed", actual: `The form refused it: "${d.messages[0]}".` };
-      if (stoppedSend) return { status: "failed", actual: `The form tried to send the bad details without any warning in the browser (safe mode stopped it: ${d.stopped[0]}).`, severity: tc.kind === "contact-validation" ? "medium" : "low" };
+      // Round 9: the form's own words (the red text under each field, the banner), never the
+      // browser's "Failed to fetch" when the test stopped the send.
+      const real = d.messages.filter((m) => !NETWORK_NOISE.test(m));
+      const fieldMsgs = real.filter((m) => /^[^:]{1,40}: /.test(m));
+      const refusal = real.find((m) => REFUSE.test(m)) ?? fieldMsgs[0];
+      if (refusal) {
+        const banner = real.find((m) => m !== refusal && !fieldMsgs.includes(m) && REFUSE.test(m));
+        return { status: "passed", actual: `The form refused it: "${refusal}"${fieldMsgs.length > 1 ? ` (and ${fieldMsgs.slice(1, 3).map((m) => `"${m}"`).join(", ")})` : ""}${banner ? `, with the message "${banner.slice(0, 160)}"` : ""}.` };
+      }
+      // Lucky: "If a request was sent, the form did not refuse it. Show Needs manual check, and add a
+      // note: no validation message appeared before sending." Test mode stopped the send, so the
+      // site's server never answered: it may still check the details itself.
+      if (stoppedSend)
+        return { status: "blocked", actual: `Needs manual check: blocked by test mode. The form sent the details (the test stopped the request in the browser: ${d.stopped[0].replace(/ — .*$/, "")}), so the site's server never answered. Note: no validation message appeared before sending.${d.messages.some((m) => NETWORK_NOISE.test(m)) ? ` The page then said "${d.messages.find((m) => NETWORK_NOISE.test(m))}", which is the browser's own message for the stopped request, not the form's.` : ""} Check by hand that the server refuses it, or run on a test copy with "Send forms" on.` };
       return { status: "failed", actual: "Nothing showed what was wrong.", severity: "low" };
+    }
     case "contact-spam": {
       if (failedStep) return { status: "blocked", actual: `Could not test: ${failedStep.error}` };
       const said = d.messages.find((m) => SPAM_BLOCK.test(m) || REFUSE.test(m));
@@ -738,9 +858,10 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       if (spam) return { status: "blocked", actual: `Could not test (blocked by spam filter): the form refused a realistic enquiry with "${spam}". Ask the site owner to allow the test email address, or check the form by hand.` };
       if (tc.testMode) {
         if (crashed) return { status: "failed", actual: `Pressing Send gave a JavaScript error: ${d.pageErrors[0]}`, severity: "high" };
-        const refused = d.messages.find((m) => REFUSE.test(m) || /:/.test(m));
+        const refused = d.messages.find((m) => !NETWORK_NOISE.test(m) && (REFUSE.test(m) || /:/.test(m)));
+        if (refused && /verif(y|ied|ication)|confirm your e-?mail|otp|one.time code/i.test(refused)) return { status: "blocked", actual: `Could not test (email verification needed): the form says "${refused}". It needs a code from the inbox before it can be sent. Turn on the test mailbox for a test copy, or check it by hand.` };
         if (refused && !stoppedSend) return { status: "failed", actual: `The form refused real-looking details: "${refused}".`, severity: "high" };
-        if (stoppedSend) return { status: "passed", actual: `Test mode: the form took the details and sent them (${d.stopped[0].replace(/ — .*$/, "")}); the request was stopped in the browser, so no enquiry reached the site.` };
+        if (stoppedSend) return { status: "passed", actual: `Test mode: the form took the details and tried to send them; the request was blocked by test mode (${d.stopped[0].replace(/ — .*$/, "")}), so no enquiry reached the site and its thank-you message was not checked.` };
         if (has(said, SUCCESS)) return { status: "passed", actual: "Test mode: a thank-you message showed." };
         return { status: "blocked", actual: "Could not test: pressing Send showed nothing and sent nothing the test could see (the form may send in a way the test cannot watch)." };
       }

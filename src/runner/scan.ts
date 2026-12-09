@@ -29,6 +29,7 @@ import { recheckSpeed } from "../agents/web/speed.js";
 import { bugPictures } from "../agents/web/shot.js";
 import { confirmAlone, recheckSevere } from "./recheck.js";
 import { couldNotAct, gateSevere, splitManual, toManual } from "../manual-checks.js";
+import { reconcileConsole } from "../agents/web/console-clean.js";
 import { addressAllowed, controlScope, globMatch, NETWORKS, type RunControl } from "../control.js";
 
 export { isCrawlable, normaliseUrl } from "./urls.js";
@@ -1191,7 +1192,25 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
     findings.push(...(await Promise.all(siteAgents.filter((a) => !last(a)).map(runSite))).flat());
     for (const agent of siteAgents.filter(last)) findings.push(...(await runSite(agent)));
     // Check twice: the slowest pages are measured again alone (16 pages at once slows a site down).
-    if (!opts.signal?.aborted) await recheckSpeed(context, findings, parallel, log, undefined, { pageSpeed: control.pageSpeed }).catch((e) => log(`Speed re-check skipped: ${(e as Error).message}`));
+    // Round 9 (Lucky: "Check that our own helpers do not add errors"): the start page's console errors
+    // against a clean load of it without the test's helpers.
+    if (site.cleanConsole) {
+      const { moved, added } = reconcileConsole(findings, site.cleanConsole, (f, why, steps) => toManual(f, "needs-confirmation", why, steps));
+      for (const f of added) findings.push({ ...f, agent: "web.console-clean" });
+      if (moved || added.length) log(`Console errors: ${moved} seen only with the test's own helpers (to check by hand), ${added.length ? `${added.length} CSP block${added.length === 1 ? "" : "s"} seen only on the clean load added` : "nothing added"}`);
+    }
+    // Round 9: each run is a clean first load in a fresh browser (empty cache, a normal Chrome name,
+    // no blocking rules of ours); a signed-in test keeps its sign-in so the same pages open.
+    const keepSignIn = opts.login ? await context.storageState().catch(() => undefined) : undefined;
+    const cleanContext = () =>
+      browser.newContext({
+        viewport: control.desktop ?? DESKTOP,
+        userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+        ...(control.locale ? { locale: control.locale } : {}),
+        ...(control.headers ? { extraHTTPHeaders: control.headers } : {}),
+        ...(keepSignIn ? { storageState: keepSignIn } : {}),
+      });
+    if (!opts.signal?.aborted) await recheckSpeed(context, findings, parallel, log, undefined, { pageSpeed: control.pageSpeed, cleanContext }).catch((e) => log(`Speed re-check skipped: ${(e as Error).message}`));
   } finally {
     stopCalls?.();
     opts.signal?.removeEventListener("abort", stop);

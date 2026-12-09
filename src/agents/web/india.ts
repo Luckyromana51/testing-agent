@@ -4,7 +4,7 @@ import type { Finding, Severity } from "../../types.js";
 import type { PageAgent, SiteAgent, SiteContext } from "../types.js";
 import { toManual } from "../../manual-checks.js";
 import { getText } from "./geo.js";
-import { openCarefully } from "./open-check.js";
+import { openCarefully, textInBrowser } from "./open-check.js";
 
 /**
  * India pack: the Digital Personal Data Protection Act 2023 with the DPDP Rules 2025 (notified
@@ -34,11 +34,20 @@ export function linksOf(html: string, base: string): [string, string][] {
 }
 
 /** What a DPDP privacy notice must tell people (Section 5 of the Act and Rule 3), with how to recognise it. */
-export const DPDP_ITEMS: { id: string; what: string; sign: RegExp; severity: Severity; ref: string }[] = [
+export const DPDP_ITEMS: { id: string; what: string; sign: RegExp; severity: Severity; ref: string; looksFor?: string }[] = [
   { id: "purpose", what: "what personal data is collected and the purpose of each", sign: /\b(purpose|we (collect|use) (your|the following)|personal (data|information) (we|that we) (collect|process))/i, severity: "medium", ref: "Section 5(1)(i), Rule 3(b)" },
   { id: "withdraw", what: "how to withdraw consent, as easily as it was given", sign: /\bwithdraw(al)?\b[^.]{0,80}\bconsent|\bconsent\b[^.]{0,80}\bwithdraw/i, severity: "high", ref: "Section 6(4), Rule 3(c)(i)" },
   { id: "rights", what: "the rights to access, correct, update and erase personal data", sign: /\b(erase|erasure|delete your (data|information|account)|correction|right to (access|correct|update))/i, severity: "medium", ref: "Sections 11 to 13, Rule 3(c)(ii)" },
-  { id: "grievance", what: "a grievance officer or Data Protection Officer with contact details", sign: /\b(grievance (officer|redressal)|data protection officer|\bDPO\b|nodal officer)/i, severity: "high", ref: "Section 8(10), Rule 9 and Rule 14" },
+  // Round 9 (Lucky: the page has a "Privacy questions and grievances" section with a Grievance Officer
+  // contact): any spacing between the words, and a grievances section that gives an email or phone.
+  {
+    id: "grievance",
+    what: "a grievance officer or Data Protection Officer with contact details",
+    sign: /\b(grievance[\s-]+(officer|redressal|contact)|data[\s-]+protection[\s-]+officer|DPO|nodal[\s-]+officer|privacy[\s-]+officer)\b|\bgrievances?\b[^]{0,300}?(@|\bemail\b|\be-mail\b|\bphone\b|\+?\d[\d ()-]{7,}\d)/i,
+    severity: "high",
+    ref: "Section 8(10), Rule 9 and Rule 14",
+    looksFor: '"Grievance Officer", "Grievance redressal", "Data Protection Officer", "DPO", "Nodal officer", or a "grievances" section with an email or phone number',
+  },
   { id: "board", what: "the right to complain to the Data Protection Board of India", sign: /data protection board/i, severity: "medium", ref: "Section 5(1)(iii), Rule 3(c)(iii)" },
   { id: "nominate", what: "the right to nominate someone to act after death or incapacity", sign: /\bnominat(e|ion)\b/i, severity: "low", ref: "Section 14" },
   { id: "retention", what: "how long data is kept and when it is erased", sign: /\b(retain|retention|kept for|store (it|your data) for|delete(d)? after)\b/i, severity: "low", ref: "Section 8(7), Rule 8 (erasure after 3 years for large platforms)" },
@@ -113,7 +122,17 @@ async function dpdpFindings({ browser, origin, pages, log }: SiteContext): Promi
       );
     }
     if (text) {
-      const missing = missingDpdpItems(text);
+      // Round 9: an item not in the page's HTML is looked for again in the page as a browser shows it
+      // (sections built by JavaScript, closed accordions). Only items missing from both are reported.
+      let missing = missingDpdpItems(text);
+      let looked = `the page's HTML (${text.split(/\s+/).length} words)`;
+      if (missing.length) {
+        const shown = await textInBrowser(browser, privacyUrl);
+        if (shown) {
+          missing = missing.filter((m) => !m.sign.test(shown));
+          looked += ` and the page as a browser shows it, closed sections included (${shown.split(/\s+/).length} words)`;
+        }
+      }
       for (const m of missing) {
         add(
           `dpdp:notice-no-${m.id}`,
@@ -121,11 +140,11 @@ async function dpdpFindings({ browser, origin, pages, log }: SiteContext): Promi
           `Privacy notice does not explain ${m.what}`,
           `India's DPDP Act needs the notice to tell people ${m.what} (${m.ref}). Add a short, plain-language section on it.`,
           privacyUrl,
-          undefined,
+          `Not found (looked in ${privacyUrl}: ${looked})\nLooked for: ${m.looksFor ?? m.what}`,
           {
             steps: [`Open the privacy notice: ${privacyUrl}`, `Read it from top to bottom, looking for ${m.what}`, "It is not there"],
             expected: `The privacy notice explains ${m.what}.`,
-            actual: `The privacy notice does not explain ${m.what}.`,
+            actual: `The privacy notice does not explain ${m.what}. Looked in ${privacyUrl} (${looked}).`,
           },
         );
       }

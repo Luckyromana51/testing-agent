@@ -8,7 +8,8 @@ import { MANUAL_LABEL } from "./manual-checks.js";
 import { plainSummary, topFixes } from "./priority.js";
 import { groupFindings } from "./group.js";
 import { rulesOfGroup, type SiteSnapshot } from "./history.js";
-import type { Category, Issue, Run } from "./types.js";
+import { DECISION_WORD, releaseSummary, type ReleaseSummary } from "./release.js";
+import type { Category, Issue, Run, TestPlan } from "./types.js";
 import { wcagReport } from "./wcag.js";
 
 /**
@@ -38,8 +39,12 @@ export const cut = (s: string, n: number) => {
     if (next.length > n) break;
     out = next;
   }
-  return out ? out.trim() : `${s.slice(0, n).replace(/\s+\S*$/, "").replace(/[\s,;:(]+$/, "")}…`;
+  // Round 9 (Lucky: "'…' cut-offs in the CSP, DNS and privacy fixes"): never a sentence cut in the
+  // middle. At least the whole first sentence is shown.
+  return out ? out.trim() : (s.split(/(?<=[.!?])\s+/)[0] ?? s).trim();
 };
+/** The overview table has no room for a long hash: the bug card has it in full. */
+const noHash = (s: string) => s.replace(/'?(sha(256|384|512)|nonce)-[A-Za-z0-9+/=]{16,}'?/g, "the hash shown in the bug card");
 const firstOf = (s: string) => {
   const m = /^(.{20,260}?[.!?])(\s|$)/.exec(s);
   return m ? m[1] : s;
@@ -56,6 +61,20 @@ export interface ReportOptions {
   issues?: Issue[];
   /** Where the test's pictures are, to put each bug's screenshot in the report. */
   artifactsDir?: string;
+  /** Round 9: the project's test plan, for the release summary's risks. */
+  plan?: TestPlan;
+}
+
+/** Round 9 (Lucky: "a release summary with coverage, not tested and why, risks, and a Go / No-go recommendation"). */
+export function releaseSection(s: ReleaseSummary): string {
+  const COV = { tested: "✓ Tested", partly: "Partly", "not-tested": "Not tested" } as const;
+  const cov = s.coverage.map((c) => `<tr><td>${esc(c.area)}</td><td class="st ${c.status === "tested" ? "passes" : c.status === "partly" ? "partial" : "not-tested"}">${COV[c.status]}</td><td>${esc(cut(c.detail, 200))}</td></tr>`).join("");
+  const nt = s.notTested.map((n) => `<li><b>${esc(n.what)}</b>: ${esc(cut(n.why, 200))}</li>`).join("");
+  const risks = s.risks.map((x) => `<tr><td>${esc(x.risk)}</td><td><span class="sev ${x.level}">${SEV_WORD[x.level]}</span></td><td>${esc(cut(x.status, 200))}</td></tr>`).join("");
+  return `<section class="release ${s.decision}"><h2>Release summary: <span class="decision">${DECISION_WORD[s.decision]}</span></h2><p><b>${esc(s.headline)}</b> This is a recommendation; the owner decides.</p><ul>${s.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+<details open><summary><b>Coverage</b></summary><table><tr><th>Area</th><th>Result</th><th>Detail</th></tr>${cov}</table></details>
+${nt ? `<details><summary><b>Not tested and why (${s.notTested.length})</b></summary><ul>${nt}</ul></details>` : ""}
+${risks ? `<details open><summary><b>Risks</b></summary><table><tr><th>Risk</th><th>Level</th><th>Status</th></tr>${risks}</table></details>` : ""}</section>`;
 }
 
 /** A picture as a data: address (the report fetches nothing), when it is small enough. */
@@ -91,13 +110,14 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e3e7ed;
 .mini-ea{font-size:11.5px;margin:3px 0}.mini-ea span{display:block}.parts{margin:6px 0;font-size:11.5px}.parts th{font-size:10px}
 .tag.still{border-color:#64748b;color:#475569}.tag.env{border-color:#7c3aed;color:#6d28d9}
 .capline{background:#fff7ed;border:1px solid #fdba74;border-radius:6px;padding:6px 10px}
+.release{border:2px solid #cbd5e1;border-radius:8px;padding:4px 14px 10px;margin:12px 0}.release.go{border-color:#16a34a}.release.go-with-risks{border-color:#d97706}.release.no-go{border-color:#dc2626}.release .decision{padding:2px 10px;border-radius:6px;color:#fff;background:#64748b}.release.go .decision{background:#16a34a}.release.go-with-risks .decision{background:#d97706}.release.no-go .decision{background:#dc2626}.release details{margin:6px 0}.release summary{cursor:pointer}
 .signin-failed{background:#fef2f2;border:2px solid #dc2626;color:#7f1d1d;border-radius:6px;padding:8px 12px;margin:8px 0}
 .shot{max-width:100%;max-height:180px;border:1px solid #e3e7ed;border-radius:4px;margin-top:6px}.shot.phone{max-height:300px;max-width:150px}
 .partlist{margin:4px 0 4px 16px;padding:0;font-size:11.5px}.raw{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:10.5px;white-space:pre-wrap;word-break:break-all;background:#f6f8fa;border-radius:4px;padding:6px 8px;margin:4px 0}
 .trend{display:flex;align-items:center;gap:8px;font-size:11.5px;color:#3c4654;margin:4px 0}.minor td{padding:4px 6px}.minor .one{font-size:11.5px;color:#3c4654}
 .small-box{border:1px dashed #cbd2db;border-radius:8px;padding:8px 12px;font-size:11.5px;color:#3c4654}.ranline{margin:0 0 4px;font-size:12.5px;color:#1f2733}.small-box ul{margin:4px 0 0 16px;padding:0}
-.st.fails{color:#dc2626;font-weight:700}.st.passes{color:#16a34a}.st.manual{color:#5f6b7a}.st.not-tested{color:#ca8a04}
-.page{page-break-before:always}tr{page-break-inside:avoid}footer{margin-top:30px;color:#5f6b7a;font-size:11px;border-top:1px solid #e3e7ed;padding-top:8px}
+.st.fails{color:#dc2626;font-weight:700}.st.passes{color:#16a34a}.st.manual{color:#5f6b7a}.st.not-tested{color:#ca8a04}.st.partial{color:#d97706}
+.bugid{white-space:nowrap}.bug,td{overflow-wrap:anywhere}.taskshot{margin:10px 0 16px;page-break-inside:avoid}.taskshot figcaption{font-size:12px;margin-top:4px}.page{page-break-before:always}tr{page-break-inside:avoid}footer{margin-top:30px;color:#5f6b7a;font-size:11px;border-top:1px solid #e3e7ed;padding-top:8px}
 @media (max-width:640px){body{padding:16px}.sevs{grid-template-columns:repeat(2,1fr)}.ea,.ea.three{grid-template-columns:1fr}header{flex-direction:column;align-items:flex-start;gap:8px}}
 `;
 
@@ -126,7 +146,7 @@ function bugBlock(b: Bug, dir?: string, picture = true): string {
   const pic = picture ? inline(dir, b.screenshot) : null;
   const caption = b.screenshotKind === "bug" ? `Picture of the bug (${VIEW_WORD[b.view ?? "desktop"]}), the problem outlined in red` : `The page where it was found (${VIEW_WORD[b.view ?? "desktop"]})`;
   const showFound = b.found && !b.measured && !b.parts && !b.actual.includes(b.found.split("\n")[0]);
-  return `<div class="bug ${b.severity}"><div><span class="sev ${b.severity}">${SEV_WORD[b.severity]}</span> <b>${esc(b.title)}</b>${tags(b)} <span class="muted">${esc(b.id)}</span></div>
+  return `<div class="bug ${b.severity}"><div><span class="sev ${b.severity}">${SEV_WORD[b.severity]}</span> <b>${esc(b.title)}</b>${tags(b)} <span class="muted bugid">${esc(b.id)}</span></div>
 <p class="muted"><b>Where:</b> ${pageLinks(b.pages)}</p>
 <p>${esc(b.why)}</p>
 <b>Steps to see it</b><ol>${b.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>
@@ -275,7 +295,7 @@ export function reportHtml(run: Run, projectName: string, brand = process.env.RE
   const minorRows = minor
     .map(
       (b) =>
-        `<tr><td><span class="sev ${b.severity}">${SEV_WORD[b.severity]}</span></td><td><b>${esc(b.title)}</b>${tags(b)} <span class="muted">${esc(b.id)}</span><div class="one"><b>Should be:</b> ${esc(cut(b.expected, 160))}${b.measured ? ` <b>Measured:</b> ${esc(cut(b.measured, 90))}` : ""}</div><div class="one"><b>Fix:</b> ${esc(cut(firstOf(b.fix), 200))}</div></td><td>${b.pages.length}</td><td>${b.effort === "minutes" ? "under 30 min" : b.effort === "hours" ? "a few hours" : "days"}</td></tr>`,
+        `<tr><td><span class="sev ${b.severity}">${SEV_WORD[b.severity]}</span></td><td><b>${esc(b.title)}</b>${tags(b)} <span class="muted bugid">${esc(b.id)}</span><div class="one"><b>Should be:</b> ${esc(cut(b.expected, 160))}${b.measured ? ` <b>Measured:</b> ${esc(cut(b.measured, 90))}` : ""}</div><div class="one"><b>Fix:</b> ${esc(noHash(firstOf(b.fix)))}</div></td><td>${b.pages.length}</td><td>${b.effort === "minutes" ? "under 30 min" : b.effort === "hours" ? "a few hours" : "days"}</td></tr>`,
     )
     .join("");
   const tester = (r.tools ?? []).find((t) => t.id === "ai-tester");
@@ -287,6 +307,14 @@ export function reportHtml(run: Run, projectName: string, brand = process.env.RE
     .slice(0, 12)
     .map((t) => `<tr><td>${esc(t.title)}</td><td class="st ${t.status === "failed" ? "fails" : t.status === "passed" ? "passes" : "not-tested"}">${taskWord(t)}</td><td>${t.steps}</td><td>${esc(cut(t.checked, 180))}</td></tr>`)
     .join("");
+  // Round 9 (Lucky: "Add a picture of each failed task to the main report").
+  const failedShots = tasks
+    .filter((t) => t.status === "failed")
+    .slice(0, 8)
+    .map((t) => ({ t, pic: inline(opts.artifactsDir, t.screenshot) }))
+    .filter((x) => x.pic)
+    .map(({ t, pic }) => `<figure class="taskshot"><img class="shot" src="${pic}" alt="${esc(t.title)}"><figcaption><b>✗ ${esc(t.title)}</b><br><span class="muted">${esc(cut(t.checked, 240))}</span></figcaption></figure>`)
+    .join("");
   const trend = scoreTrend(earlier, shown.overall);
   const loaded = r.findings.filter((f) => f.underLoad && f.severity === "info").length;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(projectName)} test report</title>
@@ -297,6 +325,7 @@ ${r.signIn && !r.signIn.ok ? `<div class="signin-failed"><b>Sign-in failed: sign
 <div class="scores">${scoreCards}</div>
 ${trend}
 ${capLine}
+${releaseSection(releaseSummary(r, bugs, opts.plan))}
 <p class="muted"><b>How the score works:</b> each area starts at 100. Every distinct bug takes points off once, whatever the number of pages it is on: Critical 25, High 10, Medium 4, Low 1, from half for one page up to the full amount when it is on every page. The overall score is the average of the areas that could be tested, and a verified Critical bug (re-tested, high confidence) caps it at 69. Results that depend on the test machine are shown but not counted.${partial.size ? ` "Partial" means some checks of that area should have run but could not (see "What was not tested"); optional connections never make a score partial.` : ""}</p>
 <h2>Bugs found</h2>
 <div class="sevs">${(["critical", "high", "medium", "low"] as const).map((s) => `<div class="sevbox ${s}"><b>${count[s]}</b>${SEV_WORD[s]}</div>`).join("")}</div>
@@ -309,7 +338,7 @@ ${fixed.length ? `<p class="muted"><b>Fixed since the last test (${fixed.length}
 <h2>What was not tested</h2>
 ${notTestedBox(r)}
 ${loaded ? `<p class="muted">${loaded} speed reading${loaded === 1 ? " was" : "s were"} taken while many pages loaded at once. ${loaded === 1 ? "It is" : "They are"} in the appendix for information only: the score and the severities use the pages measured on their own (3 runs each, the middle value).</p>` : ""}
-${taskRows ? `<h2>Tested like a human: the AI tester's tasks</h2><p class="muted">What the AI tester did on the site, like a visitor would. Each step has a picture in the appendix and in the online report.</p><table><tr><th>Task</th><th>Result</th><th>Steps</th><th>What was checked</th></tr>${taskRows}</table>${tasks.length > 12 ? `<p class="muted">And ${tasks.length - 12} more tasks in the online report.</p>` : ""}` : ""}
+${taskRows ? `<h2>Tested like a human: the AI tester's tasks</h2><p class="muted">What the AI tester did on the site, like a visitor would. Each step has a picture in the appendix and in the online report.</p><table><tr><th>Task</th><th>Result</th><th>Steps</th><th>What was checked</th></tr>${taskRows}</table>${tasks.length > 12 ? `<p class="muted">And ${tasks.length - 12} more tasks in the online report.</p>` : ""}${failedShots ? `<h3>Pictures of the failed tasks</h3><p class="muted">The screen at the step that failed.</p>${failedShots}` : ""}` : ""}
 <section><h2>Critical and High bugs</h2>${major.length ? major.map((b) => bugBlock(b, opts.artifactsDir)).join("") : "<p>No Critical or High bugs. 🎉</p>"}</section>
 <h2>Medium and Low bugs</h2>${minorRows ? `<p class="muted">"Quick win" means it usually takes under 30 minutes to fix. The full card of each bug (steps to see it, expected and actual, the raw tool output) is in the appendix.</p><table class="minor"><tr><th>Severity</th><th>Bug, what it should be and how to fix it</th><th>Pages</th><th>Effort</th></tr>${minorRows}</table>` : "<p>No Medium or Low bugs.</p>"}
 ${manualSection(r, opts.artifactsDir)}

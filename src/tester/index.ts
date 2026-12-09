@@ -1,8 +1,10 @@
-import { copyFile, mkdir } from "node:fs/promises";
+import { copyFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { chromium, type Browser } from "playwright";
 import type { Finding } from "../types.js";
 import type { Login, RoleLogin } from "../types.js";
+import { crmSuite } from "./crm-suite.js";
+import { decide, screenJudge } from "./decide.js";
 import { explore } from "./discover.js";
 import { exploreGoal } from "./explorer.js";
 import { autoGoals, createEditDelete, emailCases, forgotLinkCase, formErrorCases, plainResult, requirementCases, roleAccessCases, settleRequirement, signedInCases, signedOnly, signInFresh } from "./features.js";
@@ -65,6 +67,8 @@ export interface TesterOptions {
   testCopy?: boolean;
   /** Round 7: the owner's requirements, one per line, turned into tasks with expected results. */
   requirements?: string;
+  /** Round 9: the goals came from the project's test plan (its journeys and risks). */
+  goalsFromPlan?: boolean;
   /** Round 7: the exploratory agent runs by default (its own goals when none are given). Off: false. */
   explore?: boolean;
 }
@@ -152,8 +156,12 @@ function toResult(tc: TestCase, d: RunData, verdict: ReturnType<typeof judge>, t
     ms: d.ms,
     ...(d.stopped.length ? { note: `Safe mode stopped: ${d.stopped.slice(0, 3).join("; ")}` } : {}),
     ...(verdict.status === "failed" && secondMethod(d, failures) ? { confirmedBy: secondMethod(d, failures) } : {}),
+    ...(tc.kind === "double-submit" && d.second && !/did not reach/.test(d.second) && verdict.status !== "blocked" ? { pressedTwice: true } : {}),
   };
 }
+
+/** Round 9: products that get the CRM suite on a test copy. */
+const CRM_LIKE = new Set(["crm", "saas", "webapp"]);
 
 /** Round 8: fewer real steps than this, and an exploratory goal is "Needs manual check", never Passed. */
 const MIN_EXPLORE_STEPS = 2;
@@ -206,6 +214,19 @@ async function runGoal(tc: TestCase, o: TesterOptions, ctx: { browser: Browser; 
     return { ...base, expected: tc.expected, actual: `Needs manual check: the exploratory agent took only ${real} real step${real === 1 ? "" : "s"} (${why}), too few to call this goal tested.${fell}`, status: "blocked", severity: tc.severity, failures: 0, confidence: "low" };
   }
   const did = exploredSummary(r.actions, real);
+  // Round 9 (Lucky: "your own screenshot judge (rules first, a model later) behind one decide() function").
+  const lastShot = [...r.steps].reverse().find((s) => s.screenshot)?.screenshot;
+  const shot = !rules && o.brain.vision && lastShot ? await readFile(path.join(o.artifactsDir, lastShot)).catch(() => undefined) : undefined;
+  const dec = await decide({ goal: tc.goal ?? tc.title, expected: tc.expected, ...(r.screen ? { screen: r.screen } : {}), said: failures ? "failed" : r.verdict }, { ...(rules ? {} : { brain: o.brain }), ...(shot ? { shot } : {}) });
+  const judged = dec.why ? `Judged by ${dec.by === "model" ? "the AI model, looking at the last screenshot" : "GLV's rules"}: ${dec.why}` : undefined;
+  if (!failures && dec.verdict !== "passed" && dec.verdict !== "undecided") {
+    const proven = dec.by === "rules" && dec.verdict === "failed" && r.screen ? screenJudge(r.screen)?.verdict === "failed" : false;
+    if (proven) {
+      return { ...base, expected: tc.expected, actual: `${dec.why} It happened after: ${did}.${fell}`, status: "failed", severity: "medium", failures: 1, confidence: "medium", confirmedBy: "The screen shows an error page, and the server's own HTTP status says so too", ...(judged ? { note: judged } : {}) };
+    }
+    const why = dec.verdict === "failed" ? (dec.by === "model" ? `Needs manual check: the AI model says the goal was not met (${dec.why}). A model's judgement alone is never reported as a bug.` : `Needs manual check: ${dec.why}`) : dec.why;
+    return { ...base, expected: tc.expected, actual: `${why} Explored: ${did}.${fell}`, status: "blocked", severity: tc.severity, failures: 0, confidence: "low", ...(judged ? { note: judged } : {}) };
+  }
   const how = rules || r.brainError ? `GLV's rules explored it${rules ? " (no AI model was set up, so the goal's own words were not followed)" : ""}` : `Explored ${r.steps.length} step(s)`;
   return {
     ...base,
@@ -216,7 +237,7 @@ async function runGoal(tc: TestCase, o: TesterOptions, ctx: { browser: Browser; 
     failures,
     confidence: failures >= 3 ? "high" : failures === 2 ? "medium" : "low",
     ...(failures >= 3 && objective ? { confirmedBy: `Seen 3 of 3 times (found while exploring, then replayed ${tries - 1} times, each alone in a fresh browser), and ${five ? `the network log shows the server error (${five.split(" ")[0]})` : r.pageErrors.length ? "the browser's own error log shows the error" : "the file's own bytes show the problem"}` } : {}),
-    ...(r.stopped.length ? { note: `Safe mode stopped: ${r.stopped.slice(0, 3).join("; ")}` } : {}),
+    ...(r.stopped.length ? { note: `Safe mode stopped: ${r.stopped.slice(0, 3).join("; ")}` } : judged && !failures ? { note: judged } : {}),
   };
 }
 
@@ -336,7 +357,7 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
       // A case that adds files to a tool may upload them (round 8: the error cases of a tool too).
       const kindMode = MODE[tc.kind] ?? "none";
       const mode = tc.testMode ? "none" : kindMode === "none" && tc.steps.some((x) => x.do === "upload") ? "uploads" : kindMode;
-      const runOpts = { browser, artifactsDir: o.artifactsDir, mode, log: o.log, signal: o.signal, ...(tc.signedIn && state ? { storageState: state as string } : {}) };
+      const runOpts = { browser, artifactsDir: o.artifactsDir, mode, log: o.log, signal: o.signal, ...(o.mailUrl ? { mailUrl: o.mailUrl } : {}), ...(tc.signedIn && state ? { storageState: state as string } : {}) };
       const first = await runCase(tc, runOpts);
       let verdict = judge(tc, first);
       let tries = 1;
@@ -379,9 +400,17 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
         const crud = await createEditDelete({ browser, state, pages: inside, artifactsDir: o.artifactsDir, log: o.log, signal: o.signal });
         if (crud.result) cases.push(crud.result);
         leftovers.push(...crud.leftovers);
+        // Round 9 (Lucky: "a CRM suite, in test copy mode with clean-up").
+        if (CRM_LIKE.has(o.product ?? "")) {
+          o.log("AI tester: test copy: CRM suite (duplicates, search, export, pipeline, notes, emails, field rules, dashboard, privacy, bulk), then clean up");
+          const crm = await crmSuite({ browser, state, pages: inside, artifactsDir: o.artifactsDir, log: o.log, signal: o.signal, ...(o.mailUrl ? { mailUrl: o.mailUrl } : {}) });
+          cases.push(...crm.results);
+          leftovers.push(...crm.leftovers);
+        }
       } else if (inside.some((p) => p.components.some((c) => c.kind === "add-record"))) {
         const p = inside.find((x) => x.components.some((c) => c.kind === "add-record"))!;
         cases.push(plainResult({ id: "crud", kind: "create-edit-delete", title: "Create, edit and delete a record", why: `${p.url} can add records.`, url: p.url, steps: [], expected: "A new record is saved, changed and deleted.", severity: "high", by: "rules" }, "skipped", 'Not run: it changes data. Turn on "This is a test copy" (a test server or a copy of the site) to run it; the test cleans up after itself.'));
+        if (CRM_LIKE.has(o.product ?? "")) cases.push(plainResult({ id: "crm-suite", kind: "crm-duplicates", title: "CRM suite: duplicates, search, import and export, pipeline, bulk actions, notes, emails, field rules, dashboard, privacy", why: `${p.url} can add records.`, url: p.url, steps: [], expected: "Each CRM feature works on a test copy, and the test cleans up after itself.", severity: "medium", by: "rules" }, "skipped", 'Not run: it adds, changes and deletes records. Turn on "This is a test copy" (a test server or a copy of the CRM) to run it.'));
       }
     }
     const mail = await emailCases({ browser, site, mailUrl: o.mailUrl, username: web?.username ?? o.login?.username, allowed: testCopy || Boolean(o.sendForms), testCopy, log: o.log, signal: o.signal, artifactsDir: o.artifactsDir });
@@ -417,7 +446,7 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
       ...(changes ? { changes } : {}),
       safeMode: !sendForms,
       notes,
-      ...(goals.length ? { goalsBy: given ? ("you" as const) : ("tool" as const) } : {}),
+      ...(goals.length ? { goalsBy: given ? (o.goalsFromPlan ? ("plan" as const) : ("you" as const)) : ("tool" as const) } : {}),
       ...(testCopy ? { testCopy } : {}),
       ...(leftovers.length ? { leftovers } : {}),
       ...(signInState ? { signIn: signInState } : {}),

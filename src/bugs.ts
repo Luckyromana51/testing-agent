@@ -114,7 +114,8 @@ function positive(title: string): string | undefined {
   t = t.replace(/\bdoesn't\b/gi, "does not").replace(/\bdon't\b/gi, "do not").replace(/\bisn't\b/gi, "is not").replace(/\baren't\b/gi, "are not").replace(/\bcan't\b/gi, "cannot").replace(/\bwon't\b/gi, "will not");
   // A rule stated as a requirement ("Buttons must have discernible text") is already the expected result.
   if (/\b(must|should|needs? to)\b/i.test(t)) return `${t.charAt(0).toUpperCase()}${t.slice(1)}${/[.!?]$/.test(t) ? "" : "."}`;
-  const cap = (x: string) => `${x.charAt(0).toUpperCase()}${x.slice(1)}`;
+  // Round 9 (Lucky: "Demo.glvinfotechsolutions.com…"): a host name, address or code keeps its own letters.
+  const cap = (x: string) => (/^([a-z0-9-]+\.)+[a-z]{2,}\b|^\/|^[a-z]+:\/\//.test(x) ? x : `${x.charAt(0).toUpperCase()}${x.slice(1)}`);
   const third = (v: string) => (/[^aeiou]y$/i.test(v) ? `${v.slice(0, -1)}ies` : /(s|sh|ch|x|z|o)$/i.test(v) ? `${v}es` : `${v}s`);
   const noun = (x: string) => (/s$/i.test(x.split(/\s+/).pop() ?? "") && !/(ss|us|is)$/i.test(x) ? "are" : "is");
   const early: [RegExp, (m: RegExpExecArray) => string][] = [
@@ -129,6 +130,8 @@ function positive(title: string): string | undefined {
     [/^(.*?)\b(leads?|goes|go|points?)\s+nowhere\b(.*)$/i, (m) => `${m[1]}${/s$/i.test(m[1].trim()) ? "lead" : "leads"} to a working page${m[3]}`],
     [/^(.*?)\b(is|are) not (\w+) or (\w+)$/i, (m) => `${m[1]}${m[2]} ${m[3]}, not ${m[4]}`],
     [/^(.*?)\b(is|are) missing\s+(.+)$/i, (m) => `${m[1]}${m[2] === "is" ? "has" : "have"} ${m[3]}`],
+    // Round 9 (Lucky: "No the phone number differs…"): "X differs between pages" -> "X is the same on every page".
+    [/^(.+?)\s(differs?|varies|vary|changes?|is different|are different)\s+(between|across|on)\s+(.+)$/i, (m) => `${m[1]} ${/s$/i.test(m[1].split(/\s+/).pop() ?? "") && !/(ss|us|is)$/i.test(m[1]) ? "are" : "is"} the same ${/pages?$/i.test(m[4]) ? "on every page" : `across ${m[4]}`}`],
     [/^(.*?)\b(has|have) no\s(\w+)(.*)$/i, (m) => (/\b(is|are|was|were|has|have|can|cannot|may|does|do)\b/i.test(m[1]) ? "" : `${m[1]}${m[2]} ${/s$|^(text|data|content|information|access|support|alt)$/i.test(m[3]) ? "" : /^([aeiou]|h\d)/i.test(m[3]) ? "an " : "a "}${m[3]}${m[4]}`)],
   ];
   for (const [re, make] of early) {
@@ -167,14 +170,15 @@ function positive(title: string): string | undefined {
     [SINGULAR, (m) => (SMALL_END.test(m[1]) ? "" : `${m[1]} does not ${m[2] && m[2] !== "still" ? `${m[2]} ` : ""}${m[3]}${/^carr$/i.test(m[3]) ? "y" : ""}${m[5]}`)],
     [new RegExp(`^(${VERB})(e?s)\\b(.*)$`, "i"), (m) => `It does not ${m[1].toLowerCase()}${m[3]}`],
     // A name, not a sentence ("Spelling mistakes on the page"): the page has none of it.
-    [/^(?!.*\b(?:is|are|has|have|can|may|does|do)\b)(.+)$/i, (m) => (HAS_VERB.test(m[1]) ? "" : `No ${m[1].charAt(0).toLowerCase()}${m[1].slice(1)}`)],
+    // Not for a sentence that starts with "The", "A" or "This" (Lucky: "No the phone number differs…").
+    [/^(?!.*\b(?:is|are|has|have|can|may|does|do)\b)(.+)$/i, (m) => (HAS_VERB.test(m[1]) || /^(the|a|an|this|these|those|its?|your|our)\s/i.test(m[1]) ? "" : `No ${m[1].charAt(0).toLowerCase()}${m[1].slice(1)}`)],
   ];
   for (const [re, make] of rules) {
     const m = re.exec(t);
     if (m) {
       const out = make(m).replace(/\s{2,}/g, " ").replace(/\s+([,.])/g, "$1").trim();
       if (!out) continue;
-      return `${out.charAt(0).toUpperCase()}${out.slice(1)}${/[.!?]$/.test(out) ? "" : "."}`;
+      return `${cap(out)}${/[.!?]$/.test(out) ? "" : "."}`;
     }
   }
   return undefined;
@@ -247,17 +251,20 @@ function speedOf(items: Finding[]): { headline?: string; value: string; alone: b
   const loaded = items.filter((f) => !f.measure?.alone);
   const sp = spread(loaded);
   const under = loaded.some((f) => f.underLoad);
+  // Round 9 (Lucky: "Show the LCP element and the value, for example img.glv-particle-poster, 2.9 s").
+  const withEl = [...alone, ...loaded].find((f) => f.lcpElement);
+  const elNote = withEl ? ` Main content element: ${withEl.lcpElement} on ${where(withEl.pageUrl)}.` : "";
   if (alone.length) {
     // The layout jump score (CLS) is a number, not seconds.
     const unit = (n: number) => (alone[0].measure!.unit === "cls" ? n.toFixed(2) : secs(n));
     const m = median(alone.map((f) => f.measure!.median));
     const runs = alone.slice(0, 3).map((f) => `${where(f.pageUrl)}: ${f.measure!.values.map(unit).join(", ")}`).join("; ");
     const extra = loaded.length ? ` During the main test ${under ? "(many pages loading at once, measured under load) " : ""}the other ${loaded.length} page${loaded.length === 1 ? "" : "s"} took ${sp ? `typical ${sp.typical}, worst ${sp.worst}` : NUM_UNIT.exec(loaded[0].title)?.[0] ?? "longer"}.` : "";
-    return { headline: unit(m), value: `${unit(m)} (the median of 3 runs, one page at a time: ${runs}).${extra}`, alone: true };
+    return { headline: unit(m), value: `${unit(m)} (the median of 3 runs, one page at a time: ${runs}).${extra}${elNote}`, alone: true };
   }
-  if (sp) return { headline: `typical ${sp.typical}, worst ${sp.worst}`, value: `typical ${sp.typical}, worst ${sp.worst} on ${items.length} pages${under ? " (measured under load: many pages were loading at once)" : ""}.`, alone: false };
+  if (sp) return { headline: `typical ${sp.typical}, worst ${sp.worst}`, value: `typical ${sp.typical}, worst ${sp.worst} on ${items.length} pages${under ? " (measured under load: many pages were loading at once)" : ""}.${elNote}`, alone: false };
   const one = NUM_UNIT.exec(items[0].title)?.[0];
-  return one ? { headline: one, value: `${one}${under ? " (measured under load)" : ""}.`, alone: false } : null;
+  return one ? { headline: one, value: `${one}${under ? " (measured under load)" : ""}.${elNote}`, alone: false } : null;
 }
 
 export interface BugPart {
@@ -316,6 +323,11 @@ export interface Bug {
   change?: BugChange;
   /** How many tests in a row (this one included) the bug has been open, when more than one. */
   openRuns?: number;
+  /**
+   * Round 9 (Lucky: "demo.glvinfotechsolutions.com is a public gallery of 32 demos. Add a 'Mark as
+   * intended public' button"): an open host that the owner may have made public on purpose.
+   */
+  maybePublic?: boolean;
 }
 
 export const CATEGORY_NAME: Record<Category, string> = {
@@ -564,6 +576,7 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
     quickWin: fix.effort === "minutes",
     confidence: rep.confidence,
     ...(g.items.every(isEnvDependent) ? { envDependent: true } : {}),
+    ...(/^surface:exposed-non-production$|demo-host|exposed-host|open-host/.test(rep.rule) ? { maybePublic: true } : {}),
     ...(speed && !speed.alone && g.items.some((x) => x.underLoad) ? { underLoad: true } : {}),
     change: ch,
     ...(age && age > 1 ? { openRuns: age } : {}),

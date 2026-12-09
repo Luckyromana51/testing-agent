@@ -1,4 +1,4 @@
-import { useState, type InputHTMLAttributes, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type HTMLAttributes, type InputHTMLAttributes, type ReactNode } from "react";
 import type { Fix } from "../../src/fixes.ts";
 import type { IssueStatus, ProductType, Severity } from "../../src/types.ts";
 import { scoreTone, STATUS_LABEL } from "./lib.ts";
@@ -187,5 +187,70 @@ export function PasswordInput(props: Omit<InputHTMLAttributes<HTMLInputElement>,
         </svg>
       </button>
     </span>
+  );
+}
+
+/**
+ * Round 9 (Lucky: "the border is cut off, and the tabs are not scrolling"): a row of tabs that
+ * scrolls sideways when it is wider than the page. The line under the tabs runs the full width of
+ * the bar, arrows show when there are more tabs to one side, a mouse wheel scrolls it, and the
+ * active tab is scrolled into view.
+ */
+export function TabBar({ children, className = "", barClassName = "", ...rest }: HTMLAttributes<HTMLDivElement> & { barClassName?: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState({ left: false, right: false });
+  const measure = useCallback(() => {
+    const el = box.current;
+    if (!el) return;
+    setMore({ left: el.scrollLeft > 2, right: el.scrollLeft + el.clientWidth < el.scrollWidth - 2 });
+  }, []);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    measure();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    ro?.observe(el);
+    // A vertical mouse wheel scrolls the tabs sideways while they overflow.
+    const wheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      el.scrollLeft += e.deltaY;
+      e.preventDefault();
+    };
+    el.addEventListener("wheel", wheel, { passive: false });
+    return () => {
+      ro?.disconnect();
+      el.removeEventListener("wheel", wheel);
+    };
+  }, [measure]);
+  // Bring the active tab into view when it changes (a click, or a page that opens on a later tab),
+  // and leave the scroll alone otherwise.
+  const shown = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const el = box.current;
+    const active = el?.querySelector<HTMLElement>("button.active, [aria-selected='true']");
+    if (!el || !active || active === shown.current) return;
+    shown.current = active;
+    const l = active.offsetLeft - el.offsetLeft;
+    if (l < el.scrollLeft) el.scrollLeft = Math.max(0, l - 24);
+    else if (l + active.offsetWidth > el.scrollLeft + el.clientWidth) el.scrollLeft = l + active.offsetWidth - el.clientWidth + 24;
+    measure();
+  });
+  const step = (dir: 1 | -1) => box.current?.scrollBy({ left: dir * Math.max(160, (box.current?.clientWidth ?? 400) * 0.6), behavior: "smooth" });
+  return (
+    <div className={`tabbar ${barClassName} ${more.left ? "more-left" : ""} ${more.right ? "more-right" : ""}`}>
+      {more.left && (
+        <button type="button" className="tabbar-arrow left" aria-label="Show earlier tabs" onClick={() => step(-1)}>
+          ‹
+        </button>
+      )}
+      <div ref={box} className={`tabs ${className}`} onScroll={measure} {...rest}>
+        {children}
+      </div>
+      {more.right && (
+        <button type="button" className="tabbar-arrow right" aria-label="Show more tabs" onClick={() => step(1)}>
+          ›
+        </button>
+      )}
+    </div>
   );
 }

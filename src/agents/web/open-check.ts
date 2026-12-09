@@ -31,7 +31,8 @@ const text = (html: string) =>
   html
     .replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<noscript[\s\S]*?<\/noscript>/gi, " ")
     .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/g, " ")
+    .replace(/&nbsp;|&#160;|&#xa0;/gi, " ")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
     .replace(/&amp;/g, "&")
     .replace(/\s+/g, " ")
     .trim();
@@ -56,6 +57,25 @@ async function inBrowser(context: BrowserContext, url: string, timeout: number):
     return { status: res?.status() ?? 0, text: body };
   } catch (e) {
     return { error: firstLine(e) };
+  } finally {
+    await page.close().catch(() => {});
+  }
+}
+
+/**
+ * Round 9 (Lucky: "Privacy notice has no grievance officer", but the page has one): the page's text
+ * as a browser shows it, plus the text of closed sections (accordions, tabs) that are in the page but
+ * not shown. For checks that look for words on a page built by JavaScript.
+ */
+export async function textInBrowser(context: BrowserContext, url: string, timeout = 30_000): Promise<string> {
+  const page = await context.newPage();
+  try {
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout });
+    await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => {});
+    const t = (await page.evaluate("document.body ? document.body.innerText + ' ' + document.body.textContent : ''").catch(() => "")) as string;
+    return t.replace(/\s+/g, " ").trim();
+  } catch {
+    return "";
   } finally {
     await page.close().catch(() => {});
   }

@@ -5,6 +5,7 @@ import { registrableDomain } from "../agents/web/domain.js";
 import { isOwnBlock } from "../infra-noise.js";
 import type { Severity } from "../types.js";
 import type { Brain } from "./llm.js";
+import { SCREEN_JS, type Screen } from "./decide.js";
 import { checkOutput } from "./outputs.js";
 import { guard, NEVER_CLICK, type WriteMode } from "./safety.js";
 import { getReady, MESSAGES_JS } from "./tool-steps.js";
@@ -88,6 +89,8 @@ export interface ExploreResult {
   /** Round 8: what the page said at the end (alerts, error and status text), and the network log (HAR). */
   messages?: string[];
   har?: string;
+  /** Round 9: the screen at the end, for decide() (the screenshot judge). */
+  screen?: Screen;
 }
 
 export interface ExploreGoalOptions {
@@ -314,6 +317,12 @@ Pick ONE next action. Report a bug only when the screen proves it. A button mark
   } catch (e) {
     r.steps.push({ n: r.steps.length + 1, text: `Open ${o.url}`, ok: false, ms: 0, error: (e as Error).message.split("\n")[0] });
   } finally {
+    // Round 9: the screen at the end, for the screenshot judge. A spinner gets up to 6 s to finish first.
+    for (let k = 0; k < 4; k++) {
+      r.screen = ((await page.evaluate(SCREEN_JS).catch(() => undefined)) as Screen | undefined) ?? r.screen;
+      if (!r.screen?.spinner) break;
+      await page.waitForTimeout(2000).catch(() => {});
+    }
     r.messages = ((await page.evaluate(MESSAGES_JS).catch(() => [])) as string[]).slice(0, 8);
     await context.close().catch(() => {});
     r.har = har;

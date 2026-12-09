@@ -93,6 +93,12 @@ export interface SiteState {
   rum?: RumSummary;
   /** Pages where the dark-pattern check saw a countdown (the fake-timer check opens them again). */
   timerPages?: string[];
+  /**
+   * Round 9: the console messages of a clean load of the start page (a fresh browser, none of the
+   * test's own helpers), before and after accepting the cookie banner. Errors the main test saw on
+   * that page but the clean load did not are checked again by a person (they may be the test's own).
+   */
+  cleanConsole?: { url: string; before: string[]; after: string[]; accepted: string; beforeCsp?: { text: string; source: string; line?: number; column?: number }[] };
 }
 
 /** One app call with its answer, kept in memory while the test runs. */

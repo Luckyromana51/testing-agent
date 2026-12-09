@@ -44,6 +44,22 @@ const FLOW_KINDS: CaseKind[] = [
   "double-submit",
   "cart-quantity",
   "cart-coupon",
+  // Round 9: state tests and the CRM suite.
+  "form-timeout",
+  "refresh-after-submit",
+  "back-after-submit",
+  "session-timeout",
+  "crm-duplicates",
+  "crm-search",
+  "crm-export",
+  "crm-import",
+  "crm-pipeline",
+  "crm-bulk",
+  "crm-notes",
+  "crm-notify",
+  "crm-field-rules",
+  "crm-dashboard",
+  "crm-privacy",
 ];
 
 const steps = (cs: CaseResult[]) => cs.reduce((n, c) => n + c.steps.length, 0);
@@ -88,8 +104,20 @@ function rowOf(type: string, cs: CaseResult[], none: { status: TypeProof["status
 const POSITIVE: CaseKind[] = ["upload-convert", "upload-several", "login", "logout", "contact-submit", "newsletter", "search", "filters-sort", "pagination", "cart-checkout", "cookie-banner", "chat-widget", "modal", "book-meeting", "main-menu", "open-record", "create-edit-delete", "forgot-password", "email-arrives"];
 const NEGATIVE: CaseKind[] = ["upload-wrong-type", "upload-nothing", "login-wrong-password", "signup-validation", "contact-validation", "contact-spam", "search-nothing", "form-formats", "form-combos", "signed-out-blocked", "role-access", "forgot-password-link", "cart-quantity", "cart-coupon"];
 /** The critical paths: the site's main task of each kind, the first thing to check after a release. */
-const SMOKE: CaseKind[] = ["main-menu", "upload-convert", "login", "cart-checkout", "contact-submit", "search", "open-record"];
-const ERRORS: CaseKind[] = ["form-offline", "form-server-error", "slow-server", "retry-after-error"];
+export const SMOKE: CaseKind[] = ["main-menu", "upload-convert", "login", "cart-checkout", "contact-submit", "search", "open-record"];
+const ERRORS: CaseKind[] = ["form-offline", "form-server-error", "slow-server", "retry-after-error", "form-timeout"];
+/** Round 9 (Lucky: "refresh or back after submit, session timeout"): what happens to state after a send. */
+const STATE: CaseKind[] = ["refresh-after-submit", "back-after-submit", "session-timeout", "double-submit"];
+const CRM: CaseKind[] = ["crm-duplicates", "crm-search", "crm-export", "crm-import", "crm-pipeline", "crm-bulk", "crm-notes", "crm-notify", "crm-field-rules", "crm-dashboard", "crm-privacy"];
+
+/** A pairwise form task: two or more wrong fields at once, one of them a wrong value typed in (not only empty fields). Pure, for tests. */
+export function isRealPairwise(c: Pick<CaseResult, "id" | "title">): boolean {
+  if (!/^pair\d/.test(c.id)) return false;
+  const inner = /\(([^)]*)\)\s*$/.exec(c.title)?.[1] ?? "";
+  const parts = inner.split(/,\s*/);
+  const wrong = parts.filter((p) => !/filled in$/.test(p));
+  return wrong.length >= 2 && wrong.some((p) => /"/.test(p));
+}
 
 function typeRows(cs: CaseResult[], report: TesterReport): TypeProof[] {
   const of = (kinds: CaseKind[]) => cs.filter((c) => kinds.includes(c.kind));
@@ -100,9 +128,15 @@ function typeRows(cs: CaseResult[], report: TesterReport): TypeProof[] {
     ["Smoke testing", smoke],
     ["Exploratory testing", of(["ai-goal"])],
     ["Error handling (pages and tools)", of(ERRORS)],
-    ["Race conditions", of(["double-submit"])],
+    // Round 9 (Lucky: "Pairwise: Passed and Race conditions: Passed come from empty-field and
+    // no-internet tests. Map only real tests"): a double press that really happened, and form
+    // combinations with two wrong fields at once (one of them a wrong value typed in), that ran.
+    ["Race conditions", cs.filter((c) => c.kind === "double-submit" && c.pressedTwice)],
     ["Business logic (stores)", of(["cart-quantity", "cart-coupon"])],
-    ["Pairwise / combinatorial for forms", cs.filter((c) => c.kind === "form-combos" && /^pair\d/.test(c.id))],
+    ["State tests (refresh, Back, session timeout, double send)", of(STATE).filter((c) => c.kind !== "double-submit" || c.pressedTwice)],
+    ["CRM suite (test copy, cleaned up)", of(CRM)],
+    ["Test data per field type", cs.filter((c) => c.kind === "form-formats" || (c.kind === "form-combos" && isRealPairwise(c)))],
+    ["Pairwise / combinatorial for forms", cs.filter((c) => c.kind === "form-combos" && isRealPairwise(c) && c.status !== "blocked")],
   ];
   const out = groups.filter(([, g]) => g.some((c) => c.status !== "skipped")).map(([type, g]) => rowOf(type, g, { status: "not-applicable", why: "" }));
   // Regression: the tasks that failed in the last AI test, done again.
@@ -157,12 +191,14 @@ export function proofOf(report: TesterReport): { types: TypeProof[]; tasks: Tool
   ];
   const tasks: ToolTask[] = cs.map((c) => ({
     title: c.title,
+    kind: c.kind,
     status: c.status,
     ...(c.status === "blocked" && /^Needs manual check/i.test(c.actual) ? { manual: true } : {}),
     steps: c.steps.length,
     checked: c.actual,
     ...((): { screenshot?: string } => {
-      const s = [...c.steps].reverse().find((x) => x.screenshot)?.screenshot;
+      // Round 9: a failed task shows the picture of the step that failed.
+      const s = (c.status === "failed" ? c.steps.find((x) => !x.ok && x.screenshot)?.screenshot : undefined) ?? [...c.steps].reverse().find((x) => x.screenshot)?.screenshot;
       return s ? { screenshot: s } : {};
     })(),
   }));

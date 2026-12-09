@@ -7,6 +7,7 @@ import type { Login, RoleLogin } from "../types.js";
 import { COMPONENTS_JS } from "./discover.js";
 import { ENQUIRY, fileKey, planCases, REFUSE, SUCCESS, toolSteps, toolTask } from "./flows.js";
 import { pairwise } from "../tools/pairwise.js";
+import { badValues } from "./test-data.js";
 import { guard, NEVER_CLICK } from "./safety.js";
 import type { FileSet } from "./testfiles.js";
 import type { Action, CaseKind, CaseResult, Component, PageInfo, SiteMap, StepRecord, TestCase } from "./types.js";
@@ -127,6 +128,23 @@ export function signedInCases(signed: SiteMap, pub: SiteMap, o: { sendForms: boo
         signedIn: true,
       });
     }
+  }
+  // Round 9 (Lucky: "session timeout"): signed in, the session ends, and the next click must go to
+  // the sign-in page, not an error, a blank screen or a page that silently stops working.
+  const first = only[0];
+  if (first) {
+    out.push({
+      id: "session-timeout",
+      kind: "session-timeout",
+      title: `Session ends while using ${new URL(first.url).pathname}${new URL(first.url).hash}: the next click asks to sign in`,
+      why: "Sessions time out while people work. The next click must take them to the sign-in page (and ideally back afterwards), not show an error, a blank screen, or a page that stops working without saying why.",
+      url: first.url,
+      steps: [{ do: "page-ok" }, { do: "expire-session" }, { do: "app-link" }, { do: "wait", ms: 2500 }, { do: "needs-login", heading: first.heading }],
+      expected: "After the session ends, the next click shows the sign-in page.",
+      severity: "medium",
+      by: "rules",
+      signedIn: true,
+    });
   }
   // Signed out, the signed-in pages must ask for the sign-in.
   for (const p of only.slice(0, 3)) {
@@ -281,7 +299,7 @@ export async function roleAccessCases(o: { browser: Browser; roles: RoleLogin[];
 
 // ---------------------------------------------------------------- 13 + 14. Create, edit, delete on a test copy
 
-const FILL_JS = `(function (marker) {
+export const FILL_JS = `(function (marker, email) {
   function shown(el) { var r = el.getBoundingClientRect(); var s = getComputedStyle(el); return r.width > 1 && r.height > 1 && s.visibility !== "hidden" && s.display !== "none"; }
   var scope = document.querySelector("[role=dialog]:not([hidden]), dialog[open], .modal.show") || document;
   var forms = Array.prototype.slice.call(scope.querySelectorAll("form")).filter(shown);
@@ -298,7 +316,7 @@ const FILL_JS = `(function (marker) {
     if (t === "select") { if (el.options.length > 1 && !el.value) { el.value = el.options[1].value; } el.dispatchEvent(new Event("change", { bubbles: true })); filled++; continue; }
     if (t === "checkbox" || t === "radio") { if (el.required && !el.checked) { el.click(); filled++; } continue; }
     if (el.value) continue;
-    if (t === "email" || /mail/.test(name)) v = "glv-test@example.com";
+    if (t === "email" || /mail/.test(name)) v = email || "glv-test@example.com";
     else if (t === "tel" || /phone|mobile/.test(name)) v = "9876543210";
     else if (t === "number" || /amount|qty|quantity|price|count/.test(name)) v = "1";
     else if (t === "date") v = "2026-12-31";
@@ -317,17 +335,17 @@ const FILL_JS = `(function (marker) {
   return filled;
 })`;
 
-async function settle(page: Page, ms = 1200): Promise<void> {
+export async function settle(page: Page, ms = 1200): Promise<void> {
   await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
   await page.waitForTimeout(ms);
 }
 
-async function bodyText(page: Page): Promise<string> {
+export async function bodyText(page: Page): Promise<string> {
   return ((await page.evaluate("document.body ? document.body.innerText : ''").catch(() => "")) as string).replace(/\s+/g, " ");
 }
 
 /** Presses the save button of the form the test filled. */
-async function save(page: Page): Promise<boolean> {
+export async function save(page: Page): Promise<boolean> {
   const form = page.locator("[data-glv-form]").first();
   const btn = form.locator('button[type=submit], input[type=submit], button:text-matches("save|create|add|submit|update|done", "i")').filter({ visible: true }).first();
   if ((await btn.count().catch(() => 0)) > 0) return btn.click({ timeout: 8000 }).then(() => true, () => false);
@@ -337,7 +355,7 @@ async function save(page: Page): Promise<boolean> {
 }
 
 /** The record's row (or card) on the list page, and a control in it with these words. */
-async function rowControl(page: Page, marker: string, words: RegExp): Promise<boolean> {
+export async function rowControl(page: Page, marker: string, words: RegExp): Promise<boolean> {
   const row = page.locator("tr, [role=row], li, .card, [class*=item i]").filter({ hasText: marker }).filter({ visible: true }).last();
   if ((await row.count().catch(() => 0)) === 0) return false;
   const ctl = row.locator("a, button, [role=button], [role=menuitem]").filter({ visible: true });
@@ -553,6 +571,40 @@ export function requirementCases(text: string, sites: SiteMap[], o: { ai: boolea
   });
 }
 
+/** What each kind of task checks, in plain words (round 9: the requirements preview). */
+const KIND_WORDS: Partial<Record<CaseKind, string>> = {
+  search: "search", "search-nothing": "search with no results", "forgot-password": "forgot password", "forgot-password-link": "the forgot-password link",
+  "email-arrives": "the email arriving in the test inbox", "signup-validation": "sign-up form checks", login: "sign-in", "login-wrong-password": "sign-in with a wrong password",
+  "upload-convert": "upload and convert", "upload-wrong-type": "a wrong file type", "contact-validation": "contact form checks", "contact-submit": "sending the contact form",
+  "form-combos": "form combinations", "main-menu": "the main menu", "cart-checkout": "the cart", "book-meeting": "booking a meeting", "filters-sort": "filters and sorting",
+  "create-edit-delete": "create, edit and delete (test copy)", "open-record": "opening a record", "role-access": "each role's screens", "signed-out-blocked": "signed-out pages staying closed",
+  "form-offline": "no connection", "form-server-error": "a server error",
+};
+
+/**
+ * Round 9 (Lucky: "paste requirements and get tests with expected results"): what each line becomes
+ * before any test runs: the expected result, how it is checked, and whether it needs a person.
+ * The same rules as requirementCases. Pure, for tests and the project's test plan page.
+ */
+export function requirementPreview(text: string, ai = false): { n: number; requirement: string; expected: string; how: string; manual: boolean }[] {
+  return text
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^\s*([-*•]|\d+[.)])\s*/, "").trim())
+    .filter((l) => l.length >= 4)
+    .slice(0, 20)
+    .map((line, i) => {
+      const quoted = [...line.matchAll(/["“]([^"”]{2,80})["”]/g)].map((m) => m[1].trim());
+      const pathWord = /(^|\s)(\/[\w\-/#.]*)/.exec(line)?.[2];
+      const base = { n: i + 1, requirement: line };
+      if (quoted.length) return { ...base, expected: `${pathWord ?? "The page it names (or the home page)"} shows ${quoted.map((q) => `"${q}"`).join(" and ")}.`, how: "Opens the page and looks for the quoted words on the screen.", manual: false };
+      const linked = [...new Set(LINKS.filter(([re]) => re.test(line)).flatMap(([, k]) => k))];
+      if (linked.length) return { ...base, expected: `It works: ${line.replace(/\.$/, "")}.`, how: `Checked by the tasks for ${linked.slice(0, 4).map((k) => KIND_WORDS[k] ?? k).join(", ")}.`, manual: false };
+      if (pathWord) return { ...base, expected: `${pathWord} opens without an error (${line.replace(/\.$/, "")}).`, how: `Opens ${pathWord} and checks it loads, with a screenshot.`, manual: false };
+      if (ai) return { ...base, expected: line, how: "The AI model explores the site with this as its goal, and reports if it is not met.", manual: false };
+      return { ...base, expected: line, how: "Needs manual check: no quoted words, page or feature the tool knows. Put the exact words in quotes, or turn on an AI model.", manual: true };
+    });
+}
+
 /** A requirement's result from the cases it is about (search, sign-in...), once they have run. */
 export function settleRequirement(tc: TestCase, cases: CaseResult[]): CaseResult {
   const linked = tc.linked ?? [];
@@ -631,6 +683,7 @@ export function formErrorCases(site: SiteMap, fileSets: Map<string, FileSet>, te
       testMode: true,
     });
     out.push(...pairwiseFormCases(cp.url, where, scope, email));
+    out.push(...stateFormCases(cp.url, where, scope, all));
     // Round 8 (Lucky: race conditions): a visitor double-clicks Send while the server is slow.
     out.push({
       id: "double-send",
@@ -720,6 +773,80 @@ export function formErrorCases(site: SiteMap, fileSets: Map<string, FileSet>, te
 }
 
 /**
+ * Round 9 (Lucky: "test data sets per field type, and error and state tests (500, timeout, retry,
+ * refresh or back after submit, double submit, session timeout)"). The contact form's phone field
+ * gets the wrong formats from the test data, and the form is sent into a server that never answers,
+ * a server that fails once, then refreshed and left with Back after sending. Every answer is made up
+ * in the test browser: nothing reaches the site.
+ */
+export function stateFormCases(url: string, where: string, scope: string | undefined, all: () => Action[]): TestCase[] {
+  const out: TestCase[] = [];
+  for (const v of badValues("phone", 2)) {
+    out.push({
+      id: `format-phone-${out.length + 1}`,
+      kind: "form-formats",
+      title: `Contact form on ${where}: a wrong phone number (${v.says}: "${v.value}")`,
+      why: "Test data for the phone field: a wrong number must be caught before sending, or the enquiry cannot be answered by phone.",
+      url,
+      steps: [{ do: "if-field", target: "@field:phone", scope }, ...all(), { do: "fill", target: "@field:phone", value: v.value, scope }, { do: "click", target: "@submit", scope }, { do: "wait", ms: 2000 }],
+      expected: "The form says the phone number is wrong, and nothing is sent.",
+      severity: "low",
+      by: "rules",
+      testMode: true,
+    });
+  }
+  out.push({
+    id: "timeout-form",
+    kind: "form-timeout",
+    title: `Contact form on ${where}: the server does not answer (a timeout)`,
+    why: "A busy server may take a long time or never answer. While it waits, the visitor must see the form is sending (a greyed-out button, \"Sending…\"), and must not be told \"thank you\" before the answer comes. (The wait is made in the test browser.)",
+    url,
+    steps: [...all(), { do: "slow-server", ms: 25_000 }, { do: "click", target: "@submit", scope }, { do: "watch-busy", ms: 6000 }, { do: "wait", ms: 1000 }],
+    expected: "While the server has not answered, the form shows it is sending and does not say thank you.",
+    severity: "low",
+    by: "rules",
+    testMode: true,
+  });
+  out.push({
+    id: "retry-form",
+    kind: "retry-after-error",
+    title: `Contact form on ${where}: the server fails once, then the visitor presses Send again`,
+    why: "After a server hiccup, a visitor presses Send again. The form must let them, without typing everything again. (The error is made up in the test browser: nothing reaches the site.)",
+    url,
+    steps: [...all(), { do: "server-error", times: 1 }, { do: "click", target: "@submit", scope }, { do: "wait", ms: 2500 }, { do: "click", target: "@submit", scope }, { do: "wait", ms: 2500 }],
+    expected: "The first send fails with a message; pressing Send again sends it again.",
+    severity: "low",
+    by: "rules",
+    testMode: true,
+  });
+  out.push({
+    id: "refresh-form",
+    kind: "refresh-after-submit",
+    title: `Contact form on ${where}: refresh the page after sending`,
+    why: "Visitors press F5 on the thank-you page. A form that sends again on refresh gives the site the same enquiry twice. (The answer is made up in the test browser: nothing reaches the site.)",
+    url,
+    steps: [{ do: "fake-success" }, ...all(), { do: "click", target: "@submit", scope }, { do: "wait", ms: 2500 }, { do: "reload" }],
+    expected: "Refreshing after sending does not send the form again.",
+    severity: "low",
+    by: "rules",
+    testMode: true,
+  });
+  out.push({
+    id: "back-form",
+    kind: "back-after-submit",
+    title: `Contact form on ${where}: press Back after sending`,
+    why: "Visitors press Back after sending. They should get the page back, not \"Confirm Form Resubmission\", and the form must not send again. (The answer is made up in the test browser: nothing reaches the site.)",
+    url,
+    steps: [{ do: "fake-success" }, ...all(), { do: "click", target: "@submit", scope }, { do: "wait", ms: 2500 }, { do: "back" }],
+    expected: "Back returns to the page without an error, and nothing is sent again.",
+    severity: "low",
+    by: "rules",
+    testMode: true,
+  });
+  return out;
+}
+
+/**
  * Round 8 (Lucky: "pairwise form tests"): the contact form's fields, each with a good value and the
  * wrong ones a visitor types, combined two by two (all pairs, the way PICT does it) instead of one
  * field at a time. A combination with something wrong in it must be refused. The cases the single
@@ -728,13 +855,16 @@ export function formErrorCases(site: SiteMap, fileSets: Map<string, FileSet>, te
 export function pairwiseFormCases(url: string, where: string, scope: string | undefined, email: string): TestCase[] {
   const fields = [
     { name: "name", values: ["good", "empty"] },
-    { name: "email", values: ["good", "empty", "name@", "name.example.com"] },
+    // Round 9: the wrong emails come from the test data sets (src/tester/test-data.ts).
+    { name: "email", values: ["good", "empty", ...badValues("email", 4).map((v) => v.value)] },
     { name: "message", values: ["good", "empty"] },
   ];
   const good: Record<string, string> = { name: ENQUIRY.name, email, message: ENQUIRY.message };
+  // Round 9 (Lucky: "Pairwise: Passed comes from empty-field tests"): each combination has two or
+  // more wrong fields, and at least one of them is a wrong value typed in (not only empty fields).
   const rows = pairwise(fields)
     .map((r) => Object.fromEntries(fields.map((f, i) => [f.name, r[i]])) as Record<string, string>)
-    .filter((r) => Object.values(r).filter((v) => v !== "good").length >= 2);
+    .filter((r) => Object.values(r).filter((v) => v !== "good").length >= 2 && Object.values(r).some((v) => v !== "good" && v !== "empty"));
   return rows.slice(0, 4).map((r, i) => {
     const wrongEmail = r.email !== "good" && r.email !== "empty";
     const empties = fields.map((f) => f.name).filter((n) => r[n] === "empty");
@@ -769,7 +899,7 @@ interface MailItem {
 }
 
 /** The first email to this address that came after `since` (Mailpit's API), or undefined after the wait. */
-async function newEmail(mailUrl: string, address: string, since: number, ms: number, signal?: AbortSignal): Promise<{ subject: string; text: string; html: string } | undefined> {
+export async function newEmail(mailUrl: string, address: string, since: number, ms: number, signal?: AbortSignal): Promise<{ subject: string; text: string; html: string } | undefined> {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     signal?.throwIfAborted();

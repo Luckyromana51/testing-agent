@@ -23,6 +23,8 @@ export function plainText(s: string): string {
     .replace(/\b[\w-]+=[^;\s]{12,};(\s*(path|domain|expires|max-age|samesite|secure|httponly)[^;]*;?)+/gi, "(cookie details in the appendix)")
     // Round 8 (Lucky): the hash the browser asks for in a CSP block is what the developer needs: kept.
     .replace(/(?<!(?:asks for|Add|add):? '?)'?(sha(256|384|512)|nonce)-[A-Za-z0-9+/=]{4,}[.…]*'?/g, (m) => (keepHash ? m : "(a script hash)"))
+    // Round 9 (Lucky: "the long raw file hash"): a file's long hex hash is shortened to its first 8 characters.
+    .replace(/\b([0-9a-f]{8})[0-9a-f]{16,}\b/gi, (m, head: string) => (/[a-f]/i.test(m) && /\d/.test(m) ? head : m))
     .replace(/(^|[\s(])(?![a-z]+:\/\/)(?!sha(256|384|512)-)[A-Za-z0-9+_-]{48,}={0,2}/g, "$1(a long code, in the appendix)")
     .replace(/\s{2,}/g, " ")
     .trim();

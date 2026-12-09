@@ -144,7 +144,23 @@ export type Action =
    */
   | { do: "needs-login"; heading?: string }
   /** Round 7: go on only when the form marks this field as required; otherwise the case is skipped. */
-  | { do: "if-required"; target: string; scope?: string };
+  | { do: "if-required"; target: string; scope?: string }
+  /** Round 9: go on only when the form has this field (a phone field...); otherwise the case is skipped. */
+  | { do: "if-field"; target: string; scope?: string }
+  /**
+   * Round 9: from now on, the site's own sends get a made-up "200 OK" answer in the test browser
+   * (a thank-you page, or {"ok":true}). Nothing reaches the site; every send is counted.
+   */
+  | { do: "fake-success" }
+  /** Round 9: reload the page, or go Back, and count any send it starts again. */
+  | { do: "reload" }
+  | { do: "back" }
+  /** Round 9: the session ends (cookies and saved sign-in data cleared), as after a timeout. */
+  | { do: "expire-session" }
+  /** Round 9: click a link inside the app (its menu), as the next thing a user does. */
+  | { do: "app-link" }
+  /** Round 9: watch the page for this long for signs it is sending (a greyed-out button, "Sending…", a spinner). */
+  | { do: "watch-busy"; ms: number };
 
 /** What the output file must be like. */
 export interface OutputExpectation {
@@ -210,7 +226,24 @@ export type CaseKind =
   /** Round 8: race conditions (a button pressed twice quickly) and a shop's business rules. */
   | "double-submit"
   | "cart-quantity"
-  | "cart-coupon";
+  | "cart-coupon"
+  /** Round 9 (Lucky: "error and state tests"): a server that never answers, refresh or Back after sending, a session that ends. */
+  | "form-timeout"
+  | "refresh-after-submit"
+  | "back-after-submit"
+  | "session-timeout"
+  /** Round 9 (Lucky: "a CRM suite, in test copy mode with clean-up"). */
+  | "crm-duplicates"
+  | "crm-search"
+  | "crm-export"
+  | "crm-import"
+  | "crm-pipeline"
+  | "crm-bulk"
+  | "crm-notes"
+  | "crm-notify"
+  | "crm-field-rules"
+  | "crm-dashboard"
+  | "crm-privacy";
 
 export interface TestCase {
   id: string;
@@ -307,6 +340,11 @@ export interface CaseResult {
   confirmedBy?: string;
   /** Round 7: a requirement's result came from these cases (their own bug is reported once, by them). */
   linkedTo?: string[];
+  /**
+   * Round 9 (Lucky: "Do not claim coverage that was not tested"): a double press really happened (the
+   * second press reached the button, or the button turned off or went away after the first).
+   */
+  pressedTwice?: boolean;
 }
 
 /** An AI or rules opinion of how a page looks and reads, like a person seeing it for the first time. */
@@ -336,7 +374,7 @@ export interface TesterReport {
   safeMode: boolean;
   notes: string[];
   /** Round 7: who wrote the exploratory agent's goals: the tester, or the tool itself. */
-  goalsBy?: "you" | "tool";
+  goalsBy?: "you" | "tool" | "plan";
   /** Round 7: the project is a test copy: data was created, changed and deleted, then cleaned up. */
   testCopy?: boolean;
   /** Round 7: what the test made on a test copy and could not remove: clean these up by hand. */

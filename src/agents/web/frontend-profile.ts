@@ -45,14 +45,10 @@ export function profileProblems(d: ProfileData): { rule: string; severity: Sever
       detail: "A very large DOM (over ~5,000 nodes) slows style, layout and memory, especially on phones. Virtualise long lists and tables so only what is on screen is in the DOM.",
       evidence: `${d.domNodes} nodes`,
     });
-  if (d.cls >= 0.1)
-    out.push({
-      rule: "perf:layout-shift",
-      severity: d.cls >= 0.25 ? "medium" : "low",
-      title: `Layout shifts after load (CLS ${d.cls.toFixed(2)})`,
-      detail: "Content jumps as the page loads (images without size, late-injected banners, web fonts). Set width/height on images and reserve space for dynamic content so nothing moves under the reader (Cumulative Layout Shift).",
-      evidence: `CLS ${d.cls.toFixed(3)}`,
-    });
+  // Round 9 (Lucky: "CLS 0.80 was wrong. Chrome DevTools shows CLS 0"): this number added up every
+  // layout shift of the whole visit, after the test had scrolled, opened menus and turned sliders.
+  // That is not a first load, so it is never reported here. The speed check measures CLS the way
+  // Chrome does, on a clean first load, 3 runs, the median.
   return out;
 }
 

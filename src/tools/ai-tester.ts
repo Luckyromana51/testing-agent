@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { runAiTester } from "../tester/index.js";
+import { planGoals } from "../test-plan.js";
 import { pickBrain } from "../tester/llm.js";
 import { proofOf } from "../tester/proof.js";
 import { testerHtml } from "../tester/report.js";
@@ -165,7 +166,9 @@ export const aiTesterTool: Tool = {
       signal: ctx.signal,
       maxPages: Number(ctx.options.pages ?? 12),
       budget: Number(ctx.options.budget ?? 20),
-      goals: ctx.options.goals ?? "",
+      // Round 9: the owner's test plan: its journeys and risks are goals when none are typed here.
+      goals: ctx.options.goals?.trim() ? ctx.options.goals : planGoals(ctx.testPlan).join("\n"),
+      ...(!ctx.options.goals?.trim() && planGoals(ctx.testPlan).length ? { goalsFromPlan: true } : {}),
       sendForms: ctx.options.send === "send",
       ...(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(ctx.options.testEmail ?? "") ? { testEmail: ctx.options.testEmail } : {}),
       review: ctx.options.review !== "off",
@@ -178,7 +181,8 @@ export const aiTesterTool: Tool = {
       ...(ctx.roles?.length ? { roles: ctx.roles } : {}),
       ...(ctx.mailUrl ? { mailUrl: ctx.mailUrl } : {}),
       testCopy,
-      requirements: ctx.options.requirements ?? "",
+      // Round 9: the plan's requirements, plus any typed here.
+      requirements: [ctx.options.requirements ?? "", ctx.testPlan?.requirements ?? ""].filter((t) => t.trim()).join("\n"),
       explore: ctx.options.explore !== "off",
     });
     await writeFile(path.join(ctx.outDir, "tool-ai-tester.json"), JSON.stringify(report));
@@ -199,7 +203,7 @@ export const aiTesterTool: Tool = {
         ...(report.changes ? [`Since last time: ${report.changes.newFailures.length} new failure(s), ${report.changes.nowPassing.length} now passing`] : []),
         report.safeMode ? "Safe mode: no orders, payments, deletes or real enquiries" : report.testCopy ? "Test copy: records were created, changed and deleted, then cleaned up (never orders or payments)" : "Forms were sent (test or own site)",
         ...(report.signIn ? [report.signIn.ok ? `Signed in and checked${report.signIn.how ? ` (${report.signIn.how})` : ""}: ${report.signIn.pages ?? 0} signed-in page(s) tested` : `Sign-in failed: signed-in tasks not run (${report.signIn.error ?? "unknown reason"})`] : []),
-        ...(report.goalsBy === "tool" ? ["The exploratory agent made its own goals (none were given)"] : []),
+        ...(report.goalsBy === "tool" ? ["The exploratory agent made its own goals (none were given)"] : report.goalsBy === "plan" ? ["The exploratory agent's goals came from the project's test plan (its journeys and risks)"] : []),
         ...(report.leftovers?.length ? [`Left on the test copy, clean up by hand: ${report.leftovers.join(" ")}`] : []),
       ],
       reports: [

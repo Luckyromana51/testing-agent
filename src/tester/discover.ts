@@ -154,13 +154,36 @@ export const COMPONENTS_JS = `(function () {
   if (best) add("main-cta", best, "Main button: " + txt(best), { top: Math.round(best.getBoundingClientRect().top) });
   var nav = document.querySelector("header nav, nav, [role=navigation]");
   if (nav) {
-    // The menu's own links that a visitor can see and click (same site, not "#"), for the menu task.
-    var items = [], navLinks = nav.querySelectorAll("a[href]");
-    for (var ni = 0; ni < navLinks.length && items.length < 6; ni++) {
-      var na = navLinks[ni], nh = na.getAttribute("href") || "";
-      if (!shown(na) || !txt(na) || /^(#|javascript:|mailto:|tel:)/i.test(nh)) continue;
-      try { if (new URL(na.href).origin !== location.origin || new URL(na.href).pathname === location.pathname) continue; } catch (e) { continue; }
-      items.push(txt(na).replace(/[|\\n]/g, " ") + "|" + nh);
+    // Round 9 (Lucky: "The site has Services and Demo Panel, but the task lists only Work, Products,
+    // About, Careers and Insights"): every top-level entry a visitor sees in the menu, in order:
+    // links on this site or its own subdomains, and the parents of drop-down menus (with their first
+    // item), as "words|address|kind|first item".
+    var items = [], seenWords = {}, navLinks = nav.querySelectorAll("a[href]");
+    var me = location.hostname.replace(/^www\\./, "").split(".");
+    var base = me.slice(/^(co|com|org|net|gov|ac|edu)$/.test(me[me.length - 2] || "") && (me[me.length - 1] || "").length === 2 ? -3 : -2).join(".");
+    function ownSite(u) { try { var h = new URL(u, location.href).hostname.replace(/^www\\./, ""); return h === base || h.slice(-base.length - 1) === "." + base; } catch (e) { return false; } }
+    var entries = nav.querySelectorAll("a[href], button, [role=button], [aria-haspopup], [aria-expanded]");
+    for (var ni = 0; ni < entries.length && items.length < 10; ni++) {
+      var na = entries[ni];
+      if (!shown(na)) continue;
+      var words = txt(na).replace(/[|\\n]/g, " ").replace(/\\s+/g, " ").trim();
+      if (!words || words.length > 40 || seenWords[words.toLowerCase()]) continue;
+      if (/^(menu|open menu|close|close menu|search|toggle navigation|×|☰)$/i.test(words) || /hamburger|menu-toggle|nav-toggle|navbar-toggler/i.test(String(na.className || ""))) continue;
+      var nh = na.getAttribute("href") || "";
+      var li = na.closest("li") || na.parentElement;
+      var sub = li && li.querySelector("ul, ol, [role=menu], [class*=dropdown i], [class*=submenu i], [class*=sub-menu i], [class*=mega i]");
+      if (sub && sub.contains(na)) sub = null;
+      var drop = (na.tagName !== "A" || /^(#|javascript:|$)/i.test(nh) || na.getAttribute("aria-haspopup") || na.hasAttribute("aria-expanded")) && sub;
+      if (drop) {
+        var firstChild = sub.querySelector("a[href]");
+        items.push(words + "|#|dropdown|" + (firstChild ? txt(firstChild).replace(/[|\\n]/g, " ").slice(0, 40) : ""));
+        seenWords[words.toLowerCase()] = 1;
+        continue;
+      }
+      if (na.tagName !== "A" || /^(#|javascript:|mailto:|tel:)/i.test(nh) || !ownSite(na.href)) continue;
+      try { if (new URL(na.href).href.split("#")[0] === location.href.split("#")[0]) continue; } catch (e) { continue; }
+      items.push(words + "|" + nh + "|" + (new URL(na.href).origin === location.origin ? "link" : "subdomain"));
+      seenWords[words.toLowerCase()] = 1;
     }
     add("nav", nav, "Menu with " + navLinks.length + " link(s)", { links: navLinks.length, items: items.join("\\n") });
   }

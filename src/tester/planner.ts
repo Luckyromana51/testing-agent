@@ -66,13 +66,15 @@ export function goalCases(goals: string, site: SiteMap, budget: number): TestCas
     .slice(0, 5)
     .map((goal, i) => {
       // Start on the page the goal names, if one matches ("signup", "contact"...).
-      const words = goal.toLowerCase().split(/\W+/).filter((w) => w.length > 3);
+      // Round 9: a goal from the test plan ("Journey: Send the contact form. Do it like...") is named by its first sentence.
+      const head = goal.replace(/\.\s.*$/, "");
+      const words = head.toLowerCase().replace(/^(journey|risk):\s*/, "").split(/\W+/).filter((w) => w.length > 3);
       const start = site.pages.find((p) => words.some((w) => p.url.toLowerCase().includes(w) || p.kind.includes(w) || p.heading.toLowerCase().includes(w)))?.url ?? site.startUrl;
       return {
         id: `goal${i + 1}`,
         kind: "ai-goal" as const,
-        title: goal.slice(0, 140),
-        why: "A goal the tester gave the exploratory agent.",
+        title: head.slice(0, 140),
+        why: /^(journey|risk):/i.test(goal) ? "From the project's test plan." : "A goal the tester gave the exploratory agent.",
         url: start,
         steps: [],
         expected: "The site handles everything the tester tries without breaking.",

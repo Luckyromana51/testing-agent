@@ -34,6 +34,7 @@ import { formFillAgent } from "../app/forms.js";
 import { appInstallAgent } from "./web/pwa.js";
 import { linkGraphAgent, thinContentAgent, urlsAgent } from "./web/seo-site.js";
 import { jsErrorsAgent, mixedContentAgent, resourcesAgent } from "./web/signals.js";
+import { cleanConsoleAgent } from "./web/console-clean.js";
 import {
   crawlabilityAgent,
   duplicatesAgent,
@@ -164,6 +165,8 @@ export const WEB_AGENTS: WebAgent[] = [
   hipaaAgent,
   consentProofAgent,
   pciScriptAgent,
+  // Round 9: the home page again in a fresh browser, as a new visitor and after accepting cookies.
+  cleanConsoleAgent,
   // Testing handbook: back and forward, downloads, caching, cookies, navigation, spelling, reliability.
   ...HANDBOOK_WEB_AGENTS,
   // "Test like a human" (December 2026): analytics firing, embeds, media, social links, redirects,

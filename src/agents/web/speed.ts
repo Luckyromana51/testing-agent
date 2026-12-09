@@ -12,7 +12,21 @@ interface PageMetrics {
   lcp: number;
   cls: number;
   weight: number;
+  /** The main content element (LCP), as a short CSS name: "img.glv-particle-poster". */
+  lcpEl?: string;
 }
+
+/** A short CSS name for the main content element, in the page: tag, id or first two classes, picture file. */
+const DESCRIBE_JS = `function (el) {
+  if (!el || !el.tagName) return "";
+  var name = el.tagName.toLowerCase();
+  if (el.id) name += "#" + el.id;
+  else if (typeof el.className === "string" && el.className.trim()) name += "." + el.className.trim().split(/\\s+/).slice(0, 2).join(".");
+  var src = el.currentSrc || el.src || "";
+  if (!src) { var bg = (getComputedStyle(el).backgroundImage || "").match(/url\\(["']?([^"')]+)/); if (bg) src = bg[1]; }
+  if (src) { var file = String(src).split("?")[0].split("/").pop(); if (file) name += " (" + file.slice(0, 60) + ")"; }
+  return name;
+}`;
 
 const LAB_NOTE =
   "Measured once from the testing server, so real visitors on other networks may see different numbers.";
@@ -27,8 +41,8 @@ const LAB_NOTE =
 async function measure(page: Page): Promise<PageMetrics> {
   // A string, not a function: bundlers rewrite named functions in ways the browser cannot run.
   return (await page.evaluate(`new Promise(function (resolve) {
-    var lcp = 0, shifts = [];
-    try { new PerformanceObserver(function (l) { l.getEntries().forEach(function (e) { lcp = Math.max(lcp, e.startTime); }); }).observe({ type: "largest-contentful-paint", buffered: true }); } catch (e) {}
+    var lcp = 0, lcpEl = null, shifts = [], describe = ${DESCRIBE_JS};
+    try { new PerformanceObserver(function (l) { l.getEntries().forEach(function (e) { if (e.startTime >= lcp) { lcp = e.startTime; lcpEl = e.element || lcpEl; } }); }).observe({ type: "largest-contentful-paint", buffered: true }); } catch (e) {}
     try { new PerformanceObserver(function (l) { l.getEntries().forEach(function (e) { if (!e.hadRecentInput) shifts.push([e.startTime, e.value]); }); }).observe({ type: "layout-shift", buffered: true }); } catch (e) {}
     var nav = performance.getEntriesByType("navigation")[0] || {};
     var weight = performance.getEntriesByType("resource").reduce(function (s, e) { return s + (e.transferSize || 0); }, nav.transferSize || 0);
@@ -39,7 +53,8 @@ async function measure(page: Page): Promise<PageMetrics> {
         if (first < 0 || s[0] - last >= 1000 || s[0] - first >= 5000) { cur = 0; first = s[0]; }
         cur += s[1]; last = s[0]; if (cur > best) best = cur;
       });
-      resolve({ ttfb: nav.responseStart || 0, load: nav.loadEventEnd || 0, lcp: lcp, cls: best, weight: weight });
+      var lcpName = ""; try { lcpName = describe(lcpEl); } catch (e) {}
+      resolve({ ttfb: nav.responseStart || 0, load: nav.loadEventEnd || 0, lcp: lcp, cls: best, weight: weight, lcpEl: lcpName });
     }, 200);
   })`)) as PageMetrics;
 }
@@ -126,7 +141,7 @@ export function recheckPlan(timing: Pick<Finding, "rule" | "title" | "pageUrl">[
 }
 
 /** What a speed number measured alone says about its second confirmation. */
-export const SPEED_CONFIRMED = "Measured again on its own after the main test: a clean first load in a fresh tab, nothing clicked or scrolled, 3 runs, the median";
+export const SPEED_CONFIRMED = "Measured again on its own after the main test: a clean first load in a fresh browser (empty cache, a normal Chrome, none of the test's own helpers), nothing clicked or scrolled, 3 runs, the median";
 
 /** A number from PageSpeed Insights, and where it came from. */
 export interface PsiNumber {
@@ -192,23 +207,36 @@ export async function recheckSpeed(
   parallel: number,
   log: (m: string) => void,
   max = RECHECK_PAGES,
-  opts: { pageSpeed?: boolean; psi?: typeof pageSpeedOf } = {},
+  opts: {
+    pageSpeed?: boolean;
+    psi?: typeof pageSpeedOf;
+    /**
+     * Round 9 (Lucky: "Measure on a clean first load, alone"): a fresh browser for each run, with a
+     * normal Chrome name, an empty cache and none of the test's own blocking rules or helpers. Without
+     * it, each run opens a fresh tab in `context`.
+     */
+    cleanContext?: () => Promise<import("playwright").BrowserContext>;
+  } = {},
 ): Promise<void> {
   const timing = findings.filter((f) => f.rule in RECHECK);
   if (!timing.length) return;
   const plan = recheckPlan(timing, max);
   log(`Measuring ${plan.length} page${plan.length === 1 ? "" : "s"} again for speed and layout jumps, on a clean first load, 3 times each, ${RECHECK_AT_ONCE === 1 ? "one page" : `${RECHECK_AT_ONCE} pages`} at a time`);
   const alone = new Map<string, Record<Key, number[]>>();
+  /** The main content element seen on the clean loads, by page. */
+  const lcpEls = new Map<string, string>();
   const measureAlone = async (url: string) => {
     const values: Record<Key, number[]> = { lcp: [], ttfb: [], load: [], cls: [] };
     for (let i = 0; i < 3; i++) {
-      const page = await context.newPage();
+      const fresh = opts.cleanContext ? await opts.cleanContext().catch(() => undefined) : undefined;
+      const page = await (fresh ?? context).newPage();
       try {
         await page.goto(url, { waitUntil: "load", timeout: 45_000 });
         // Late layout jumps (a banner, a web font) happen in the seconds after loading: wait for them,
         // without touching the page.
         await page.waitForTimeout(1500);
         const m = await measure(page);
+        if (m.lcpEl) lcpEls.set(url, m.lcpEl);
         for (const k of ["lcp", "ttfb", "load"] as const) if (m[k]) values[k].push(m[k]);
         // No layout jump at all is a real number (0), unlike a missing time.
         if (m.load) values.cls.push(m.cls);
@@ -216,6 +244,7 @@ export async function recheckSpeed(
         /* a failed load is not a speed number */
       } finally {
         await page.close().catch(() => {});
+        await fresh?.close().catch(() => {});
       }
     }
     alone.set(url, values);
@@ -253,7 +282,10 @@ export async function recheckSpeed(
       f.confirmedBy = SPEED_CONFIRMED;
       f.expected =
         r.key === "lcp" ? `The main content shows within ${secs(r.limit)}.` : r.key === "ttfb" ? `The server starts answering within ${secs(r.limit)}.` : r.key === "cls" ? `The layout jump score (CLS) stays under ${r.limit} while the page loads.` : `The page finishes loading within ${secs(r.limit)}.`;
-      f.actual = `${show(r.key, mid)}: the median of ${list} in 3 runs, measured on its own on a clean first load.`;
+      const el = r.key === "lcp" ? lcpEls.get(url) ?? f.lcpElement : undefined;
+      if (el) f.lcpElement = el;
+      f.actual = `${show(r.key, mid)}: the median of ${list} in 3 runs, measured on its own on a clean first load.${el ? ` The main content element is ${el}.` : ""}`;
+      if (el) f.evidence += `. Main content element (LCP): ${el}, ${secs(mid)}`;
       f.steps =
         r.key === "cls"
           ? [`Open ${f.pageUrl} in a fresh browser window and do not scroll or click`, "Watch whether text, buttons or pictures move after they appear (Chrome DevTools > Performance shows Layout shifts, or use PageSpeed Insights)", `Repeat 3 times: the middle score here was ${show("cls", mid)}`]
@@ -361,6 +393,12 @@ export async function speedFindings(page: Page, url: string, result: PageResult)
       `Main content takes ${sec(m.lcp)} to appear (LCP)`,
       "Largest Contentful Paint should be under 2.5 s (Google ranks pages over 4 s as poor). Compress and resize the main image, preload it, and cut render-blocking scripts and fonts.",
     );
+    // Round 9 (Lucky: "Show the LCP element and the value"): which element was the main content.
+    if (m.lcpEl) {
+      const f = out[out.length - 1];
+      f.lcpElement = m.lcpEl;
+      f.evidence = `Main content element (LCP): ${m.lcpEl}, ${sec(m.lcp)}`;
+    }
     // The picture outlines the main element itself (usually the hero image), so the fix is clear.
     const marked = (await page
       .evaluate(

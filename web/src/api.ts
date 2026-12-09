@@ -34,11 +34,39 @@ import type {
   RunDiff,
   Schedule,
   Severity,
+  TestPlan,
   User,
 } from "../../src/types.ts";
 
+/** Round 9: one requirement as the test it becomes, with its expected result. */
+export interface RequirementTest {
+  n: number;
+  requirement: string;
+  expected: string;
+  how: string;
+  manual: boolean;
+}
+
+/** Round 9: the project's test plan, whether the owner saved it, and what it becomes in a test. */
+export interface TestPlanView {
+  plan: TestPlan;
+  saved: boolean;
+  preview: RequirementTest[];
+  goals: string[];
+}
+
 /** A run as its report page gets it: with master control's settings in words and its live switches. */
-export type RunDetail = Run & { controlSummary?: string[]; liveActions?: LiveAction[]; siteSince?: { new: number; still: number; cameBack: number; fixed: number; notFound?: number; notRetested?: number; falseAlarms?: number; runs: number } | null };
+export type RunDetail = Run & { controlSummary?: string[]; liveActions?: LiveAction[]; siteSince?: { new: number; still: number; cameBack: number; fixed: number; notFound?: number; notRetested?: number; falseAlarms?: number; runs: number } | null; release?: ReleaseView | null };
+
+/** Round 9: the release summary (the same shape as src/release.ts ReleaseSummary). */
+export interface ReleaseView {
+  decision: "go" | "go-with-risks" | "no-go";
+  headline: string;
+  reasons: string[];
+  coverage: { area: string; status: "tested" | "partly" | "not-tested"; detail: string }[];
+  notTested: { what: string; why: string }[];
+  risks: { risk: string; level: "critical" | "high" | "medium" | "low"; status: string }[];
+}
 
 export interface ControlMeta {
   sections: { id: SectionId; name: string; about: string }[];
@@ -348,7 +376,7 @@ export interface BugsInfo {
   bugs: import("../../src/bugs.ts").Bug[];
   fixed: { ref: string; title: string }[];
   /** Bugs a person marked as a false alarm: with the rule, pages and reason remembered (round 6). */
-  falseAlarms: { key: string; ref: string; title: string; issueId: string; reason: string; pages: string[]; at?: string; by?: string; rule: string }[];
+  falseAlarms: { key: string; ref: string; title: string; issueId: string; reason: string; pages: string[]; at?: string; by?: string; rule: string; kind?: "intended-public" }[];
   /** What the test could not confirm: not bugs, not in the score, with steps for a person (round 6). */
   manual: import("../../src/types.ts").ManualCheck[];
   outcomes: {
@@ -366,7 +394,7 @@ export interface BugsInfo {
 
 export const api = {
   bugs: (runId: string) => call<BugsInfo>("GET", `/api/runs/${runId}/bugs`),
-  falseAlarm: (runId: string, key: string, reason: string, undo = false) => call<{ ok: boolean }>("POST", `/api/runs/${runId}/false-alarm`, { key, reason, undo }),
+  falseAlarm: (runId: string, key: string, reason: string, undo = false, kind?: "intended-public") => call<{ ok: boolean }>("POST", `/api/runs/${runId}/false-alarm`, { key, reason, undo, ...(kind ? { kind } : {}) }),
   humanCompare: (runId: string) => call<{ compare: import("../../src/human-compare.ts").HumanCompare | null }>("GET", `/api/runs/${runId}/human-compare`),
   saveHumanList: (runId: string, tester: string, text: string) => call<{ compare: import("../../src/human-compare.ts").HumanCompare | null }>("POST", `/api/runs/${runId}/human-compare`, { tester, text }),
   draftJourney: (text: string, startUrl?: string) => call<{ steps: string; by: "claude" | "rules"; notes: string[] }>("POST", "/api/journeys/draft", { text, startUrl }),
@@ -476,6 +504,12 @@ export const api = {
   rum: (id: string) => call<RumView>("GET", `/api/projects/${id}/rum`),
   setRum: (id: string, b: { on?: boolean; clear?: boolean; fresh?: boolean }) => call<RumView>("POST", `/api/projects/${id}/rum`, b),
   saveSeo: (id: string, b: SeoInput) => call<ProjectSummary>("PUT", `/api/projects/${id}/seo`, b),
+  /** Round 9: the project's test plan (drafted from the last test until the owner saves it). */
+  testPlan: (id: string) => call<TestPlanView>("GET", `/api/projects/${id}/test-plan`),
+  draftTestPlan: (id: string) => call<TestPlanView>("POST", `/api/projects/${id}/test-plan/draft`, {}),
+  saveTestPlan: (id: string, plan: Pick<TestPlan, "purpose" | "users" | "journeys" | "risks" | "requirements">) => call<TestPlanView>("PUT", `/api/projects/${id}/test-plan`, plan),
+  resetTestPlan: (id: string) => call<TestPlanView>("DELETE", `/api/projects/${id}/test-plan`),
+  previewRequirements: (requirements: string) => call<RequirementTest[]>("POST", "/api/test-plan/preview", { requirements }),
   saveRepoToken: (id: string, b: { username?: string; token: string }) => call<ProjectSummary>("PUT", `/api/projects/${id}/repo-token`, b),
   deleteRepoToken: (id: string) => call<ProjectSummary>("DELETE", `/api/projects/${id}/repo-token`),
   askFix: (issueId: string) => call<{ started: boolean }>("POST", `/api/issues/${issueId}/fix`, {}),

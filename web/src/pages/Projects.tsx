@@ -15,9 +15,10 @@ import { FixRepoCard, GrowthTab } from "./WebExtras.tsx";
 
 const PUBLIC_TYPES = ["website", "ecommerce", "webapp", "saas"];
 import { TrendsCard } from "./Trends.tsx";
+import { TestPlanTab } from "./TestPlan.tsx";
 import { WatchCard } from "./Watch.tsx";
 import { ToolTabs, toolChoices, toolDraft, type ToolDraft } from "./ToolTabs.tsx";
-import { Empty, Icon, MAX_PAGES, OpenCounts, ScoreChip, Trend } from "../ui.tsx";
+import { Empty, Icon, MAX_PAGES, OpenCounts, ScoreChip, TabBar, Trend } from "../ui.tsx";
 import { setView, useSimple } from "../view.ts";
 
 const SCHEDULE_LABEL: Record<Schedule, string> = { off: "Manual", daily: "Daily re-test", weekly: "Weekly re-test" };
@@ -93,7 +94,7 @@ function ProjectCard({ p, productName }: { p: ProjectSummary; productName: strin
   );
 }
 
-type ProjectTab = "overview" | "app" | "api" | "growth" | "fixes" | "trends" | "watch" | "journeys" | "appjourneys" | "tests" | "permission" | "connections";
+type ProjectTab = "overview" | "plan" | "app" | "api" | "growth" | "fixes" | "trends" | "watch" | "journeys" | "appjourneys" | "tests" | "permission" | "connections";
 
 /** "#/project/<id>?tab=permission" opens that tab (links from badges and the hack agent). */
 const tabFromHash = (): ProjectTab | undefined => {
@@ -147,6 +148,7 @@ export function ProjectView({ id, meta, user }: { id: string; meta: Meta; user: 
   const isApp = ["webapp", "saas", "crm"].includes(p.type);
   const tabs: [ProjectTab, string, string?][] = [
     ["overview", "Overview"],
+    ...(p.type !== "code" ? ([["plan", "Test plan", p.testPlan ? "saved" : undefined]] as [ProjectTab, string, string?][]) : []),
     ...(isApp ? ([["app", "Signed-in app", p.roles?.length ? `${p.roles.length + 1} accounts` : undefined]] as [ProjectTab, string, string?][]) : []),
     ...(p.type === "api" ? ([["api", "API setup", p.apiScenarios?.length ? `${p.apiScenarios.length} scenario${p.apiScenarios.length === 1 ? "" : "s"}` : undefined]] as [ProjectTab, string, string?][]) : []),
     ...(isWeb ? ([["growth", PUBLIC_TYPES.includes(p.type) ? "Visitors and SEO" : "Real visitors", p.rumSnippet ? "on" : undefined]] as [ProjectTab, string, string?][]) : []),
@@ -293,7 +295,7 @@ export function ProjectView({ id, meta, user }: { id: string; meta: Meta; user: 
         </div>
       </div>
 
-      <div className="tabs sticky-tabs project-tabs">
+      <TabBar barClassName="sticky-tabs" className="project-tabs">
         {tabs.map(([t, label, count]) => (
           <button key={t} className={current === t ? "active" : ""} onClick={() => setTab(t)}>
             {label}
@@ -305,9 +307,11 @@ export function ProjectView({ id, meta, user }: { id: string; meta: Meta; user: 
             More…
           </button>
         )}
-      </div>
+      </TabBar>
 
       {current === "trends" && <TrendsCard points={trends} flaky={flaky} />}
+
+      {current === "plan" && <TestPlanTab project={p} />}
 
       {current === "app" && isApp && <AppSetup project={p} onChanged={reload} meta={meta} />}
 

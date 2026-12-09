@@ -177,6 +177,28 @@ async function restOfMobile(page: import("playwright").Page, url: string): Promi
 
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * Round 9 (Lucky: "Automating an undefined lifecycle stage" is a heading, not a bug): a value that
+ * looks like code output, never the word inside a sentence. `text` is the text node, `whole` the
+ * whole text of the element it sits in. Pure, for tests.
+ */
+export function codeLikeValue(text: string, whole: string): boolean {
+  const t = text.trim();
+  const w = whole.replace(/\s+/g, " ").trim();
+  if (/\[object Object\]/.test(t)) return true;
+  // A whole element (a price, a name, a count) that says only undefined, NaN or null.
+  if (/^(undefined|NaN|null)$/.test(w)) return true;
+  // Money or a percentage that failed to calculate: "$NaN", "₹ NaN", "NaN%", "Rs. undefined".
+  if (/(?:[$₹€£]|\bRs\.?|\bINR)\s?(NaN|undefined)\b|\bNaN\s?%/.test(t)) return true;
+  // Two empty values in a row ("undefined undefined" for a first and last name), or "NaN NaN".
+  if (/\b(undefined|NaN)\s+(undefined|NaN)\b/.test(t)) return true;
+  // A short label with an empty value: "Total: NaN", "Name: undefined".
+  if (/^[^.!?]{1,30}:\s*(undefined|NaN|null)$/.test(w)) return true;
+  // A value glued into a template: "Hello undefined,", "undefined items", "NaN days" in a short element.
+  if (w.length <= 30 && /^(hello|hi|dear|welcome)\s+undefined\b|^(undefined|NaN)\s+(items?|days?|hours?|results?|products?|left)\b/i.test(w)) return true;
+  return false;
+}
+
 /** Text left over from development: lorem ipsum, {{template}} tags, "undefined" and "NaN". */
 export const contentAgent: PageAgent = {
   id: "web.content",
@@ -204,11 +226,13 @@ export const contentAgent: PageAgent = {
         if (!parent.getClientRects().length) continue;
         parts.push(t);
         size += t.length + 1;
-        if (bad.length < 10 && (/^(undefined|null|NaN)$/.test(t) || /\\[object Object\\]/.test(t) || /(^|[\\s$₹€£])NaN(\\s|%|$)/.test(t) || /(^|\\s)undefined(\\s|$)/.test(t) && t.length < 40))
-          bad.push(t.slice(0, 80));
+        if (bad.length < 20 && /undefined|NaN|null|\\[object/.test(t))
+          bad.push({ text: t.slice(0, 120), whole: (parent.innerText || t).slice(0, 200) });
       }
       return { text: parts.join("\\n"), bad: bad };
-    })()`)) as { text: string; bad: string[] };
+    })()`)) as { text: string; bad: { text: string; whole: string }[] };
+    // Round 9: only values that look like code output count, never the word inside a sentence.
+    const broken = facts.bad.filter((b) => codeLikeValue(b.text, b.whole)).map((b) => b.whole.replace(/\s+/g, " ").slice(0, 80));
 
     const out: Finding[] = [];
     const add = (rule: string, severity: Finding["severity"], title: string, detail: string, evidence?: string) =>
@@ -222,13 +246,13 @@ export const contentAgent: PageAgent = {
     if (token) {
       add("content:template-tag", "medium", "Unfilled template tag on the page", "A placeholder such as {{name}} is shown instead of real data. The template or the data behind it is broken.", token[0]);
     }
-    if (facts.bad.length) {
+    if (broken.length) {
       add(
         "content:broken-value",
         "medium",
         'The page shows "undefined", "NaN" or "[object Object]"',
         "A value failed to load or calculate and the raw programming value is shown to visitors. This often hits prices, totals and names.",
-        facts.bad.join("\n"),
+        [...new Set(broken)].slice(0, 5).map((b) => `Shown: "${b}"`).join("\n"),
       );
     }
     const now = new Date();

@@ -62,6 +62,8 @@ export interface Finding {
   envDependent?: boolean;
   /** Internal, while the page is open: the check marked the elements of this bug for a highlighted picture. */
   marked?: string;
+  /** Speed: the main content element (LCP) as a short CSS name, "img.glv-particle-poster". */
+  lcpElement?: string;
   /**
    * How a second, different method agreed (Lucky, December 2026: a High or Critical needs a second
    * confirmation by a different method), e.g. "Seen again on a fresh copy of the page and after
@@ -909,6 +911,25 @@ export interface Project {
   control?: RunControl;
   /** Manual checklist: cases turned off, and the team's own cases. */
   manual?: ManualSettings;
+  /** Round 9: the test plan the owner can edit (purpose, users, journeys, risks, requirements). */
+  testPlan?: TestPlan;
+}
+
+/**
+ * Round 9 (Lucky: "a visible test plan that the owner can edit"): what the product is for, who uses
+ * it, the main journeys and the risks, plus requirements. Each list is one item per line. Every
+ * test uses it: journeys and risks become the exploratory agent's goals, requirements become tasks.
+ */
+export interface TestPlan {
+  purpose: string;
+  users: string;
+  journeys: string;
+  risks: string;
+  requirements: string;
+  updatedAt?: string;
+  by?: string;
+  /** Drafted by the tool from the last test; the owner has not saved it yet. */
+  draft?: boolean;
 }
 
 /** A fix Claude wrote and opened as a pull request on the project's repository. */
@@ -1000,7 +1021,17 @@ export interface Issue {
    * Why a person marked it as a false alarm (round 6): the rule@template keys and pages it was marked
    * on, and their reason. The rules keep it hidden when the wording of the check changes.
    */
-  falseAlarm?: { rules: string[]; pages: string[]; reason: string; at: string; by: string; bugId?: string; runId?: string };
+  falseAlarm?: {
+    rules: string[];
+    pages: string[];
+    reason: string;
+    at: string;
+    by: string;
+    bugId?: string;
+    runId?: string;
+    /** Round 9: "intended-public" when the owner marked an open host as public on purpose (a demo gallery). */
+    kind?: "intended-public";
+  };
 }
 
 export type Role = "owner" | "member";

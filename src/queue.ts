@@ -376,6 +376,8 @@ export class ScanQueue {
             permissions: (projects.get(project.id) ?? project).permissions,
             modules: settings.get().modules,
             appJourneys: extraOn(control, "appJourneys") ? (projects.get(project.id) ?? project).appJourneys?.filter((j) => !j.off) : undefined,
+            // Round 9: the owner's test plan (a draft the owner never saved is not used).
+            testPlan: (projects.get(project.id) ?? project).testPlan,
             connections,
             dataDir: this.dataDir,
           });

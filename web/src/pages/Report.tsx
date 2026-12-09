@@ -5,9 +5,9 @@ import { useEffect, useMemo, useState } from "react";
 import { fixFor } from "../../../src/fixes.ts";
 import { groupFindings, type IssueGroup } from "../../../src/group.ts";
 import type { Category, Finding, PageResult, Run, Severity } from "../../../src/types.ts";
-import { api } from "../api.ts";
+import { api, type ReleaseView } from "../api.ts";
 import { CATEGORY_LABEL, go, isMajor, pathOf, plural, scoreTone, SEVERITIES, usePoll } from "../lib.ts";
-import { FixBox, Sev } from "../ui.tsx";
+import { FixBox, Sev, TabBar } from "../ui.tsx";
 import { LiveView } from "./LiveView.tsx";
 import { ControlCard, LiveControlBar } from "./MasterControl.tsx";
 import { RunCode } from "./LiveCode.tsx";
@@ -253,6 +253,8 @@ export function Report({ id }: { id: string }) {
       )}
       <ControlCard run={run} />
 
+      {run.release && <ReleaseCard s={run.release} />}
+
       {run.siteSince ? (
         <div className="diff-banner">
           <span className="diff-label">Compared with the last test of this site (by bug ID)</span>
@@ -355,7 +357,7 @@ export function Report({ id }: { id: string }) {
         </section>
       )}
 
-      <div className="tabs sticky-tabs">
+      <TabBar barClassName="sticky-tabs">
         <button className={tab === "summary" ? "active" : ""} onClick={() => setTab("summary")}>
           Fix first {major.length > 0 && <span className="tab-count bad">{major.length}</span>}
         </button>
@@ -442,7 +444,7 @@ export function Report({ id }: { id: string }) {
             More detail…
           </button>
         )}
-      </div>
+      </TabBar>
       {tab === "summary" && (
         <>
           <section className="major">
@@ -1314,5 +1316,72 @@ function Tools({ run }: { run: Run }) {
         </div>
       ))}
     </div>
+  );
+}
+
+const DECISION_WORD = { go: "GO", "go-with-risks": "GO WITH RISKS", "no-go": "NO-GO" } as const;
+const COVERAGE_WORD = { tested: "Tested", partly: "Partly", "not-tested": "Not tested" } as const;
+
+/** Round 9 (Lucky: "a release summary with coverage, not tested and why, risks, and a Go / No-go recommendation"). */
+function ReleaseCard({ s }: { s: ReleaseView }) {
+  return (
+    <section className={`card release-card ${s.decision}`}>
+      <div className="release-head">
+        <span className={`release-decision ${s.decision}`}>{DECISION_WORD[s.decision]}</span>
+        <div>
+          <b>{s.headline}</b>
+          <div className="muted small">A recommendation from the test results; the owner decides.</div>
+        </div>
+      </div>
+      <ul className="small">
+        {s.reasons.map((r) => (
+          <li key={r}>{r}</li>
+        ))}
+      </ul>
+      <details>
+        <summary>Coverage ({s.coverage.filter((c) => c.status === "tested").length} of {s.coverage.length} areas fully tested)</summary>
+        <table className="table small">
+          <tbody>
+            {s.coverage.map((c) => (
+              <tr key={c.area}>
+                <td>{c.area}</td>
+                <td className={c.status === "tested" ? "ok" : "warn"}>{COVERAGE_WORD[c.status]}</td>
+                <td className="muted">{c.detail}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </details>
+      {s.notTested.length > 0 && (
+        <details>
+          <summary>Not tested and why ({s.notTested.length})</summary>
+          <ul className="small">
+            {s.notTested.map((n) => (
+              <li key={n.what}>
+                <b>{n.what}</b>: {n.why}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {s.risks.length > 0 && (
+        <details>
+          <summary>Risks ({s.risks.length})</summary>
+          <table className="table small">
+            <tbody>
+              {s.risks.map((r) => (
+                <tr key={r.risk}>
+                  <td>{r.risk}</td>
+                  <td>
+                    <span className={`sev-badge ${r.level}`}>{r.level}</span>
+                  </td>
+                  <td className="muted">{r.status}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      )}
+    </section>
   );
 }

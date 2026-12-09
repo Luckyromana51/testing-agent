@@ -343,6 +343,8 @@ export interface ToolRunInput {
   modules?: Record<string, boolean>;
   /** Mobile apps: the project's journeys for the test phone. */
   appJourneys?: AppJourney[];
+  /** Round 9: the project's test plan. */
+  testPlan?: import("../types.js").TestPlan;
   /** The project's client connections, decrypted for this run only (connection tools use them). */
   connections?: import("../connections/types.js").ResolvedConnection[];
   dataDir?: string;
@@ -516,6 +518,7 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
             ...(input.modules ? { modules: input.modules } : {}),
             ...(result.app ? { app: result.app } : {}),
             ...(input.appJourneys ? { appJourneys: input.appJourneys } : {}),
+            ...(input.testPlan ? { testPlan: input.testPlan } : {}),
             ...(tool.needsConnection && input.connections ? { connections: input.connections, dataDir: input.dataDir } : {}),
             options,
             outDir: input.artifactsDir,

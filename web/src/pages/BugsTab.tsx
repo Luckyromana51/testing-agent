@@ -186,7 +186,7 @@ export function BugsTab({ runId, hasProject }: { runId: string; hasProject: bool
           <ul>
             {data.falseAlarms.map((f) => (
               <li key={f.key}>
-                <span className="change-tag false">Removed</span> {f.title} {f.ref && <span className="muted small">{f.ref}</span>}
+                <span className="change-tag false">{f.kind === "intended-public" ? "Intended public" : "Removed"}</span> {f.title} {f.ref && <span className="muted small">{f.ref}</span>}
                 <div className="muted small">
                   {f.reason ? `Why: ${f.reason}. ` : ""}
                   {f.pages.length ? `On ${f.pages.slice(0, 2).join(", ")}${f.pages.length > 2 ? ` and ${f.pages.length - 2} more` : ""}. ` : ""}
@@ -222,7 +222,7 @@ function BugCard({ b, runId, canMark, onChange }: { b: Bug; runId: string; canMa
         {b.underLoad && <span className="change-tag env">Measured under load</span>}
         {b.openRuns && <span className="change-tag still">Open for {b.openRuns} runs</span>}
         <span className="muted small">
-          {plural(b.pages.length, "page")} · {b.id}
+          {plural(b.pages.length, "page")} · <span className="nowrap">{b.id}</span>
         </span>
       </button>
       {open && (
@@ -286,6 +286,21 @@ function BugCard({ b, runId, canMark, onChange }: { b: Bug; runId: string; canMa
           {canMark && !asking && (
             <button className="btn small ghost" onClick={() => setAsking(true)}>
               Mark as false alarm
+            </button>
+          )}
+          {canMark && !asking && b.maybePublic && (
+            <button
+              className="btn small ghost"
+              disabled={busy}
+              title="This host is meant to be open to everyone (for example a public demo gallery). It is remembered and left out of the next tests."
+              onClick={async () => {
+                setBusy(true);
+                await api.falseAlarm(runId, b.key, "", false, "intended-public").catch(() => {});
+                setBusy(false);
+                onChange();
+              }}
+            >
+              Mark as intended public
             </button>
           )}
           {asking && (

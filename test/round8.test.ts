@@ -91,9 +91,11 @@ describe("round 8, 3: no Passed with weak proof", () => {
       report([
         result({ status: "passed" }),
         result({ id: "w1", kind: "upload-wrong-type", status: "passed" }),
-        result({ id: "double-tool", kind: "double-submit", status: "passed" }),
+        // Round 9: Race conditions counts only when the button was really pressed twice.
+        result({ id: "double-tool", kind: "double-submit", status: "passed", pressedTwice: true }),
         result({ id: "cart", kind: "cart-coupon", status: "failed" }),
-        result({ id: "pair1", kind: "form-combos", status: "passed" }),
+        // Round 9: a real pairwise task has two wrong fields, one of them a wrong value typed in.
+        result({ id: "pair1", kind: "form-combos", status: "passed", title: 'Contact form on /: combination 1 (name empty, email "name@", message filled in)' }),
       ]),
     );
     const of = (n: string) => types.find((t) => t.type === n)?.status;
@@ -161,8 +163,9 @@ describe("round 8, 9: broken text", () => {
   it("cuts a long line at a sentence end, not at a dot inside a word", () => {
     const s = 'Add the hash to your policy (see developer.mozilla.org"). Then reload the page and check the console again for any other blocked script.';
     assert.equal(cut(s, 70), 'Add the hash to your policy (see developer.mozilla.org").');
+    // Round 9 (Lucky: no "…" cut-offs): at least the first whole sentence, never cut mid-sentence.
     const short = cut(s, 30);
-    assert.ok(short.startsWith("Add the hash") && short.endsWith("…"), short);
+    assert.equal(short, 'Add the hash to your policy (see developer.mozilla.org").');
     assert.ok(!/^org/.test(cut("See developer.mozilla.org for more. Then reload.", 20)));
   });
   it("turns a title into a sensible Expected line", () => {

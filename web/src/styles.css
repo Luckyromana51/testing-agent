@@ -579,14 +579,75 @@ button {
   margin-top: 2px;
 }
 
+/*
+ * Round 9 (Lucky: "the border is cut off, and the tabs are not scrolling"): the bar holds the line
+ * under the tabs across its full width; the tabs scroll sideways inside it (thin scrollbar, mouse
+ * wheel, and arrows at the ends when more tabs are hidden), on a computer and on a phone.
+ */
+.tabbar {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  max-width: 100%;
+  border-bottom: 1px solid var(--border);
+}
 .tabs {
   display: flex;
   gap: 4px;
-  /* The line under the tabs is a shadow, so the active tab's underline covers it inside the scroll box. */
-  box-shadow: inset 0 -1px 0 var(--border);
-  /* On a phone, more tabs than fit scroll sideways inside the bar, not the page. */
+  flex: 1 1 auto;
+  min-width: 0;
   overflow-x: auto;
-  scrollbar-width: none;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-behavior: smooth;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+  /* The active tab's underline sits on the bar's line, not above it. */
+  margin-bottom: -1px;
+}
+.tabs::-webkit-scrollbar {
+  height: 4px;
+}
+.tabs::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 4px;
+}
+.tabbar-arrow {
+  position: absolute;
+  top: 0;
+  bottom: 1px;
+  z-index: 2;
+  width: 34px;
+  border: 0;
+  padding: 0;
+  font-size: 20px;
+  line-height: 1;
+  color: var(--text);
+  cursor: pointer;
+}
+.tabbar-arrow.left {
+  left: 0;
+  background: linear-gradient(to right, var(--bg) 60%, transparent);
+  text-align: left;
+  padding-left: 4px;
+}
+.tabbar-arrow.right {
+  right: 0;
+  background: linear-gradient(to left, var(--bg) 60%, transparent);
+  text-align: right;
+  padding-right: 4px;
+}
+.tabbar-arrow:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+/* Inside a panel the fade matches the panel, not the page. */
+.inspect-bar .tabbar-arrow.left {
+  background: linear-gradient(to right, var(--panel) 60%, transparent);
+}
+.inspect-bar .tabbar-arrow.right {
+  background: linear-gradient(to left, var(--panel) 60%, transparent);
 }
 .tabs button {
   flex: none;
@@ -2975,10 +3036,10 @@ textarea.code {
 .inspect-url {
   overflow-wrap: anywhere;
 }
+.inspect-bar {
+  margin: 0 18px;
+}
 .inspect-tabs {
-  padding: 0 18px;
-  margin: 0;
-  overflow-x: auto;
   flex-wrap: nowrap;
 }
 .inspect-tabs button {
@@ -6787,3 +6848,22 @@ code {
 .human-counts { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 8px 0 4px; }
 .human-counts .bad b { color: var(--bad, #b91c1c); }
 .human-head { font-weight: 600; margin-top: 10px; }
+.nowrap { white-space: nowrap; }
+
+/* Round 9: the project's test plan. */
+.plan-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0 16px; }
+.plan-goals { margin: 0 0 8px; padding-left: 20px; display: grid; gap: 4px; }
+
+/* Round 9: the release summary (Go / No-go). */
+.release-card { border-left: 5px solid var(--border); }
+.release-card.go { border-left-color: #16a34a; }
+.release-card.go-with-risks { border-left-color: #d97706; }
+.release-card.no-go { border-left-color: #dc2626; }
+.release-head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.release-decision { color: #fff; font-weight: 800; padding: 6px 12px; border-radius: 8px; letter-spacing: 0.03em; white-space: nowrap; background: #64748b; }
+.release-decision.go { background: #16a34a; }
+.release-decision.go-with-risks { background: #d97706; }
+.release-decision.no-go { background: #dc2626; }
+.release-card details { margin-top: 8px; }
+.release-card summary { cursor: pointer; font-weight: 600; }
+.release-card .table td { vertical-align: top; }

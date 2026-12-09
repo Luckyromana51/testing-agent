@@ -183,7 +183,7 @@ describe("wave 2: accessibility (colour, AAA, layout)", () => {
 
 describe("wave 2: performance", () => {
   it("frontend profile and backend calls", () => {
-    assert.ok(profileProblems({ longTasks: 5, longestTaskMs: 600, jsBytes: 4_000_000, scriptCount: 10, domNodes: 6000, cls: 0.3 }).length >= 4);
+    assert.ok(profileProblems({ longTasks: 5, longestTaskMs: 600, jsBytes: 4_000_000, scriptCount: 10, domNodes: 6000, cls: 0.3 }).length >= 3);
     assert.equal(endpointOf("https://api.x.com/users/42/posts"), "api.x.com/users/:id/posts");
     const stats = callStats([{ method: "GET", url: "https://a/x/1", status: 200, ms: 2000, bytes: 0, pageUrl: "p", type: "xhr", contentType: "", count: 1 } as any]);
     assert.equal(stats[0].maxMs, 2000);

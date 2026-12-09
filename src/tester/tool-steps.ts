@@ -18,6 +18,20 @@ export const MESSAGES_JS = `(function () {
     var t = (els[i].innerText || "").replace(/\\s+/g, " ").trim();
     if (t && t.length < 300 && out.indexOf(t) < 0) out.push(t);
   }
+  // Round 9 (Lucky: "Read the red text under each field and the banner"): the message a field points
+  // to (aria-describedby, aria-errormessage), named by its field.
+  var marked = document.querySelectorAll("[aria-invalid=true], .is-invalid, .invalid, .has-error input, .error input, input.error, textarea.error");
+  for (var a = 0; a < marked.length && out.length < 16; a++) {
+    var fld = marked[a];
+    var ids = ((fld.getAttribute("aria-errormessage") || "") + " " + (fld.getAttribute("aria-describedby") || "")).split(/\\s+/).filter(Boolean);
+    var label = (fld.labels && fld.labels[0] && fld.labels[0].innerText) || fld.getAttribute("aria-label") || fld.name || fld.type || "field";
+    label = String(label).replace(/\\s*\\*\\s*$/, "").replace(/\\s+/g, " ").trim().slice(0, 40);
+    for (var b = 0; b < ids.length; b++) {
+      var m = document.getElementById(ids[b]);
+      var mt = m && (m.innerText || "").replace(/\\s+/g, " ").trim();
+      if (mt && mt.length < 200 && m.getBoundingClientRect().height > 1) { var line = label + ": " + mt; if (out.indexOf(line) < 0 && out.indexOf(mt) < 0) out.push(line); }
+    }
+  }
   var bad = document.querySelectorAll("input:invalid, textarea:invalid, select:invalid");
   for (var j = 0; j < bad.length && j < 6; j++) { if (bad[j].validationMessage) out.push((bad[j].name || bad[j].type) + ": " + bad[j].validationMessage); }
   var gone = window.__glvToasts || [];

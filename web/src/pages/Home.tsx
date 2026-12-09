@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import type { ProductType, Schedule } from "../../../src/types.ts";
 import { api, type Meta, type TargetFields, type Upload } from "../api.ts";
 import { go } from "../lib.ts";
-import { CrawlNote, Icon, MAX_PAGES } from "../ui.tsx";
+import { CrawlNote, Icon, MAX_PAGES, TabBar } from "../ui.tsx";
 import { setView, useSimple } from "../view.ts";
 import { LOGIN_QUESTION, LoginFields, loginKind, type LoginDraft } from "./LoginFields.tsx";
 import { AgentToggles, ToolTabs, toolChoices, toolDraft, type AgentDraft, type ToolDraft } from "./ToolTabs.tsx";
@@ -262,13 +262,13 @@ export function NewProject({ meta, type }: { meta: Meta; type: ProductType }) {
 
         {type === "api" && (
           <>
-            <div className="tabs" role="tablist" aria-label="Kind of API">
+            <TabBar role="tablist" aria-label="Kind of API">
               {API_KINDS.map(([k, label]) => (
                 <button key={k} type="button" role="tab" aria-selected={apiKind === k} className={apiKind === k ? "active" : ""} onClick={() => setApiKind(k)}>
                   {label}
                 </button>
               ))}
-            </div>
+            </TabBar>
             {apiKind === "graphql" ? (
               <label className="form-field">
                 <span>GraphQL address</span>

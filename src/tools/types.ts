@@ -1,7 +1,7 @@
 import type { ConnectionKind, ResolvedConnection } from "../connections/types.js";
 import type { ModuleId } from "../modules.js";
 import type { PermissionKind } from "../permission.js";
-import type { AppJourney, AppSummary, Category, Finding, Login, ProductType, ProjectTarget, RoleLogin } from "../types.js";
+import type { AppJourney, AppSummary, Category, Finding, Login, ProductType, ProjectTarget, RoleLogin, TestPlan } from "../types.js";
 
 /** Safe tools behave like a normal visitor. Permission tools load or attack a site, only with the client's written permission. */
 export type ToolSafety = "safe" | "permission";
@@ -131,6 +131,8 @@ export interface ToolContext {
   app?: AppSummary;
   /** Mobile apps: the project's journeys for the test phone. */
   appJourneys?: AppJourney[];
+  /** Round 9: the project's test plan (journeys and risks become goals, requirements become tasks). */
+  testPlan?: TestPlan;
   /** The project's client connections (SSH, Hostinger, MCP), secrets decrypted for this run only. */
   connections?: ResolvedConnection[];
   /** The server's data folder (where an SSH connection keeps the server key it learned). */
@@ -220,6 +222,8 @@ export interface ToolTask {
   checked: string;
   /** The last step's picture. */
   screenshot?: string;
+  /** Round 9: the kind of task (contact-submit, crm-bulk...), for the release summary's main journeys. */
+  kind?: string;
 }
 
 export interface ToolTable {
