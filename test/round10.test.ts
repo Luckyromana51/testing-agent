@@ -24,7 +24,9 @@ import { releaseSummary } from "../src/release.js";
 import { COMPONENTS_JS } from "../src/tester/discover.js";
 import { outside } from "../src/tester/features.js";
 import { acceptVerdict, FORM_JS, validationVerdict, type FormState, type RawField } from "../src/tester/forms.js";
-import { riskRank } from "../src/tester/index.js";
+import { riskRank, runAiTester } from "../src/tester/index.js";
+import { rulesBrain } from "../src/tester/llm.js";
+import { startKnownBugSite } from "../src/benchmark/site.js";
 import { MARK_BANNER_JS } from "../src/tester/runner.js";
 import { readLighthouseRuns } from "../src/tools/lighthouse.js";
 import { activeMail, lookalikeRisk, parkedBy } from "../src/tools/lookalike.js";
@@ -347,6 +349,29 @@ describe("round 10, part 5: an answer key for a known-bug test site", () => {
     } finally {
       delete process.env.AUTH_DISABLED;
       await app.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("round 10: a form whose Send stays greyed out until the email is verified", () => {
+  it("says so once, and skips the form's other tasks with the reason, instead of 13 manual checks", { timeout: 300_000 }, async () => {
+    process.env.ALLOW_PRIVATE_TARGETS = "1";
+    const site = await startKnownBugSite();
+    const browser = await chromium.launch();
+    const dir = await mkdtemp(path.join(tmpdir(), "glv-r10-verify-"));
+    try {
+      const url = new URL("/verify-form", site.url).href;
+      const { report } = await runAiTester({ startUrl: url, urls: [url], brain: rulesBrain, artifactsDir: path.join(dir, "a"), workDir: path.join(dir, "w"), log: () => {}, maxPages: 1, sendForms: true, aiPlan: false, review: false, explore: false, browser });
+      const form = report.cases.filter((c) => /^(contact-|form-|double-submit|refresh-after|back-after|retry-after)/.test(c.kind));
+      const blocked = form.filter((c) => c.status === "blocked");
+      assert.equal(blocked.length, 1, blocked.map((c) => c.title).join("; "));
+      assert.match(blocked[0].actual, /email verification needed/);
+      assert.ok(form.filter((c) => c.status === "skipped" && /email is verified with a code/.test(c.actual)).length >= 10);
+      assert.ok(!form.some((c) => c.status === "passed" || c.status === "failed"));
+    } finally {
+      await browser.close();
+      await site.close();
       await rm(dir, { recursive: true, force: true });
     }
   });

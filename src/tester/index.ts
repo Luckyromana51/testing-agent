@@ -367,9 +367,12 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
       // say the same thing): the first one says why, the rest are skipped.
       // Round 10: only the tasks that need the form to go out; the form's own field checks (a field left
       // empty, a wrong email) still run, because the form checks them before it asks for the code.
-      const waits = SENDS.includes(tc.kind) && tc.steps.some((x) => x.do === "click" && x.target === "@submit") && cases.find((c) => c.url === tc.url && c.status === "blocked" && /email verification needed/i.test(c.actual));
+      // When Send itself stays greyed out until the code is typed, no task can press it: the field checks are skipped too.
+      const presses = tc.steps.some((x) => x.do === "click" && x.target === "@submit");
+      const waits = presses && cases.find((c) => c.url === tc.url && c.status === "blocked" && /email verification needed/i.test(c.actual) && (SENDS.includes(tc.kind) || /greyed out|disabled/i.test(c.actual)));
       if (waits) {
-        cases.push(plainResult(tc, "skipped", `Not run: this form cannot be sent until the email is verified with a code (see "${waits.title}": Could not test, email verification needed). Turn on the test mailbox for a test copy to run it.`));
+        const why = SENDS.includes(tc.kind) ? "this form cannot be sent until the email is verified with a code" : "the form's Send button stays greyed out until the email is verified with a code, so it cannot be pressed to check this field";
+        cases.push(plainResult(tc, "skipped", `Not run: ${why} (see "${waits.title}": Could not test, email verification needed). Turn on the test mailbox for a test copy to run it.`));
         continue;
       }
       // A requirement that is about other tasks is settled once they have run.
