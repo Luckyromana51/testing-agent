@@ -279,7 +279,7 @@ t("Backup & restore testing", "Backups complete and restorable.", ["code"], { ma
 t("Data reconciliation testing", "Records and totals match across systems.", ["api"], { manual: "Write API scenarios that compare totals from both systems." });
 
 s("Accessibility testing");
-t("Keyboard accessibility", "Everything works without a mouse.", WEB, { agents: ["a11y.keyboard"] });
+t("Keyboard accessibility", "Everything works without a mouse: every page tabbed through, and a form filled in with the keyboard alone up to its send button.", WEB, { agents: ["a11y.keyboard"], tools: ["ai-tester"], rules: ["ai-tester:keyboard-form"] });
 t("Screen reader testing", "Labels, roles, names and reading order.", ["website", "app", "mobile"], { agents: ["a11y.screen-reader", "web.accessibility"], tools: ["mac-voiceover"] });
 t("Colour contrast testing", "Text and controls have enough contrast.", ["website", "app", "mobile"], { agents: ["web.accessibility"], tools: ["appium"], rules: ["axe:color-contrast", "device:low-contrast", "device:dark-mode-low-contrast"] });
 t("Alt text testing", "Meaningful text for informative images.", WEB, { agents: ["web.accessibility", "web.seo"], rules: ["axe:image-alt", "seo:img-alt"] });
@@ -471,7 +471,7 @@ t("HTML5 games", "Canvas/WebGL game FPS, context health and JS errors in bundled
 t("Push notifications end to end", "Sends a test push through the client's own FCM/APNs and checks the deep link.", ["mobile"], { tools: ["push-send"], rules: ["push:*"] });
 t("Jira / Linear export", "Pushes a findings file into the client's own Jira/Linear, or a CSV.", RUN, { tools: ["tracker-export"], rules: ["tracker:*"] });
 t("Voice-bot / IVR testing", "Speaks prompts (Piper) and transcribes replies (Whisper) to check a voice flow.", ["website", "app", "api"], { tools: ["voice-bot"], rules: ["voice:*"] });
-t("Test management & traceability", "Requirements → test cases → results, release sign-off.", ALL, { manual: "Covered by the manual checklists and the master-control pass/fail gate; extend per enterprise client." });
+t("Test management & traceability", "Requirements → test cases → results, release sign-off.", ALL, { tools: ["ai-tester"], rules: ["ai-tester:requirement"] });
 
 s("Tested like a human");
 t("AI task testing (human-like tester)", "An AI tester explores the site, writes its own test cases, does them in a real browser and checks the result.", WEB, { tools: ["ai-tester"], rules: ["ai-tester:*"] });

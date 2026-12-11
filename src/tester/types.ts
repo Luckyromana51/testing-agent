@@ -41,6 +41,8 @@ export type ComponentKind =
   | "sort"
   | "pagination"
   | "add-to-cart"
+  /** Practice-site run (Sauce Demo): a list of products, each with its own add-to-cart button. */
+  | "product-list"
   | "cart-link"
   | "checkout-button"
   | "cookie-banner"
@@ -136,6 +138,14 @@ export type Action =
   | { do: "cart-quantity"; value: string }
   /** Round 8: in the cart, type a coupon code and apply it (opens "Have a coupon?" first when needed). */
   | { do: "coupon"; code: string }
+  /** Practice-site run: open the cart by its link or icon (a shop's cart is not always at /cart). */
+  | { do: "open-cart" }
+  /** Practice-site run: fill the checkout's details form (never a card or payment field) and read it back. Nothing is sent. */
+  | { do: "fill-checkout" }
+  /** Practice-site run (Sauce Demo): checks every product of the list on the page (at most 8). */
+  | { do: "shop-catalogue"; check: "pictures" | "add-remove" | "open-each" }
+  /** Round 10: Tab from the top of the page through the form, typing into each field as it gets focus, up to the send button. Nothing is sent. */
+  | { do: "keyboard-form"; scope?: string; email?: string }
   /** Something a person can see: a field, a button (a CSS selector or plain words). */
   | { do: "visible"; target: string; label?: string }
   /**
@@ -234,6 +244,10 @@ export type CaseKind =
   | "double-submit"
   | "cart-quantity"
   | "cart-coupon"
+  /** Practice-site run (Sauce Demo): every product of a list has its own picture, goes in and out of the cart, and opens its own page. */
+  | "shop-catalogue"
+  /** Round 10, Part 3 C (Lucky: "keyboard-only task journeys"): fill a form with the keyboard alone, up to its send button. */
+  | "keyboard-form"
   /** Round 9 (Lucky: "error and state tests"): a server that never answers, refresh or Back after sending, a session that ends. */
   | "form-timeout"
   | "refresh-after-submit"

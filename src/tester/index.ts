@@ -88,6 +88,8 @@ const MODE: Partial<Record<CaseKind, WriteMode>> = {
   "filters-sort": "forms",
   pagination: "forms",
   "cart-checkout": "forms",
+  // Only the cart changes (each product is put in and taken out again): nothing is ordered.
+  "shop-catalogue": "forms",
   "cart-quantity": "forms",
   "cart-coupon": "forms",
   "cookie-banner": "forms",
@@ -96,6 +98,8 @@ const MODE: Partial<Record<CaseKind, WriteMode>> = {
   // Validation cases read only: if a form sends bad details with no warning, that is the finding.
   "signup-validation": "none",
   "contact-validation": "none",
+  // Round 10: types into the form with the keyboard and stops at the send button.
+  "keyboard-form": "none",
   "forgot-password": "none",
   newsletter: "none",
   // Round 7: read-only too. The offline and server-error cases make the failure up in the browser.
@@ -370,7 +374,11 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
       // When Send itself stays greyed out until the code is typed, no task can press it: the field checks are skipped too.
       const presses = tc.steps.some((x) => x.do === "click" && x.target === "@submit");
       const waits = presses && cases.find((c) => c.url === tc.url && c.status === "blocked" && /email verification needed/i.test(c.actual) && (SENDS.includes(tc.kind) || /greyed out|disabled/i.test(c.actual)));
-      if (waits) {
+      // Item 15 (Lucky: "Handle the email Verify step (use a test inbox)"): with the test mailbox on
+      // and sending allowed, the task runs and presses Verify, reads the code and types it. It is
+      // skipped only when that was tried on this form and the code did not come.
+      const verifyHere = Boolean(waits && o.mailUrl && sendForms && !/test mailbox/i.test(waits.actual));
+      if (waits && !verifyHere) {
         const why = SENDS.includes(tc.kind) ? "this form cannot be sent until the email is verified with a code" : "the form's Send button stays greyed out until the email is verified with a code, so it cannot be pressed to check this field";
         cases.push(plainResult(tc, "skipped", `Not run: ${why} (see "${waits.title}": Could not test, email verification needed). Turn on the test mailbox for a test copy to run it.`));
         continue;
@@ -388,9 +396,15 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
       // Test mode reads only: the form is sent, and the request is stopped in the browser.
       // A case that adds files to a tool may upload them (round 8: the error cases of a tool too).
       const kindMode = MODE[tc.kind] ?? "none";
-      const mode = tc.testMode ? "none" : kindMode === "none" && tc.steps.some((x) => x.do === "upload") ? "uploads" : kindMode;
+      // A field check on a form that asks for an email code first sends the code request too, so it
+      // runs like a send (the owner allowed sending, and the code goes to the test mailbox).
+      const mode = verifyHere ? "forms" : tc.testMode ? "none" : kindMode === "none" && tc.steps.some((x) => x.do === "upload") ? "uploads" : kindMode;
       const runOpts = { browser, artifactsDir: o.artifactsDir, mode, log: o.log, signal: o.signal, ...(o.mailUrl ? { mailUrl: o.mailUrl } : {}), ...(tc.signedIn && state ? { storageState: state as string } : {}) };
-      const first = await runCase(tc, runOpts);
+      let first = await runCase(tc, runOpts);
+      // Item 15: the first task to meet a form's Verify step ran without sending. With the test mailbox
+      // on and sending allowed, it runs again the way the later tasks on that form do: it verifies.
+      if (!verifyHere && o.mailUrl && sendForms && mode !== "forms" && mode !== "test-copy" && first.steps.some((x) => !x.ok && /Turn on "Send forms" for a test copy/.test(x.error ?? "")))
+        first = await runCase(tc, { ...runOpts, mode: "forms" });
       let verdict = judge(tc, first);
       let tries = 1;
       let failures = verdict.status === "failed" ? 1 : 0;

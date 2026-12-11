@@ -195,7 +195,7 @@ export function planCases(input: PlanInput): TestCase[] {
           why: `${p.url} has a sign-in form and a test login was given.`,
           url: p.url,
           steps: [
-            { do: "fill", target: `${login.selector} input[type=email], ${login.selector} input[type=text]`, value: creds.username as string },
+            { do: "fill", target: `${login.selector} input[type=email], ${login.selector} input[type=text], ${login.selector} input:not([type])`, value: creds.username as string },
             { do: "fill", target: `${login.selector} input[type=password]`, value: creds.password as string },
             { do: "click", target: `${login.selector} button[type=submit], ${login.selector} input[type=submit], ${login.selector} button` },
             { do: "wait", ms: 3000 },
@@ -214,7 +214,7 @@ export function planCases(input: PlanInput): TestCase[] {
         why: `${p.url} has a sign-in form. A wrong password must be refused with a clear message.`,
         url: p.url,
         steps: [
-          { do: "fill", target: `${login.selector} input[type=email], ${login.selector} input[type=text]`, value: creds?.username ?? "glv-test-nobody@example.com" },
+          { do: "fill", target: `${login.selector} input[type=email], ${login.selector} input[type=text], ${login.selector} input:not([type])`, value: creds?.username ?? "glv-test-nobody@example.com" },
           { do: "fill", target: `${login.selector} input[type=password]`, value: "Wrong-Password-GLV-1" },
           { do: "click", target: `${login.selector} button[type=submit], ${login.selector} input[type=submit], ${login.selector} button` },
           { do: "wait", ms: 3000 },
@@ -252,7 +252,7 @@ export function planCases(input: PlanInput): TestCase[] {
         why: `${p.url} has a forgot-password form.`,
         url: p.url,
         steps: [
-          { do: "fill", target: `${forgot.selector} input[type=email], ${forgot.selector} input[type=text]`, value: "not-an-email" },
+          { do: "fill", target: `${forgot.selector} input[type=email], ${forgot.selector} input[type=text], ${forgot.selector} input:not([type])`, value: "not-an-email" },
           { do: "click", target: `${forgot.selector} button[type=submit], ${forgot.selector} input[type=submit], ${forgot.selector} button` },
           { do: "wait", ms: 2000 },
         ],
@@ -274,6 +274,18 @@ export function planCases(input: PlanInput): TestCase[] {
         severity: "medium",
         by: "rules",
         field: ["*"],
+      });
+      // Round 10, Part 3 C (Lucky: "keyboard-only task journeys").
+      out.push({
+        id: id("keyboard-form"),
+        kind: "keyboard-form",
+        title: "Contact form: fill it in with the keyboard only (nothing is sent)",
+        why: `${p.url} has a contact form. People who cannot use a mouse (and many screen reader users) move with Tab and type: every field and the send button must be reachable that way, in a sensible order (WCAG 2.1.1).`,
+        url: p.url,
+        steps: [{ do: "keyboard-form", scope: contact.selector, email: input.testEmail || ENQUIRY.email }, { do: "screenshot", label: "the form filled with the keyboard" }],
+        expected: "Tab reaches every field and then the send button, and typing fills each field. Nothing is sent.",
+        severity: "medium",
+        by: "rules",
       });
       const test = !input.sendForms;
       out.push({
@@ -395,11 +407,12 @@ export function planCases(input: PlanInput): TestCase[] {
         steps: [
           { do: "click", target: cart.selector as string, label: `the "${cart.label.replace(/^Add to cart: /, "")}" button` },
           { do: "wait", ms: 2500 },
-          { do: "open", url: "/cart" },
+          { do: "open-cart" },
           { do: "wait", ms: 1500 },
           { do: "not-see", text: "cart is empty" },
           { do: "click", target: "Checkout" },
           { do: "wait", ms: 3000 },
+          { do: "fill-checkout" },
           { do: "screenshot", label: "checkout (stopped before payment)" },
         ],
         expected: "The product is in the cart and the checkout page opens with its form. The test stops there: no order is placed.",
@@ -407,7 +420,7 @@ export function planCases(input: PlanInput): TestCase[] {
         by: "rules",
       });
       // Round 8 (Lucky: business-logic tests for shops). Only the cart changes: nothing is ordered or paid.
-      const toCart: Action[] = [{ do: "click", target: cart.selector as string, label: `the "${cart.label.replace(/^Add to cart: /, "")}" button` }, { do: "wait", ms: 2500 }, { do: "open", url: "/cart" }, { do: "wait", ms: 1500 }, { do: "not-see", text: "cart is empty" }];
+      const toCart: Action[] = [{ do: "click", target: cart.selector as string, label: `the "${cart.label.replace(/^Add to cart: /, "")}" button` }, { do: "wait", ms: 2500 }, { do: "open-cart" }, { do: "wait", ms: 1500 }, { do: "not-see", text: "cart is empty" }];
       out.push({
         id: id("cart-quantity"),
         kind: "cart-quantity",
@@ -430,6 +443,29 @@ export function planCases(input: PlanInput): TestCase[] {
         severity: "medium",
         by: "rules",
       });
+    }
+    // Practice-site run (Sauce Demo, problem_user): every product showed the same picture, some Add to
+    // cart and Remove buttons did nothing, and product names opened another product. A person checks
+    // each product of the list, not only the first.
+    const list = comps.find((c) => c.kind === "product-list");
+    if (list && first("catalogue")) {
+      const n = Math.min(Number(list.meta?.count ?? 3), 8);
+      const shop = (check: "pictures" | "add-remove" | "open-each", title: string, why: string, expected: string): TestCase => ({
+        id: `${id("shop-catalogue")}-${check}`,
+        kind: "shop-catalogue",
+        title,
+        why,
+        url: p.url,
+        steps: [{ do: "shop-catalogue", check }, { do: "screenshot", label: "the product list after the check" }],
+        expected,
+        severity: "medium",
+        by: "rules",
+      });
+      out.push(
+        shop("pictures", "Product list: each product shows its own picture", `${p.url} lists ${n}+ products. A wrong or repeated picture makes visitors buy the wrong thing.`, "Every product has its own picture, and every picture loads."),
+        shop("add-remove", `Product list: add each product to the cart, then remove it (${n} products)`, `${p.url} lists ${n}+ products, each with its own Add to cart button. The first one working does not prove the others do.`, "Each Add to cart puts that product in the cart (the cart count goes up or the button turns into Remove), and each Remove takes it out again. Nothing is ordered."),
+        shop("open-each", `Product list: open each product and check it is the right one (${n} products)`, `${p.url} lists ${n}+ products. Each name or picture should open that product's own page.`, "Each product opens a page with that same product's name, never another product or a not-found page."),
+      );
     }
     const banner = comps.find((c) => c.kind === "cookie-banner");
     if (banner && first("cookie")) {
@@ -621,6 +657,9 @@ export function judge(tc: TestCase, d: RunData): Verdict {
 
   // Round 7: a combination the form does not need (the field is not marked required): skipped.
   if (failedStep && /^Skip: /.test(failedStep.error ?? "")) return { status: "skipped", actual: `Not needed: ${(failedStep.error ?? "").slice(6)}.` };
+  // Practice-site run (Sauce Demo checkout): one field's typing landed in another. Read back from the
+  // form itself after every field was filled, so it is what the visitor would see.
+  if (d.filled?.crosstalk?.length && !tc.field?.length) return { status: "failed", actual: `${d.filled.crosstalk[0]}.${d.filled.crosstalk.length > 1 ? ` Also: ${d.filled.crosstalk.slice(1, 3).join("; ")}.` : ""} A visitor cannot fill in this form correctly.`, severity: "medium" };
   // Round 9: after the session ended, what the next screen showed (before the general "Needs manual check").
   if (tc.kind === "session-timeout" && failedStep && /asks to sign in/i.test(failedStep.text)) return sessionVerdict(d, failedStep.error ?? "");
   // A button that is disabled until something is chosen (a page, a file) was not pressed: that is
@@ -922,8 +961,36 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       return { status: "passed", actual: `Results showed (${d.finalUrl}).` };
     case "search-nothing":
       if (failedStep) return { status: "blocked", actual: failedStep.error ?? "" };
-      if (/no (results|matches|products|items)|nothing (was )?found|0 results|didn't match|did not match|try (a )?different/i.test(d.finalText)) return { status: "passed", actual: 'The page said there were no results.' };
+      // Practice-site run (the-internet home page filter): "No examples match." is a no-results message too.
+      if (/no (results|matches|match|products|items)|\bno \w+(?: \w+)? match(es|ed)?\b|nothing (was )?(found|matches)|0 results|didn't match|did not match|try (a )?different/i.test(d.finalText)) return { status: "passed", actual: 'The page said there were no results.' };
       return { status: "failed", actual: 'No "no results" message: the visitor sees an empty or unchanged page.' };
+    case "keyboard-form": {
+      if (failedStep) return { status: "blocked", actual: `Could not test: ${failedStep.error}` };
+      const k = d.keyboard;
+      if (!k) return { status: "blocked", actual: "Could not test: the keyboard journey did not run." };
+      const names = (l: string[]) => l.map((x) => `"${x}"`).join(", ");
+      // Focus went all the way round (or reached the button) without these: a keyboard user cannot get there.
+      const ranOut = k.presses >= 250 && !k.send;
+      const problems = [
+        k.missed.length && !ranOut ? `Tab never reaches ${names(k.missed)}, so a keyboard user cannot fill ${k.missed.length === 1 ? "it" : "them"} in` : "",
+        k.hasSend && !k.send && !ranOut && !k.sendDisabled ? "Tab never reaches the send button, so a keyboard user cannot send the form" : "",
+      ].filter(Boolean);
+      if (problems.length) return { status: "failed", actual: `${problems.join("; ")}. Tab reached: ${names(k.reached) || "no field"}.`, severity: "medium" };
+      // A greyed-out button never takes focus in any browser: the form still wants something (a correct
+      // answer, a rating) the test could not give. Practice run: Juice Shop's feedback form.
+      if (k.sendDisabled) return { status: "blocked", actual: `Needs manual check: Tab reached every field (${names(k.reached)}), but the send button stays greyed out until the form is complete (it wants something the test could not give, such as a correct answer or a rating), and a greyed-out button cannot take focus. Check by hand that Tab reaches it once the form is filled in.` };
+      if (ranOut) return { status: "blocked", actual: `Needs manual check: after 250 presses of Tab the keyboard had not reached the form's send button (the page has a very long Tab order before it). Fields reached: ${names(k.reached) || "none"}.` };
+      if (k.untyped.length) return { status: "blocked", actual: `Needs manual check: Tab reached every field, but typing with the keyboard changed nothing in ${names(k.untyped)} (it may be a custom box that needs another key).` };
+      return { status: "passed", actual: `With the keyboard alone, Tab reached all ${k.reached.length} field${k.reached.length === 1 ? "" : "s"} in this order: ${names(k.reached)}${k.hasSend ? ", then the send button" : ""}, and typing filled each one. Nothing was sent.` };
+    }
+    case "shop-catalogue": {
+      // Practice-site run: "Found:" is what the check saw itself, product by product; anything else
+      // (safe mode stopped the cart, too few products to compare) is not the shop's fault.
+      if (failedStep && /^Found: /.test(failedStep.error ?? "")) return { status: "failed", actual: (failedStep.error ?? "").slice(7), severity: "medium" };
+      if (failedStep && /^Skip: /.test(failedStep.error ?? "")) return { status: "skipped", actual: `Not needed: ${(failedStep.error ?? "").slice(6)}.` };
+      if (failedStep) return { status: "blocked", actual: `Needs manual check: Could not test: ${failedStep.error}` };
+      return { status: "passed", actual: d.catalogue ?? "Every product worked." };
+    }
     case "cart-checkout":
       if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}` };
       return { status: "passed", actual: `The product went into the cart and checkout opened (${d.finalUrl}). Stopped before payment.${d.stopped.length ? ` Safe mode stopped: ${d.stopped.join("; ")}.` : ""}` };

@@ -11,7 +11,7 @@ import { BEACON, guard, isFormBody, NEVER_CLICK, type WriteMode } from "./safety
 import type { Action, OutputCheck, OutputExpectation, StepRecord, TestCase } from "./types.js";
 import { getReady, mainButton, MESSAGES_JS, pressAndWait, type Got } from "./tool-steps.js";
 import { newEmail } from "./features.js";
-import { fillForm, fillNote, FORM_JS, TEST_PERSON, type FillReport, type FormState } from "./forms.js";
+import { CLOSE_DIALOG_JS, closePopup, fillForm, fillNote, FORM_JS, keyboardForm, TEST_PERSON, type FillReport, type FormState, type KeyboardReport } from "./forms.js";
 
 
 /*
@@ -27,6 +27,10 @@ export interface RunData {
   consoleErrors: string[];
   pageErrors: string[];
   failedRequests: string[];
+  /** Practice-site run: what the product-list check saw when every product worked. */
+  catalogue?: string;
+  /** Round 10: what the keyboard-only journey through a form saw. */
+  keyboard?: KeyboardReport;
   /** Requests safe mode stopped. */
   stopped: string[];
   /** Tracking events seen (GA4 page_view, Meta PageView...). */
@@ -158,7 +162,36 @@ export const MARK_BANNER_JS = `(function () {
   return n;
 })()`;
 
+/**
+ * Tasks about a pop-up itself: the pop-up stays open for them. The cookie banner's own task is not
+ * one: the closer never touches a cookie banner, and a welcome pop-up over it must go first.
+ */
+const POPUP_KINDS = new Set<string>(["modal", "chat-widget", "newsletter"]);
+
 const isSelector = (t: string) => /^(css=|xpath=|\/\/|#|\.|\[|[a-z]+\[|[a-z]+[#.][\w-])/i.test(t) || /^(input|button|a|form|select|textarea)(\[|$)/i.test(t);
+
+/** Splits a CSS selector list at its top-level commas (not inside brackets, :not(...) or quotes). */
+export function selectorParts(css: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let quote = "";
+  let cur = "";
+  for (const ch of css) {
+    if (quote) {
+      if (ch === quote) quote = "";
+    } else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === "(" || ch === "[") depth++;
+    else if (ch === ")" || ch === "]") depth--;
+    else if (ch === "," && depth === 0) {
+      if (cur.trim()) out.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
 
 /** Finds what a step points at, the way a person would: by role and name, label, placeholder, text; then the closest match. */
 export async function locate(page: Page, target: string, kind: "click" | "field"): Promise<{ locator: Locator; how?: string }> {
@@ -181,9 +214,28 @@ export async function locate(page: Page, target: string, kind: "click" | "field"
       const v = (await byValue.nth(i).getAttribute("value")) ?? "";
       if (re.test(v)) return { locator: byValue.nth(i) };
     }
+    // Practice run (Juice Shop: "Me want it!"): a playful label. The common consent tools name their
+    // accept button in its class or id (cookieconsent's cc-allow / cc-dismiss, OneTrust, Cookiebot,
+    // CookieYes); a banner with one button only offers that one choice.
+    const byName = scope.locator(".cc-allow, .cc-dismiss, #onetrust-accept-btn-handler, #CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll, [data-cky-tag=accept-button], button[id*=accept i], button[class*=accept i], [role=button][class*=accept i]").filter({ visible: true });
+    if ((await byName.count().catch(() => 0)) > 0) return { locator: byName.first() };
+    const only = scope.locator("button, [role=button], input[type=submit], input[type=button]").filter({ visible: true });
+    if ((await only.count().catch(() => 0)) === 1 && !/reject|decline|deny|refuse|settings|preferences|manage|customi[sz]e|more|learn|close|^\s*[×✕✖x]\s*$/i.test(`${(await only.first().innerText().catch(() => "")) || ""} ${(await only.first().getAttribute("aria-label").catch(() => "")) || ""}`.trim())) return { locator: only.first() };
     throw new Error(`Could not find "${target}" on the page`);
   }
-  if (isSelector(target)) return { locator: page.locator(target.replace(/^css=/, "")).first() };
+  if (isSelector(target)) {
+    // Practice run (Juice Shop): "form button[type=submit], form button" means "the submit button,
+    // else any button". As one CSS list the page's order wins, and the password's eye button came
+    // first, so the test pressed it instead of Log in. Each part is tried in turn, visible first.
+    const css = target.replace(/^css=/, "");
+    const parts = /^(xpath=|\/\/)/.test(css) ? [] : selectorParts(css);
+    if (parts.length > 1)
+      for (const part of parts) {
+        const l = page.locator(part).filter({ visible: true });
+        if ((await l.count().catch(() => 0)) > 0) return { locator: l.first() };
+      }
+    return { locator: page.locator(css).first() };
+  }
   const tries: Locator[] =
     kind === "field"
       ? [page.getByLabel(target, { exact: false }), page.getByPlaceholder(target, { exact: false }), page.getByRole("textbox", { name: target }), page.locator(`[name="${target.replace(/"/g, "")}"]`)]
@@ -257,6 +309,14 @@ function describeStep(a: Action, files: Record<string, string>): string {
       return `In the cart, type ${a.value} into the quantity box and update the cart`;
     case "coupon":
       return `In the cart, type the made-up coupon code "${a.code}" and apply it`;
+    case "open-cart":
+      return "Open the cart (its link or icon)";
+    case "fill-checkout":
+      return "Fill in the checkout details with test data (never card or payment fields), and check each field kept what was typed. Nothing is sent";
+    case "keyboard-form":
+      return "With the keyboard only (no mouse): press Tab from the top of the page, type into each field of the form as it gets focus, and Tab on to the send button. Nothing is sent";
+    case "shop-catalogue":
+      return a.check === "pictures" ? "Look at each product's picture in the list" : a.check === "add-remove" ? "Add each product to the cart, checking the cart count each time, then remove each one" : "Open each product from the list and check its page shows that product";
     case "visible":
       return `Check ${a.label ?? `"${a.target}"`} shows`;
     case "needs-login":
@@ -388,6 +448,12 @@ export async function runCase(tc: TestCase, opts: RunOptions): Promise<RunData> 
       n++;
       data.steps.push({ n, text, ok: true, ms: 0, url: page.url(), screenshot: await shoot(n) });
     };
+    // Practice run (Juice Shop): a welcome pop-up covers the page and every click times out. A
+    // visitor closes it first with its own button; a task about pop-ups themselves keeps it.
+    if (!POPUP_KINDS.has(tc.kind)) {
+      const before = (await page.evaluate(`(${CLOSE_DIALOG_JS})(${JSON.stringify(wanted)})`).catch(() => "")) as string;
+      if (before && !before.startsWith("?") && !(await closePopup(page, wanted))) await state.sub(`Close the pop-up that covers the page ("${before.slice(0, 50)}") with its own button, as a visitor would`);
+    }
     for (const step of tc.steps) {
       opts.signal?.throwIfAborted();
       const t0 = Date.now();
@@ -401,6 +467,21 @@ export async function runCase(tc: TestCase, opts: RunOptions): Promise<RunData> 
         await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
       } catch (e) {
         error = (e as Error).message.split("\n")[0].slice(0, 300);
+        // Practice run (Juice Shop): a welcome pop-up that opens a moment after the page covers the
+        // field, and the step times out. A visitor closes it and tries again; so does the test, once.
+        if (!POPUP_KINDS.has(tc.kind) && /timeout|intercepts pointer events|not visible|stays inside a pop-up/i.test((e as Error).message)) {
+          const open = (await page.evaluate(`(${CLOSE_DIALOG_JS})(${JSON.stringify(wanted)})`).catch(() => "")) as string;
+          if (open && !open.startsWith("?") && !(await closePopup(page, wanted))) {
+            await state.sub?.(`Close the pop-up that opened over the page ("${open.slice(0, 50)}") with its own button, and try again`);
+            error = undefined;
+            try {
+              await doStep(page, context, step, files, data, tc, opts, state);
+              await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
+            } catch (e2) {
+              error = (e2 as Error).message.split("\n")[0].slice(0, 300);
+            }
+          }
+        }
       }
       // Round 10: the form right after Send (and the wait after it): each field's own message and the
       // banner, read again after every step until the page is reloaded or left.
@@ -469,6 +550,8 @@ interface StepState {
   pressedStep?: boolean;
   /** Round 10: what the step did, said after its text ("filled 6 fields: ..."). */
   note?: string;
+  /** Item 15: the email Verify step is running: its code requests are not the form's send (a made-up error or slow server leaves them alone). */
+  verifying?: boolean;
   /** Round 10: Send was pressed: the form is read after each step until the page is reloaded or left. */
   submitted?: boolean;
   formScope?: string;
@@ -507,6 +590,37 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
       return;
     case "coupon":
       return applyCoupon(page, a.code);
+    case "open-cart":
+      return openCart(page);
+    case "fill-checkout": {
+      const found = (await page
+        .evaluate(`(function () {
+          var fs = document.querySelectorAll("form");
+          for (var i = 0; i < fs.length; i++) {
+            var f = fs[i], r = f.getBoundingClientRect();
+            if (r.width < 2 || f.querySelector("input[type=password]")) continue;
+            var text = f.querySelectorAll("input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=checkbox]):not([type=radio])");
+            if (text.length < 2) continue;
+            var pay = Array.prototype.some.call(f.querySelectorAll("input, select"), function (x) { return /^cc-/.test(x.getAttribute("autocomplete") || "") || /card|cvv|cvc|expir|security code/i.test((x.name || "") + " " + (x.id || "") + " " + (x.getAttribute("placeholder") || "")); });
+            if (pay) continue;
+            f.setAttribute("data-glv-checkout", "1");
+            return true;
+          }
+          return false;
+        })()`)
+        .catch(() => false)) as boolean;
+      if (!found) return;
+      const { report } = await fillForm(page, "[data-glv-checkout]", { email: "glv-test@example.com" });
+      data.filled = report;
+      state.note = fillNote(report);
+      return;
+    }
+    case "shop-catalogue":
+      data.catalogue = await shopCatalogue(page, a.check, state);
+      return;
+    case "keyboard-form":
+      data.keyboard = await keyboardForm(page, a.scope, a.email ?? "glv-test@example.com");
+      return;
     case "page-ok": {
       const status = (await page.evaluate("(performance.getEntriesByType('navigation')[0] || {}).responseStatus || 0").catch(() => 0)) as number;
       const head = ((await page.evaluate("(document.title || '') + ' ' + ((document.querySelector('h1') || {}).innerText || '')").catch(() => "")) as string).slice(0, 300);
@@ -540,7 +654,10 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
       state.note = fillNote(report);
       // Round 10 (Lucky: "Handle the email Verify step (use a test inbox)"): on a test copy with the
       // test mailbox on, the code is read from the mailbox and typed in before Send.
-      if (form && opts.mailUrl && (opts.mode === "forms" || opts.mode === "test-copy")) {
+      // When the task changes the email on purpose (left empty, a wrong address), the code is not asked
+      // for: the task is about that field, and the form's own message for it is what is judged.
+      const emailUnderTest = report.changed.some((c) => c.kind === "email");
+      if (form && opts.mailUrl && (opts.mode === "forms" || opts.mode === "test-copy") && !emailUnderTest) {
         const v = await verifyButton(form);
         if (v) await verifyEmail(page, form, v, opts.mailUrl, state);
       }
@@ -651,7 +768,7 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
     case "slow-server":
       await context.route("**/*", async (route) => {
         const req = route.request();
-        if (["GET", "HEAD", "OPTIONS"].includes(req.method()) || isInfraUrl(req.url()) || BEACON.test(req.url())) return route.fallback();
+        if (["GET", "HEAD", "OPTIONS"].includes(req.method()) || isInfraUrl(req.url()) || BEACON.test(req.url()) || state.verifying) return route.fallback();
         // Round 10: in a form's case only the form's own send counts (not a status check the page makes).
         const marks = formMarks(tc);
         if (marks.length && !isFormBody(req.postData(), marks)) return route.fallback();
@@ -670,7 +787,7 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
       let left = a.times ?? Infinity;
       await context.route("**/*", async (route) => {
         const req = route.request();
-        if (["GET", "HEAD", "OPTIONS"].includes(req.method()) || isInfraUrl(req.url())) return route.fallback();
+        if (["GET", "HEAD", "OPTIONS"].includes(req.method()) || isInfraUrl(req.url()) || state.verifying) return route.fallback();
         if (!ownSite(req.url(), tc.url) || left <= 0) return route.fallback();
         const marks = formMarks(tc);
         if (marks.length && !isFormBody(req.postData(), marks)) return route.fallback();
@@ -699,7 +816,7 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
     case "fake-success":
       await context.route("**/*", async (route) => {
         const req = route.request();
-        if (["GET", "HEAD", "OPTIONS"].includes(req.method()) || isInfraUrl(req.url()) || BEACON.test(req.url())) return route.fallback();
+        if (["GET", "HEAD", "OPTIONS"].includes(req.method()) || isInfraUrl(req.url()) || BEACON.test(req.url()) || state.verifying) return route.fallback();
         if (!ownSite(req.url(), tc.url)) return route.fallback();
         const marks = formMarks(tc);
         if (marks.length && !isFormBody(req.postData(), marks)) return route.fallback();
@@ -1039,6 +1156,145 @@ async function cartQuantity(page: Page, value: string): Promise<{ value: string;
   return { value: now, valid, negative: neg ? text.slice(Math.max(0, neg.index - 30), neg.index + 20).replace(/\s+/g, " ").trim() : null };
 }
 
+/** Practice-site run (Sauce Demo's cart is /cart.html, opened by an icon): the cart by its link, else /cart. */
+async function openCart(page: Page): Promise<void> {
+  const link = page
+    .locator('a[href*="cart" i]:not([href*="add" i]), [data-test*="cart-link" i], [class*="cart_link" i], [class*="cart-link" i], [class*="cartlink" i], a[aria-label*="cart" i], button[aria-label*="cart" i]')
+    .filter({ visible: true })
+    .filter({ hasNotText: /add to|remove/i })
+    .first();
+  if (await link.count().catch(() => 0)) {
+    const before = page.url();
+    await link.click({ timeout: 5000 }).catch(() => {});
+    await page.waitForLoadState("domcontentloaded").catch(() => {});
+    await page.waitForTimeout(800);
+    if (page.url() !== before) return;
+  }
+  await page.goto(new URL("/cart", page.url()).href, { waitUntil: "domcontentloaded", timeout: 45_000 });
+}
+
+/** Marks each product of the list (at most 8): its card, its add button and the link that opens it, with its name and picture. */
+const SHOP_JS = `(function () {
+  function shown(el) { if (!el) return false; var r = el.getBoundingClientRect(); var s = getComputedStyle(el); return r.width > 1 && r.height > 1 && s.visibility !== "hidden" && s.display !== "none"; }
+  function txt(el) { return ((el && (el.innerText || el.value || el.getAttribute("aria-label"))) || "").replace(/\\s+/g, " ").trim(); }
+  var ADD = /^(add to (cart|bag|basket)|add)$/i, BTN = "button, a, [role=button], input[type=submit]";
+  function adds(el) { return Array.prototype.filter.call(el.querySelectorAll(BTN), function (x) { return ADD.test(txt(x)) || /^remove$/i.test(txt(x)); }).length; }
+  var all = Array.prototype.filter.call(document.querySelectorAll(BTN), function (b) { return shown(b) && ADD.test(txt(b)); });
+  var out = [];
+  for (var i = 0; i < all.length && out.length < 8; i++) {
+    var b = all[i], card = b;
+    while (card.parentElement && card.parentElement !== document.body && adds(card.parentElement) <= 1) card = card.parentElement;
+    if (card === b) continue;
+    var nameEl = card.querySelector("[class*=name i], [class*=title i], h2, h3, h4, [itemprop=name]");
+    var name = txt(nameEl);
+    if (!name) { var ls = card.querySelectorAll("a"); for (var k = 0; k < ls.length && !name; k++) if (!ADD.test(txt(ls[k]))) name = txt(ls[k]); }
+    var open = nameEl ? (nameEl.closest("a") || nameEl.querySelector("a") || nameEl) : null;
+    if (!open) { var im = card.querySelector("a img"); open = im ? im.closest("a") : null; }
+    var img = card.querySelector("img");
+    var n = out.length;
+    card.setAttribute("data-glv-shop-card", String(n));
+    b.setAttribute("data-glv-shop-add", String(n));
+    if (open) open.setAttribute("data-glv-shop-open", String(n));
+    out.push({ i: n, name: name.slice(0, 80), img: img ? (img.currentSrc || img.src || "") : "", imgOk: img ? img.complete && img.naturalWidth > 0 : true, open: !!open });
+  }
+  return out;
+})()`;
+
+/** The number on the cart icon (0 when there is none). */
+const CART_COUNT_JS = `(function () {
+  var el = document.querySelector('[class*=cart i] [class*=badge i], [class*=cart_badge i], [class*=cart-badge i], [class*=cart-count i], [class*=cart_count i], [class*=cartcount i], [data-test*=cart-badge i], .cart-contents-count, [class*=basket i] [class*=count i], [class*=cart i] [class*=count i]');
+  var t = el ? el.innerText : "";
+  var m = /\\d+/.exec(t || "");
+  return m ? Number(m[0]) : 0;
+})()`;
+
+type ShopItem = { i: number; name: string; img: string; imgOk: boolean; open: boolean };
+
+/** Practice-site run (Sauce Demo, problem_user): checks every product of the list, not only the first. Throws "Found: ..." for a problem it saw. */
+async function shopCatalogue(page: Page, check: "pictures" | "add-remove" | "open-each", state: StepState): Promise<string> {
+  const listUrl = page.url();
+  const mark = async () => ((await page.evaluate(SHOP_JS).catch(() => [])) ?? []) as ShopItem[];
+  const items = await mark();
+  if (items.length < 3) throw new Error(`Skip: the page lists only ${items.length} product${items.length === 1 ? "" : "s"} with an Add to cart button, too few to compare`);
+  const file = (u: string) => decodeURIComponent((u.split(/[?#]/)[0].split("/").pop() ?? u).slice(0, 80));
+  if (check === "pictures") {
+    const withPic = items.filter((x) => x.img);
+    if (withPic.length < 3) throw new Error("Skip: fewer than 3 products have a picture");
+    const by = new Map<string, string[]>();
+    for (const x of withPic) by.set(x.img, [...(by.get(x.img) ?? []), x.name]);
+    const [src, names] = [...by.entries()].sort((a, b) => b[1].length - a[1].length)[0];
+    if (names.length === withPic.length) throw new Error(`Found: all ${names.length} products show the same picture (${file(src)}), so none shows its own photo: ${names.slice(0, 4).join(", ")}${names.length > 4 ? "..." : ""}.`);
+    if (names.length >= 3) throw new Error(`Found: ${names.length} different products share one picture (${file(src)}): ${names.slice(0, 4).join(", ")}.`);
+    const broken = withPic.filter((x) => !x.imgOk);
+    if (broken.length) throw new Error(`Found: ${broken.length} product picture${broken.length === 1 ? " does" : "s do"} not load: ${broken.map((x) => x.name).slice(0, 4).join(", ")}.`);
+    return `Each of the ${withPic.length} products has its own picture, and every picture loaded.`;
+  }
+  if (check === "add-remove") {
+    const count = async () => ((await page.evaluate(CART_COUNT_JS).catch(() => 0)) ?? 0) as number;
+    // The card shows a Remove button (the card's text runs words together: "Red MugRemove").
+    const removeBtn = (i: number) => page.locator(`[data-glv-shop-card="${i}"]`).locator("button, a, [role=button], input[type=button], input[type=submit]").filter({ hasText: /^\s*remove\s*$/i });
+    const showsRemove = async (i: number) => (await removeBtn(i).count().catch(() => 0)) > 0;
+    const addDead: string[] = [];
+    const removeDead: string[] = [];
+    const added: ShopItem[] = [];
+    for (const x of items) {
+      const before = await count();
+      await page.locator(`[data-glv-shop-add="${x.i}"]`).click({ timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(700);
+      if (page.url() !== listUrl) {
+        await page.goto(listUrl, { waitUntil: "domcontentloaded" }).catch(() => {});
+        await mark();
+        continue;
+      }
+      const after = await count();
+      if (after > before || (await showsRemove(x.i))) added.push(x);
+      else addDead.push(x.name);
+    }
+    if (addDead.length) await state.sub?.(`Add to cart did nothing for ${addDead.length} product${addDead.length === 1 ? "" : "s"} (no change to the cart count or the button)`);
+    for (const x of added) {
+      const before = await count();
+      const rm = removeBtn(x.i).first();
+      if (!(await rm.count().catch(() => 0))) continue;
+      await rm.click({ timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(700);
+      const after = await count();
+      if (!(after < before || !(await showsRemove(x.i)))) removeDead.push(x.name);
+    }
+    const bad = [addDead.length ? `Add to cart does nothing for ${addDead.join(", ")}` : "", removeDead.length ? `Remove does nothing for ${removeDead.join(", ")} once ${removeDead.length === 1 ? "it is" : "they are"} in the cart` : ""].filter(Boolean);
+    if (bad.length) throw new Error(`Found: ${bad.join("; ")}. Checked ${items.length} products one by one: the cart count and the button did not change.`);
+    return `Each of the ${items.length} products went into the cart (the count went up) and came out again with Remove.`;
+  }
+  // open-each
+  const wrong: string[] = [];
+  let checked = 0;
+  for (const x of items) {
+    if (!x.name || !x.open) continue;
+    await page.locator(`[data-glv-shop-open="${x.i}"]`).first().click({ timeout: 5000 }).catch(() => {});
+    await page.waitForLoadState("domcontentloaded").catch(() => {});
+    await page.waitForTimeout(1200);
+    if (page.url() === listUrl) continue;
+    checked++;
+    const seen = ((await page.evaluate("(document.title || '') + '\\n' + (document.body ? document.body.innerText : '')").catch(() => "")) as string).replace(/\s+/g, " ");
+    const want = x.name.replace(/(\.\.\.|…)$/, "").slice(0, 30).toLowerCase();
+    if (!seen.toLowerCase().includes(want)) {
+      const head = ((await page.evaluate("(function () { var h = document.querySelector('h1, h2, [class*=details_name i], [class*=product i][class*=name i], [class*=product i][class*=title i]'); return h ? h.innerText : ''; })()").catch(() => "")) as string).replace(/\s+/g, " ").trim().slice(0, 80);
+      const nf = /not found|no longer available|does not exist|404/i.exec(seen)?.[0];
+      wrong.push(`"${x.name}" opened ${nf ? `"${head || nf}" (a not-found page)` : head ? `"${head}"` : "a page without that product"} (${new URL(page.url()).pathname}${new URL(page.url()).search})`);
+      if (wrong.length === 1) await state.sub?.(`Open "${x.name}" from the list: the page shows ${head ? `"${head}"` : "another product"}`);
+    }
+    await page.goBack({ waitUntil: "domcontentloaded" }).catch(() => {});
+    if (page.url() !== listUrl) await page.goto(listUrl, { waitUntil: "domcontentloaded" }).catch(() => {});
+    await page.waitForTimeout(500);
+    await mark();
+  }
+  if (checked < 2) throw new Error("Skip: the product names do not open their own pages here");
+  // A product that opens a not-found page is the worst case: name it first, whatever its place in the list.
+  const notFound = wrong.filter((w) => w.includes("(a not-found page)"));
+  const shown = [...notFound, ...wrong.filter((w) => !notFound.includes(w))].slice(0, 4);
+  if (wrong.length) throw new Error(`Found: ${wrong.length} of ${checked} products open the wrong page${notFound.length ? ` (${notFound.length} open${notFound.length === 1 ? "s" : ""} a not-found page)` : ""}: ${shown.join("; ")}.`);
+  return `Each of the ${checked} products opened its own page.`;
+}
+
 /** Round 8: types a coupon code in the cart and applies it, opening a "Have a coupon?" link first when the box is hidden. */
 async function applyCoupon(page: Page, code: string): Promise<void> {
   const BOX = 'input[name*="coupon" i], input[id*="coupon" i], input[placeholder*="coupon" i], input[name*="promo" i], input[placeholder*="promo" i], input[placeholder*="discount code" i], input[aria-label*="coupon" i]';
@@ -1072,6 +1328,12 @@ async function clickSubmit(page: Page, state: StepState, scope?: string, waitMs 
       // (email verification needed)"): a form whose Send waits for the email to be verified.
       const v = await verifyButton(form);
       if (v && !(await firstUsableButton(form))) {
+        // Item 15: with the test mailbox on, a task that leaves the email empty or wrong on purpose can
+        // never be sent on this form (that email cannot be verified, so Send stays greyed out). It is
+        // not possible here, which is not a bug and not a "could not test" for the whole form.
+        const address = (await form.locator("input[type=email], input[name*=mail i]").first().inputValue({ timeout: 2000 }).catch(() => "")).trim();
+        if (verify?.mailUrl && verify.canSend && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(address))
+          throw new Error(`Skip: on this form Send stays greyed out until the email is verified with a code, and this task leaves the email ${address ? `as "${address}"` : "empty"}, which cannot be verified, so it can never be sent. Check by hand that Verify refuses it`);
         if (!verify?.mailUrl || !verify.canSend)
           throw new Error(
             `Needs manual check: Could not test (email verification needed). The form has a "Verify" button by the email field and its Send button stays greyed out until the email is verified with a code. ${verify?.mailUrl ? 'Turn on "Send forms" for a test copy' : "Turn on the test mailbox for a test copy"} so the test can read the code, or check the form by hand`,
@@ -1091,6 +1353,10 @@ async function clickSubmit(page: Page, state: StepState, scope?: string, waitMs 
     if (Date.now() > end) break;
     await page.waitForTimeout(500);
   }
+  // Practice run (Juice Shop's feedback form): the button is there but greyed out, because the form
+  // still wants something the test could not give (a CAPTCHA answer, a star rating).
+  const grey = scope ? await page.locator(scope).first().locator("button[type=submit][disabled], button[type=submit][aria-disabled=true], input[type=submit][disabled]").count().catch(() => 0) : 0;
+  if (grey) throw new Error("Could not press the form's Send button: it stays greyed out, so the form still wants something the test could not give (for example a CAPTCHA answer or a rating)");
   throw new Error("Could not find the form's Send button");
 }
 
@@ -1119,6 +1385,15 @@ async function verifyEmail(page: Page, form: Locator, button: Locator, mailUrl: 
   const address = (await email.inputValue({ timeout: 2000 }).catch(() => "")).trim();
   if (!address) throw new Error("Needs manual check: Could not test (email verification needed): the email field is empty, so there is nowhere to send the code");
   const since = Date.now() - 2000;
+  state.verifying = true;
+  try {
+    await sendAndType(page, button, mailUrl, address, since, state);
+  } finally {
+    state.verifying = false;
+  }
+}
+
+async function sendAndType(page: Page, button: Locator, mailUrl: string, address: string, since: number, state: StepState): Promise<void> {
   await button.click({ timeout: 8000 });
   await state.sub?.(`Press "Verify" by the email field (a code goes to ${address} in the test mailbox)`);
   const mail = await newEmail(mailUrl, address, since, 60_000);
@@ -1129,8 +1404,19 @@ async function verifyEmail(page: Page, form: Locator, button: Locator, mailUrl: 
   if (!n) throw new Error(`Needs manual check: Could not test (email verification needed): the code ${code} arrived, but the test found no box to type it into`);
   if (n === 1) await otp.first().fill(code);
   else for (let i = 0; i < Math.min(n, 8); i++) await otp.nth(i).fill(code[i] ?? "").catch(() => {});
-  const confirm = page.locator("button, [role=button]").filter({ hasText: /^\s*(verify|confirm|submit code|check code|ok)\s*$/i }).filter({ visible: true }).first();
-  if (await confirm.count().catch(() => 0)) await confirm.click({ timeout: 5000 }).catch(() => {});
+  // The button that checks the code. Not the "Verify" button pressed above: on many forms pressing
+  // it again only sends a new code (practice run: the code box had its own "Confirm" button).
+  const sent = await button.elementHandle().catch(() => null);
+  const confirms = page.locator("button, [role=button]").filter({ hasText: /^\s*(verify( code| email)?|confirm( code)?|submit code|check code|ok|continue)\s*$/i }).filter({ visible: true });
+  let pressed = false;
+  for (let i = 0; i < Math.min(await confirms.count().catch(() => 0), 6) && !pressed; i++) {
+    const c = confirms.nth(i);
+    if (sent && (await c.evaluate((el, v) => el === v, sent).catch(() => false))) continue;
+    pressed = await c.click({ timeout: 5000 }).then(() => true, () => false);
+  }
+  // No separate button: the same button often turns into "Confirm" or checks the code itself; else Enter.
+  if (!pressed && /confirm|check|submit/i.test(await button.innerText({ timeout: 1000 }).catch(() => ""))) pressed = await button.click({ timeout: 5000 }).then(() => true, () => false);
+  if (!pressed) await otp.last().press("Enter").catch(() => {});
   await page.waitForTimeout(1500);
   await state.sub?.(`Type the code ${code} from the email`);
 }

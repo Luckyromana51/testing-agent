@@ -33,8 +33,10 @@ export type View = "desktop" | "phone";
 
 export function baselineKey(url: string, view: View): string {
   const u = new URL(url);
-  u.hash = "";
-  return createHash("sha1").update(`${u.origin}${u.pathname}${u.search}|${view}`).digest("hex").slice(0, 20);
+  // Practice-site run (Juice Shop): every #/ screen of a single-page app was compared with the home
+  // page's picture, so 14 screens "looked different". A #/ route is its own screen with its own picture.
+  if (!/^#!?\/./.test(u.hash)) u.hash = "";
+  return createHash("sha1").update(`${u.origin}${u.pathname}${u.search}${u.hash}|${view}`).digest("hex").slice(0, 20);
 }
 
 interface BaselineIndex {

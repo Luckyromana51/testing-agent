@@ -229,7 +229,9 @@ export const mediaPlaysAgent: PageAgent = {
       for (var i = 0; i < els.length; i++) {
         var m = els[i];
         var src = m.currentSrc || m.src || (m.querySelector("source") || {}).src || "";
-        if (!src && !m.querySelector("source")) { out.push({ src: "(no source)", ok: false, why: "no file set" }); continue; }
+        // Practice-site run (the-internet's /permissions camera preview): a player with no file is a
+        // place for a live camera or a stream the page sets by script, not a video that fails.
+        if (!src && !m.querySelector("source")) continue;
         // Round 7: the open-source test browser has no H.264, HEVC or AAC (a licence limit): a file
         // in those formats that "does not play" here may play for every visitor.
         var typ = ((m.querySelector("source") || {}).type || "").toLowerCase();

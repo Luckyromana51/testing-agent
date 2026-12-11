@@ -179,7 +179,7 @@ export function forgotLinkCase(pub: SiteMap): TestCase | undefined {
       { do: "click", target: 'css=a:text-matches("forgot|reset|lost (your )?password", "i"):visible, button:text-matches("forgot|reset|lost (your )?password", "i"):visible', label: 'the "Forgot password" link' },
       { do: "wait", ms: 1500 },
       { do: "page-ok" },
-      { do: "visible", target: "css=input[type=email]:visible, input[name*=email i]:visible, input[name*=user i]:visible, input[type=text]:visible", label: "a box for the email address" },
+      { do: "visible", target: "css=input[type=email]:visible, input[name*=email i]:visible, input[name*=user i]:visible, input[type=text]:visible, input:not([type]):visible", label: "a box for the email address" },
     ],
     expected: "A reset form opens, asking for the email address.",
     severity: "medium",
@@ -528,6 +528,8 @@ const LINKS: [RegExp, CaseKind[]][] = [
   [/contact|enquir|inquir|lead/i, ["contact-validation", "contact-submit", "form-combos"]],
   [/menu|navigation|nav bar/i, ["main-menu"]],
   [/cart|checkout|basket/i, ["cart-checkout"]],
+  [/product (list|page|picture|image)s?|catalog(ue)?|each product/i, ["shop-catalogue"]],
+  [/keyboard|tab key|without (a )?mouse/i, ["keyboard-form"]],
   [/book|meeting|appointment|demo/i, ["book-meeting"]],
   [/filter|sort/i, ["filters-sort"]],
   [/create|add|edit|delete|record/i, ["create-edit-delete", "open-record"]],
@@ -577,7 +579,7 @@ const KIND_WORDS: Partial<Record<CaseKind, string>> = {
   search: "search", "search-nothing": "search with no results", "forgot-password": "forgot password", "forgot-password-link": "the forgot-password link",
   "email-arrives": "the email arriving in the test inbox", "signup-validation": "sign-up form checks", login: "sign-in", "login-wrong-password": "sign-in with a wrong password",
   "upload-convert": "upload and convert", "upload-wrong-type": "a wrong file type", "contact-validation": "contact form checks", "contact-submit": "sending the contact form",
-  "form-combos": "form combinations", "main-menu": "the main menu", "cart-checkout": "the cart", "book-meeting": "booking a meeting", "filters-sort": "filters and sorting",
+  "form-combos": "form combinations", "main-menu": "the main menu", "cart-checkout": "the cart", "shop-catalogue": "the product list", "keyboard-form": "the form with the keyboard only", "book-meeting": "booking a meeting", "filters-sort": "filters and sorting",
   "create-edit-delete": "create, edit and delete (test copy)", "open-record": "opening a record", "role-access": "each role's screens", "signed-out-blocked": "signed-out pages staying closed",
   "form-offline": "no connection", "form-server-error": "a server error",
 };
@@ -1089,7 +1091,7 @@ export async function emailCases(o: { browser: Browser; site: SiteMap; mailUrl?:
       await pg.evaluate(COMPONENTS_JS).catch(() => {});
       const sel = page.components.find((c) => c.kind === kind)?.selector ?? "form";
       const form = pg.locator(sel).first();
-      await form.locator("input[type=email], input[name*=email i], input[type=text]").first().fill(address, { timeout: 8000 });
+      await form.locator("input[type=email], input[name*=email i], input[type=text], input:not([type])").first().fill(address, { timeout: 8000 });
       if (password) for (const f of await form.locator("input[type=password]").all()) await f.fill(password, { timeout: 5000 }).catch(() => {});
       for (const f of await form.locator("input[name*=name i]:not([type=email]):not([name*=user i])").all()) await f.fill("GLV Test", { timeout: 3000 }).catch(() => {});
       const since = Date.now();

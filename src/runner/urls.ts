@@ -26,6 +26,20 @@ export function isHashRouted(origin: string): boolean {
  * Normalises a URL for de-duplication: drops the #hash and trailing slash. A hash that is a screen
  * of a one-page app (#/contacts, #!/leads) is kept: it is a different screen, not a place on the page.
  */
+/**
+ * Practice-site run (the-internet: "/add_remove_elements/" works, "/add_remove_elements" is a 404):
+ * the address to open is the one the site linked, with its trailing slash. normaliseUrl() is only
+ * the key that tells two links to the same page apart. Pure.
+ */
+export function linkedAddress(raw: string): string {
+  const key = normaliseUrl(raw);
+  const u = new URL(raw);
+  if (u.pathname === "/" || !u.pathname.endsWith("/")) return key;
+  const v = new URL(key);
+  v.pathname += "/";
+  return v.toString();
+}
+
 export function normaliseUrl(raw: string): string {
   const u = new URL(raw);
   if (!/^#!?\/./.test(u.hash) && !(HASH_ROUTED.has(u.origin) && HASH_ROUTE.test(u.hash))) u.hash = "";

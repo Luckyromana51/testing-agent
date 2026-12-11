@@ -1327,6 +1327,8 @@ function Tools({ run }: { run: Run }) {
 const DECISION_WORD = { go: "GO", "go-with-risks": "GO WITH RISKS", "no-go": "NO-GO" } as const;
 const COVERAGE_WORD = { tested: "Tested", partly: "Partly", "not-tested": "Not tested" } as const;
 
+const TRACE_WORD = { passed: "Passed", failed: "Failed", blocked: "Could not test", skipped: "Skipped", "not run": "Not run" } as const;
+
 /** Round 9 (Lucky: "a release summary with coverage, not tested and why, risks, and a Go / No-go recommendation"). */
 function ReleaseCard({ s }: { s: ReleaseView }) {
   return (
@@ -1381,10 +1383,44 @@ function ReleaseCard({ s }: { s: ReleaseView }) {
                     <span className={`sev-badge ${r.level}`}>{r.level}</span>
                   </td>
                   <td className="muted">{r.status}</td>
+                  <td className="muted">{r.confidence ? `${r.confidence} confidence` : ""}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+        </details>
+      )}
+      {(s.trace?.length ?? 0) > 0 && (
+        <details>
+          <summary>
+            Requirements, tests and results ({s.trace!.filter((t) => t.result === "passed").length} of {s.trace!.length} passed)
+          </summary>
+          <table className="table small">
+            <tbody>
+              {s.trace!.map((t) => (
+                <tr key={t.requirement}>
+                  <td>{t.requirement}</td>
+                  <td className="muted">{t.test}</td>
+                  <td className={t.result === "passed" ? "ok" : "warn"}>{TRACE_WORD[t.result]}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      )}
+      {(s.signOff?.length ?? 0) > 0 && (
+        <details>
+          <summary>
+            Acceptance sign-off ({s.signOff!.filter((x) => x.state === "done").length} of {s.signOff!.length} ticked)
+          </summary>
+          <ul className="small signoff">
+            {s.signOff!.map((x) => (
+              <li key={x.item} className={x.state === "done" ? "ok" : x.state === "open" ? "warn" : "muted"}>
+                {x.state === "done" ? "☑" : "☐"} {x.item}
+                {x.state === "open" ? " (open)" : x.state === "owner" ? " (the owner's line)" : ""}
+              </li>
+            ))}
+          </ul>
         </details>
       )}
       {(s.outside?.length ?? 0) > 0 && (

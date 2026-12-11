@@ -44,6 +44,8 @@ const FLOW_KINDS: CaseKind[] = [
   "double-submit",
   "cart-quantity",
   "cart-coupon",
+  "shop-catalogue",
+  "keyboard-form",
   // Round 9: state tests and the CRM suite.
   "form-timeout",
   "refresh-after-submit",
@@ -132,7 +134,8 @@ function typeRows(cs: CaseResult[], report: TesterReport): TypeProof[] {
     // no-internet tests. Map only real tests"): a double press that really happened, and form
     // combinations with two wrong fields at once (one of them a wrong value typed in), that ran.
     ["Race conditions", cs.filter((c) => c.kind === "double-submit" && c.pressedTwice)],
-    ["Business logic (stores)", of(["cart-quantity", "cart-coupon"])],
+    ["Business logic (stores)", of(["cart-quantity", "cart-coupon", "shop-catalogue"])],
+    ["Keyboard-only journeys (accessibility)", of(["keyboard-form"])],
     ["State tests (refresh, Back, session timeout, double send)", of(STATE).filter((c) => c.kind !== "double-submit" || c.pressedTwice)],
     ["CRM suite (test copy, cleaned up)", of(CRM)],
     ["Test data per field type", cs.filter((c) => c.kind === "form-formats" || (c.kind === "form-combos" && isRealPairwise(c)))],

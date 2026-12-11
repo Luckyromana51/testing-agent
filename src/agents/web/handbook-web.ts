@@ -649,7 +649,7 @@ const MISSPELT: Record<string, string> = {
   persistant: "persistent", posession: "possession", prefered: "preferred", privelege: "privilege", priviledge: "privilege", proffesional: "professional",
   profesional: "professional", publically: "publicly", realy: "really", reccomend: "recommend", recomend: "recommend", recieve: "receive",
   recieved: "received", refered: "referred", relevent: "relevant", religous: "religious", repitition: "repetition", resturant: "restaurant",
-  responsibilty: "responsibility", seperate: "separate", seperately: "separately", sucess: "success", succesful: "successful", successfull: "successful",
+  responsibilty: "responsibility", seperate: "separate", seperately: "separately", sucess: "success", succesful: "successful", successfull: "successful", unsuccesful: "unsuccessful", unsucessful: "unsuccessful", sucessfully: "successfully", succesfully: "successfully",
   supercede: "supersede", suprise: "surprise", tommorow: "tomorrow", tommorrow: "tomorrow", tounge: "tongue", truely: "truly", untill: "until",
   wierd: "weird", wich: "which", writting: "writing", servcies: "services", sevices: "services", serivces: "services", solutons: "solutions",
   techonology: "technology", tecnology: "technology", developement: "development", delivary: "delivery", recieving: "receiving", payement: "payment",
@@ -685,6 +685,11 @@ export const spellingAgent: PageAgent = {
     for (const w of words) {
       const right = MISSPELT[w.toLowerCase()];
       if (right) wrong.set(`"${w}" → ${right}`, (wrong.get(`"${w}" → ${right}`) ?? 0) + 1);
+    }
+    // Practice-site run (the-internet /typos): "won,t" is a comma typed for an apostrophe.
+    for (const m of text.matchAll(/\b(won|don|can|isn|aren|wasn|weren|doesn|didn|hasn|haven|hadn|wouldn|couldn|shouldn|mustn)[,;]t\b/gi)) {
+      const k = `"${m[0]}" → ${m[1]}'t`;
+      wrong.set(k, (wrong.get(k) ?? 0) + 1);
     }
     const doubles = new Set<string>();
     for (const m of text.matchAll(/\b([A-Za-z]{2,})\s+\1\b/gi)) if (!OK_DOUBLES.test(m[1]) && m[0].split(/\s+/)[0] === m[0].split(/\s+/)[1]) doubles.add(m[0].replace(/\s+/g, " "));

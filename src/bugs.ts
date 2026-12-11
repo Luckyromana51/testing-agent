@@ -466,6 +466,9 @@ const TIMING = /^(perf:(lcp|ttfb|cls|fcp)|slow-page|heavy-page|lighthouse:|game:
 /** The same element on most pages: one element in the site template, not a bug per page. Never for speed numbers. */
 function isTemplate(g: IssueGroup): boolean {
   if (g.pages.length < 5 || TIMING.test(g.key) || TIMING.test(g.first.rule)) return false;
+  // Practice-site run (the-internet): six different missing pages are not "the same element in the
+  // site template". A page that answers with an error has no element to share.
+  if (/^(page-error-status|page-load-failed|broken-link)$/.test(g.first.rule) || g.items.every((f) => !f.evidence)) return false;
   const counts = new Map<string, number>();
   for (const f of g.items) {
     const k = (f.evidence ?? f.title).split("\n")[0].replace(/\d+/g, "#");
@@ -565,8 +568,21 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
           ? `${(lcp.length ? "Main content appeared after " : "")}${speed!.value}${seenOn}`
           : `${plainText(rep.title).replace(/\.$/, "")}${foundLines && !similar(foundLines, plainText(rep.title)) && !measured ? `: ${foundLines}` : ""}${g.pages.length === 1 ? ` (on ${where(rep.pageUrl)})` : ""}.${seenOn}`;
   // Round 9: a page that answers with an error says which page links to it, so the link can be fixed.
-  const linkedFrom = /^(page-error-status|page-load-failed)$/.test(rep.rule) ? /Linked from (\S+?)\.?(?:\s|$)/.exec(rep.detail)?.[1] : undefined;
-  const actualText = linkedFrom && !actual.includes("Linked from") ? `${actual} Linked from ${where(linkedFrom)}: fix or remove the link there.` : actual;
+  // Practice-site run (the-internet): /about and /contact-us were linked from /disappearing_elements,
+  // /users/1 to 3 from /hovers. Each page that links to a missing one is named, with what it links to.
+  const sources = new Map<string, string[]>();
+  if (/^(page-error-status|page-load-failed)$/.test(rep.rule))
+    for (const x of g.items) {
+      const src = /Linked from (\S+?)\.?(?:\s|$)/.exec(x.detail)?.[1];
+      if (src) sources.set(src, [...(sources.get(src) ?? []), where(x.pageUrl)]);
+    }
+  const linkedText = [...sources.entries()].map(([src, to]) => (sources.size === 1 && g.pages.length <= 1 ? where(src) : `${where(src)} (to ${to.slice(0, 4).join(", ")}${to.length > 4 ? "..." : ""})`)).join(" and ");
+  // Several broken links on one page are one bug: each one is named, with its answer.
+  const brokenList =
+    rep.rule === "broken-link" && g.items.length > 1
+      ? ` Broken links: ${[...new Set(g.items.map((x) => (x.evidence ?? "").split("\n")[0].replace(/\s+/g, " ").trim()).filter(Boolean))].slice(0, 6).map((e) => e.replace(/^https?:\/\/[^/]+/, "")).join("; ")}.`
+      : "";
+  const actualText = (linkedText && !actual.includes("Linked from") ? `${actual} Linked from ${linkedText}: fix or remove the link${sources.size > 1 || g.pages.length > 1 ? "s" : ""} there.` : actual) + brokenList;
   // Round 8: a CSP block's own fix names the exact hash to add; it beats the general advice.
   const ownFix = rep.rule === "csp-violation" ? /\bFix: (.+)$/s.exec(rep.detail)?.[1] : undefined;
   // Round 10 (Lucky: "The Fix text lists a grievance officer, which the notice already has"): the

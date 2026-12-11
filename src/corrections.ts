@@ -11,7 +11,7 @@
  * corrections made since.
  */
 
-export const CHECKS_VERSION = 10;
+export const CHECKS_VERSION = 11;
 
 export interface Correction {
   /** The CHECKS_VERSION that first had the corrected check. */
@@ -36,6 +36,14 @@ export const CORRECTIONS: Correction[] = [
   { version: 10, rule: /^(dpdp:notice-[a-z-]+|family:privacy-notice)$/, what: "the privacy notice card lists only what is really missing" },
   { version: 10, rule: /^seo:no-localbusiness-schema$/, what: "LocalBusiness schema is asked for only on sites with a physical address" },
   { version: 10, rule: /^ui:long-lines$/, what: "line length on Hindi and other Indian-script text is measured by the column's width, not characters" },
+  // Practice-site runs (the-internet, Sauce Demo, Juice Shop, W3C's BAD demo), 11 December 2026.
+  { version: 11, rule: /^(page-error-status|broken-link|page-load-failed)$/, what: "a page that asks for a password (401) and a link that downloads a file are not broken pages; a link is opened as the site wrote it (with its trailing slash)" },
+  { version: 11, rule: /^(sec:no-https|sec:password-over-http|sec:hsts-missing|sec:no-https-redirect|seo:sitemap-wrong-host)$/, what: "on a copy of the site on this computer or a private network, HTTPS and sitemap checks are a note to check the live site" },
+  { version: 11, rule: /^a11y:keyboard-trap$/, what: "focus inside a shadow root and the parts of a date or time box are not a keyboard trap" },
+  { version: 11, rule: /^(media:[a-z-]+|mediaa11y:no-captions|videoseo:no-schema)$/, what: "a camera preview or a video player with no file set is not a video that fails to play" },
+  { version: 11, rule: /^dpdp:english-only$/, what: '"privacy notice only in English" is said only when there is a privacy notice' },
+  { version: 11, rule: /^visual:[a-z-]+$/, what: "each screen of a one-page app (#/...) is compared with its own approved picture" },
+  { version: 11, rule: /^ai-tester:(contact-[a-z]+|form-[a-z-]+|search-nothing)$/, what: 'a one-field chat box is not a contact form, and "No examples match." counts as a no-results message' },
 ];
 
 /** The rule of a history rule key ("rule|title words@template" or "rule@template"). Pure. */

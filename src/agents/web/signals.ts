@@ -24,6 +24,15 @@ export function listen(page: Page): PageSignals {
     insecure: [],
     requests: [],
     responses: [],
+    pending: new Map(),
+    slow: [],
+  };
+  const done = (req: Request) => {
+    const t0 = s.pending!.get(req.url());
+    if (t0 === undefined) return;
+    s.pending!.delete(req.url());
+    const ms = Date.now() - t0;
+    if (ms >= 10_000 && s.slow!.length < 20) s.slow!.push({ url: req.url(), ms });
   };
   // The page's own address (and its redirects) is reported by the crawler, not as a resource.
   const isMainDocument = (req: { isNavigationRequest(): boolean; frame(): unknown }) => {
@@ -45,6 +54,7 @@ export function listen(page: Page): PageSignals {
   });
   page.on("pageerror", (err) => !/\/cdn-cgi\//.test(err.stack ?? "") && s.pageErrors.push(err.message.slice(0, 300)));
   page.on("requestfailed", (req) => {
+    done(req);
     if (isInfraUrl(req.url())) return; // Cloudflare's own files (Round 7)
     const reason = req.failure()?.errorText ?? "failed";
     if (reason.includes("ERR_ABORTED")) return; // navigation away, not a real failure
@@ -61,11 +71,13 @@ export function listen(page: Page): PageSignals {
   });
   page.on("request", (req) => {
     if (isInfraUrl(req.url())) return;
+    if (!isMainDocument(req) && s.pending!.size < 500) s.pending!.set(req.url(), Date.now());
     s.requests.push(req.url());
     if (req.url().startsWith("http://") && !isMainDocument(req)) s.insecure.push(req.url());
   });
   // What the network inspector reads: every answer with its headers and size.
   page.on("requestfinished", (req) => {
+    done(req);
     void (async () => {
       const res = await req.response().catch(() => null);
       if (!res || s.responses.length >= 1500 || isInfraUrl(req.url())) return;
@@ -266,14 +278,17 @@ export const resourcesAgent: PageAgent = {
   products: WEB_PRODUCTS,
   stage: "end",
   run({ url, signals: s }) {
+    // Practice-site run (the-internet /broken_images): say what is missing when it is only pictures.
+    const pics = s.badResponses.length > 0 && s.badResponses.every((r) => /\.(jpe?g|png|gif|webp|avif|svg|ico|bmp)(\?|$)/i.test(r.replace(/^\d+\s+/, "")));
+    const n = new Set(s.badResponses).size;
     return [
       ...group(
         url,
         s.badResponses,
         "broken-resource",
         "medium",
-        "resource(s) returned an error status",
-        "Images, scripts or styles the page needs could not be loaded.",
+        pics ? (n === 1 ? "image does not load (broken image)" : "images do not load (broken images)") : "resource(s) returned an error status",
+        pics ? "The page shows a broken picture: the image file answers with an error. Fix the address or upload the file." : "Images, scripts or styles the page needs could not be loaded.",
       ),
       ...group(
         url,
@@ -283,6 +298,47 @@ export const resourcesAgent: PageAgent = {
         "request(s) failed to load",
         "The browser could not fetch these files at all (DNS, network or blocked).",
       ),
+    ];
+  },
+};
+
+/**
+ * Practice-site run (the-internet /slow: "a rogue GET request that takes 30 seconds"): a request the
+ * page makes that is still waiting after 10 s keeps the browser's loading sign on and holds back what
+ * depends on it. A request already waiting for 3 s is given up to 12 s before it is judged.
+ */
+export const hangingRequestsAgent: PageAgent = {
+  id: "web.hanging-requests",
+  name: "Requests that hang",
+  description: "Finds requests the page makes that take 10 seconds or more to answer (or never do), which keep the page loading.",
+  category: "performance",
+  engine: "web",
+  products: WEB_PRODUCTS,
+  stage: "end",
+  async run({ url, signals: s, page }) {
+    const old = () => [...(s.pending ?? new Map()).entries()].filter(([u]) => !isInfraUrl(u));
+    const waiting = old().filter(([, t]) => Date.now() - t >= 3_000);
+    if (waiting.length) {
+      const until = Math.min(...waiting.map(([, t]) => t)) + 12_000;
+      while (Date.now() < until && old().some(([, t]) => Date.now() - t >= 3_000)) await page.waitForTimeout(500);
+    }
+    const hung = old().filter(([, t]) => Date.now() - t >= 10_000).map(([u, t]) => ({ url: u, ms: Date.now() - t, still: true }));
+    const all = [...(s.slow ?? []).map((x) => ({ ...x, still: false })), ...hung].filter((x) => !isInfraUrl(x.url));
+    if (!all.length) return [];
+    const worst = all.sort((a, b) => b.ms - a.ms)[0];
+    return [
+      finding({
+        category: "performance",
+        rule: "perf:hanging-request",
+        severity: "medium",
+        title: `A request takes ${Math.round(worst.ms / 1000)} s or more (the page keeps loading)`,
+        detail: "The page asks the server for something that takes 10 seconds or more to answer, so the browser keeps showing that the page is loading and anything waiting for it stays empty. Make it answer quickly, load it later, or give it a timeout.",
+        pageUrl: url,
+        evidence: all
+          .slice(0, 5)
+          .map((x) => `${x.url.replace(/^https?:\/\/[^/]+/, "")}  ${x.still ? `still waiting after ${Math.round(x.ms / 1000)} s` : `answered after ${Math.round(x.ms / 1000)} s`}`)
+          .join("\n"),
+      }),
     ];
   },
 };

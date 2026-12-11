@@ -60,6 +60,8 @@ export const TASK_FIXES: Record<string, Fix> = {
   pagination: { steps: "Make the next-page links open the next page of results, with no repeated or missing items.", effort: "hours" },
   "cart-checkout": { steps: "Make Add to cart put the product in the cart and let the visitor reach checkout; check the cart and checkout pages are not cached for visitors.", effort: "hours" },
   "cart-quantity": { steps: "Refuse a quantity below 1 in the cart, in the page and on the server; never show a negative price or total.", effort: "minutes" },
+  "keyboard-form": { steps: "Make every field and the send button reachable with Tab in reading order: use real <input>, <select>, <textarea> and <button> elements, remove tabindex=\"-1\" from them, and give custom boxes tabindex=\"0\" and key handling.", effort: "hours" },
+  "shop-catalogue": { steps: "Give each product its own picture and its own page link (check the product id in each link), and make every Add to cart and Remove button change the cart for that product.", effort: "hours" },
   "cart-coupon": { steps: "Check coupon codes on the server against the real list, refuse unknown or expired codes with a message, and never apply a discount for a made-up code.", effort: "hours" },
   // Round 9: state tests and the CRM suite.
   "form-timeout": { steps: "When Send is pressed, turn the button grey and show \"Sending…\" until the server answers; show \"Thank you\" only after a successful answer, and an error with a Try again button after a timeout (for example 20 s).", effort: "minutes" },

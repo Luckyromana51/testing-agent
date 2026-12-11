@@ -65,16 +65,24 @@ export interface ReportOptions {
   plan?: TestPlan;
 }
 
+const CONFIDENCE_WORD = { high: "High", medium: "Medium", low: "Low" } as const;
+
 /** Round 9 (Lucky: "a release summary with coverage, not tested and why, risks, and a Go / No-go recommendation"). */
 export function releaseSection(s: ReleaseSummary): string {
   const COV = { tested: "✓ Tested", partly: "Partly", "not-tested": "Not tested" } as const;
   const cov = s.coverage.map((c) => `<tr><td>${esc(c.area)}</td><td class="st ${c.status === "tested" ? "passes" : c.status === "partly" ? "partial" : "not-tested"}">${COV[c.status]}</td><td>${esc(cut(c.detail, 200))}</td></tr>`).join("");
   const nt = s.notTested.map((n) => `<li><b>${esc(n.what)}</b>: ${esc(cut(n.why, 200))}</li>`).join("");
-  const risks = s.risks.map((x) => `<tr><td>${esc(x.risk)}</td><td><span class="sev ${x.level}">${SEV_WORD[x.level]}</span></td><td>${esc(cut(x.status, 200))}</td></tr>`).join("");
+  const risks = s.risks.map((x) => `<tr><td>${esc(x.risk)}</td><td><span class="sev ${x.level}">${SEV_WORD[x.level]}</span></td><td>${esc(cut(x.status, 200))}</td><td>${x.confidence ? CONFIDENCE_WORD[x.confidence] : ""}</td></tr>`).join("");
+  const RESULT = { passed: "✓ Passed", failed: "✗ Failed", blocked: "Could not test", skipped: "Skipped", "not run": "Not run" } as const;
+  const trace = (s.trace ?? []).map((t) => `<tr><td>${esc(cut(t.requirement, 160))}</td><td>${esc(cut(t.test, 160))}</td><td class="st ${t.result === "passed" ? "passes" : t.result === "failed" ? "fails" : "not-tested"}">${RESULT[t.result]}</td></tr>`).join("");
+  const SIGN = { done: "☑", open: "☐", owner: "☐" } as const;
+  const sign = (s.signOff ?? []).map((x) => `<li>${SIGN[x.state]} ${esc(x.item)}${x.state === "open" ? " <b>(open)</b>" : x.state === "owner" ? " ________________" : ""}</li>`).join("");
   return `<section class="release ${s.decision}"><h2>Release summary: <span class="decision">${DECISION_WORD[s.decision]}</span></h2><p><b>${esc(s.headline)}</b> This is a recommendation; the owner decides.</p><ul>${s.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
 <details open><summary><b>Coverage</b></summary><table><tr><th>Area</th><th>Result</th><th>Detail</th></tr>${cov}</table></details>
 ${nt ? `<details><summary><b>Not tested and why (${s.notTested.length})</b></summary><ul>${nt}</ul></details>` : ""}
-${risks ? `<details open><summary><b>Risks</b></summary><table><tr><th>Risk</th><th>Level</th><th>Status</th></tr>${risks}</table></details>` : ""}
+${risks ? `<details open><summary><b>Risks</b></summary><table><tr><th>Risk</th><th>Level</th><th>Status</th><th>Confidence</th></tr>${risks}</table></details>` : ""}
+${trace ? `<details open><summary><b>Requirements, tests and results (${s.trace!.length})</b></summary><table><tr><th>Requirement</th><th>Test</th><th>Result</th></tr>${trace}</table></details>` : ""}
+${sign ? `<details open><summary><b>Acceptance sign-off</b></summary><ul class="signoff">${sign}</ul></details>` : ""}
 ${s.outside?.length ? `<details><summary><b>Outside this release (${s.outside.length})</b>: other people's domains and services, not a reason to stop the release</summary><table><tr><th>Risk</th><th>Level</th><th>Status</th></tr>${s.outside.map((x) => `<tr><td>${esc(x.risk)}</td><td><span class="sev ${x.level}">${SEV_WORD[x.level]}</span></td><td>${esc(cut(x.status, 200))}</td></tr>`).join("")}</table></details>` : ""}</section>`;
 }
 

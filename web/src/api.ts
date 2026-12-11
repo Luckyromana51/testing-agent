@@ -77,7 +77,11 @@ export interface ReleaseView {
   reasons: string[];
   coverage: { area: string; status: "tested" | "partly" | "not-tested"; detail: string }[];
   notTested: { what: string; why: string }[];
-  risks: { risk: string; level: "critical" | "high" | "medium" | "low"; status: string }[];
+  risks: { risk: string; level: "critical" | "high" | "medium" | "low"; status: string; confidence?: "high" | "medium" | "low" }[];
+  /** Round 10: each plan requirement, the task made from it and its result. */
+  trace?: { requirement: string; test: string; result: "passed" | "failed" | "blocked" | "skipped" | "not run" }[];
+  /** Round 10: the acceptance sign-off checklist, ticked from the results; "owner" is the owner's own line. */
+  signOff?: { item: string; state: "done" | "open" | "owner" }[];
   /** Round 10: risks outside the release (another party's look-alike domain). */
   outside?: { risk: string; level: "critical" | "high" | "medium" | "low"; status: string }[];
 }

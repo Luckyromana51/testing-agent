@@ -80,3 +80,22 @@ export function onlyDemoFiles(f: { pageUrl?: string; evidence?: string; title?: 
   const urls = [...`${f.title ?? ""}\n${f.evidence ?? ""}`.matchAll(/https?:\/\/[^\s"'<>)]+|(?:^|[\s"'(])(\/[^\s"'<>)]+\.[a-z0-9]{1,5})\b/gi)].map((m) => m[1] ?? m[0]);
   return urls.length > 0 && urls.every((u) => DEMO_FILES.test(u));
 }
+
+/**
+ * Practice-site runs (a local copy of the-internet, Sauce Demo and Juice Shop on 127.0.0.1): a copy
+ * on this computer or a private network is served over plain HTTP and its sitemap names the live
+ * site. That says nothing about the live site, so these checks become a note, not a bug. Pure.
+ */
+const LIVE_SITE_ONLY = /^(sec:no-https|sec:password-over-http|sec:hsts-missing|sec:no-https-redirect|seo:sitemap-wrong-host)$/;
+export function isLocalCopy(startUrl: string): boolean {
+  try {
+    const h = new URL(startUrl).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    return /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1$|0\.0\.0\.0$)/.test(h) || /\.(local|test|internal|localhost)$/.test(h);
+  } catch {
+    return false;
+  }
+}
+export function localCopyNote<T extends { rule: string; severity: string; detail: string; title: string }>(f: T, startUrl: string): T {
+  if (!LIVE_SITE_ONLY.test(f.rule) || !isLocalCopy(startUrl)) return f;
+  return { ...f, severity: "info", title: `${f.title} (a local copy: check the live site)`, detail: `Not judged here: ${new URL(startUrl).host} is a copy on this computer or a private network, which is usually served over plain HTTP and points to the live site. ${f.detail}` };
+}

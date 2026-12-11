@@ -167,7 +167,9 @@ async function dpdpFindings({ browser, origin, pages, log }: SiteContext): Promi
         });
     }
   }
-  if (!offersIndianLanguage(home.text)) {
+  // Practice-site run: with no privacy notice at all, "only in English" was a second card about a
+  // notice that does not exist (the missing notice is its own bug).
+  if (privacyUrl && !offersIndianLanguage(home.text)) {
     add(
       "dpdp:english-only",
       "low",

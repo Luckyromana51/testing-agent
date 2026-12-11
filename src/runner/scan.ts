@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
-import { isInfraCookie, onlyDemoFiles } from "../infra-noise.js";
+import { isInfraCookie, localCopyNote, onlyDemoFiles } from "../infra-noise.js";
 import path from "node:path";
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page, type Response } from "playwright";
 import { agentsFor, WEB_AGENTS } from "../agents/registry.js";
@@ -23,7 +23,7 @@ import { exploreApp } from "../app/explore.js";
 import { chosenSystem, detectSystem, profileOf } from "../app/systems.js";
 import type { RoleSession } from "./journeys.js";
 import { categoriesFor } from "../products.js";
-import { isCrawlable, isDemoPath, normaliseUrl, sameSite, siteOf } from "./urls.js";
+import { isCrawlable, isDemoPath, linkedAddress, normaliseUrl, sameSite, siteOf } from "./urls.js";
 import { scoreFindings } from "./score.js";
 import { recheckSpeed } from "../agents/web/speed.js";
 import { bugPictures } from "../agents/web/shot.js";
@@ -505,9 +505,9 @@ async function scanPage(
       return { result, findings: [], links: [], throttled, offSite: url };
     }
     result.url = url;
-    if (url !== requestedUrl) result.redirectedFrom = requestedUrl;
+    if (url !== normaliseUrl(requestedUrl)) result.redirectedFrom = requestedUrl;
     // Give late scripts a moment to throw errors or fire requests.
-    if (url !== requestedUrl) codeFeed.step(`Landed on ${url}`, { detail: "The site sent the browser here" });
+    if (url !== normaliseUrl(requestedUrl)) codeFeed.step(`Landed on ${url}`, { detail: "The site sent the browser here" });
     await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => {});
     codeFeed.step("Wait for the page to go quiet", { code: stepCode.wait() });
     // Web fonts change the size of text: checks of overlapping or cut-off text, and the pictures,
@@ -521,9 +521,22 @@ async function scanPage(
     result.textKey = createHash("sha1").update(text.replace(/\s+/g, " ").trim().slice(0, 20_000)).digest("hex").slice(0, 16);
   } catch (err) {
     result.error = (err as Error).message.split("\n")[0];
-    const blocked = await blockedBy(page.context(), url);
+    const blocked = /Download is starting/i.test(result.error) ? null : await blockedBy(page.context(), url);
     if (blocked) result.blocked = blocked;
-    else {
+    else if (/Download is starting/i.test(result.error)) {
+      // Practice-site run (the-internet's /download/sample.json was a Critical "Page failed to load"):
+      // a link that downloads a file is not a page that failed. The file itself is not tested here.
+      findings.push(
+        finding({
+          category: "functional",
+          rule: "link-downloads-file",
+          severity: "info",
+          title: "Link downloads a file",
+          detail: "Opening this address starts a file download instead of showing a page, as a download link should.",
+          pageUrl: url,
+        }),
+      );
+    } else {
       const failed = finding({
         category: "functional",
         rule: "page-load-failed",
@@ -548,7 +561,22 @@ async function scanPage(
   try {
     const blocked = result.status && result.status >= 400 && [401, 403, 429, 503].includes(result.status) ? await blockedBy(page.context(), url) : null;
     if (blocked) result.blocked = blocked;
-    else if (result.status && result.status >= 400) {
+    else if (result.status === 401) {
+      // Practice-site run (the-internet's /basic_auth was listed under "Page returned HTTP 404"): a
+      // page that asks for a user name and password (HTTP 401) is closed on purpose, not broken. It
+      // was not tested: it needs a sign-in on the project.
+      const how = (res?.headers()["www-authenticate"] ?? "").split(/[\s,]/)[0];
+      findings.push(
+        finding({
+          category: "functional",
+          rule: "page-needs-sign-in",
+          severity: "info",
+          title: "Page asks for a password: not tested",
+          detail: `The server answered HTTP 401${how ? ` and asked for a ${how} sign-in` : ""}: the page is closed to visitors on purpose. Add a sign-in for it on the project to test it.`,
+          pageUrl: url,
+        }),
+      );
+    } else if (result.status && result.status >= 400) {
       findings.push(
         finding({
           category: "functional",
@@ -721,6 +749,8 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
     }
   }
   const linkSources = new Map<string, string>();
+  const linkedAs = new Map<string, string>();
+  if (linkedAddress(opts.url) !== startUrl) linkedAs.set(startUrl, linkedAddress(opts.url));
   const pageLinks = new Map<string, string[]>();
   /** Tested pages with their findings, by the order they were started in (the report keeps that order). */
   const done: { index: number; requested: string; gen: number; result: PageResult; findings: Finding[] }[] = [];
@@ -860,7 +890,7 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
     indexOf.set(url, index);
     const gen = signInGen;
     log(`Testing page ${index + 1}${again ? " again" : ""}${parallel > 1 ? ` on screen ${slot + 1}` : ""}: ${url}`);
-    const r = await scanPage(context, url, index, opts, isFirst, runner, site, slot, loading);
+    const r = await scanPage(context, linkedAs.get(url) ?? url, index, opts, isFirst, runner, site, slot, loading);
     if (r.offSite) {
       log(`Left out ${url}: it sends the browser to another site (${new URL(r.offSite).hostname}), which is not tested`);
       release(index, url, []);
@@ -948,6 +978,8 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
       try {
         const link = normaliseUrl(raw);
         if (/^https?:/.test(link)) links.push(link);
+        const as = linkedAddress(raw);
+        if (as !== link && !linkedAs.has(link)) linkedAs.set(link, as);
       } catch {
         // Not an address.
       }
@@ -1182,6 +1214,7 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
           startUrl: pages[0]?.url ?? startUrl,
           pages,
           linkSources,
+          linkedAs,
           product: opts.product ?? "website",
           site,
           log,
@@ -1201,6 +1234,8 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
     }
     // Round 10 (Lucky: "Ignore ... /examples/ demo files"): findings only about a library's demo files.
     for (let i = findings.length - 1; i >= 0; i--) if (onlyDemoFiles(findings[i], startUrl)) findings.splice(i, 1);
+    // A local copy (127.0.0.1, a private network): HTTPS and the sitemap's address are judged on the live site.
+    for (let i = 0; i < findings.length; i++) findings[i] = localCopyNote(findings[i], startUrl);
     // Round 9: each run is a clean first load in a fresh browser (empty cache, a normal Chrome name,
     // no blocking rules of ours); a signed-in test keeps its sign-in so the same pages open.
     const keepSignIn = opts.login ? await context.storageState().catch(() => undefined) : undefined;

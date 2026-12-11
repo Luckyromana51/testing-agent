@@ -65,7 +65,9 @@ export const COMPONENTS_JS = `(function () {
     else if (/forgot|reset (your )?password|lost password/.test(t) && email && inputs.length <= 3) add("forgot-form", fm, "Forgot password form", meta);
     else if (search && inputs.length <= 4) add("search-form", fm, "Search box", meta);
     else if (email && inputs.length <= 3 && !area && /subscri|newsletter|updates|notify/.test(t)) add("newsletter-form", fm, "Newsletter sign-up", meta);
-    else if ((area && inputs.length >= 2) || /contact|enquir|inquir|get in touch|message|quote|callback/.test(t)) add("contact-form", fm, "Contact or enquiry form", meta);
+    // Practice-site run (the-internet /chat): a chat box ("Message" and Send, one field) is not an
+    // enquiry form. A form named for contact needs a way to reach the visitor or room to write.
+    else if ((area && inputs.length >= 2) || (/contact|enquir|inquir|get in touch|message|quote|callback/.test(t) && (email || area || fm.querySelector("input[type=tel], input[name*=phone i], input[name*=mobile i]") || inputs.length >= 3) && !fm.closest("[role=log], [class*=chat i], [id*=chat i]") && !(inputs.length <= 1 && document.querySelector("[role=log]")))) add("contact-form", fm, "Contact or enquiry form", meta);
   }
   // Search boxes outside a form (many sites search with JavaScript).
   if (!out.some(function (c) { return c.kind === "search-form"; })) {
@@ -86,6 +88,11 @@ export const COMPONENTS_JS = `(function () {
     else if (!seen.lo && /^(log ?out|sign ?out)$/.test(ct)) { seen.lo = 1; add("logout", c, "Sign out: " + txt(c)); }
     else if (!seen.md && (c.getAttribute("data-toggle") === "modal" || c.getAttribute("data-bs-toggle") === "modal" || c.getAttribute("aria-haspopup") === "dialog")) { seen.md = 1; add("modal-trigger", c, "Opens a pop-up: " + (txt(c) || "button")); }
   }
+
+  // Practice-site run (Sauce Demo): a list of products, each with its own add-to-cart button.
+  var adds = 0;
+  for (var pk = 0; pk < clickable.length; pk++) if (shown(clickable[pk]) && /^(add to (cart|bag|basket)|add)$/.test(txt(clickable[pk]).toLowerCase())) adds++;
+  if (adds >= 3) add("product-list", null, "Product list (" + adds + " products)", { count: adds });
 
   // Round 7: records in a list or table (open one), and the button that adds a new record.
   var rowLinks = document.querySelectorAll("table tbody tr a[href], [role=grid] [role=row] a[href], [role=table] [role=row] a[href]");
@@ -293,6 +300,10 @@ async function readPage(page: Page): Promise<RawPage> {
   await page.waitForLoadState("domcontentloaded");
   await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => {});
   await page.waitForTimeout(600);
+  // Practice run (Juice Shop): going from /#/ to /#/login keeps the same document, so the marks of the
+  // page before stayed and the sign-in form got number 3 here but 0 when its task opened the page
+  // fresh, and the task typed into the menu. Each page is numbered as a fresh load numbers it.
+  await page.evaluate('document.querySelectorAll("[data-glv-c]").forEach(function (e) { e.removeAttribute("data-glv-c"); })').catch(() => {});
   const raw = (await page.evaluate(COMPONENTS_JS)) as RawPage;
   // Round 6 (Lucky): a form that loads late (after a script or a delay) is still a form. A page
   // that talks about contacting, booking or enquiring but shows no form yet gets a second look.

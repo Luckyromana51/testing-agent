@@ -739,6 +739,28 @@ Budget dropdown has no error message /services/software
 Not a bug: hidden honeypot field /contact
 ```
 
+### Practice sites (public demo apps with known bugs)
+
+`docs/practice-keys/` holds answer keys for four public demo apps, written from each app's own
+documented bugs: the-internet (Sauce Labs), Sauce Demo (`problem_user`), OWASP Juice Shop (a normal
+test, no attacks; the attack key is `juice-shop-active.txt` and needs the attack agent with ZAP on
+the server) and W3C's Before and After Demonstration (a machine part a scanner should find, and a
+person part that belongs in the manual checklist). Run each app locally, test it, then score the
+test:
+
+```bash
+GLV_API=http://localhost:4000 node scripts/practice-score.mjs <runId> docs/practice-keys/the-internet.txt
+```
+
+It prints found, missed, false alarms and the finds that are not on the key (set `GLV_COOKIE` when
+sign-in is on).
+
+### Release summary: traceability and sign-off
+
+The release summary lists each requirement from the test plan with the task made from it and that
+task's result (requirement → test → result), gives every risk a confidence level, and ends with an
+acceptance sign-off checklist ticked from the results; the last line is the owner's signature.
+
 ## Not built yet (next steps from the plan)
 
 - GraphQL mutations on a test server

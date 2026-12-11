@@ -32,6 +32,10 @@ export interface PageSignals {
   requests: string[];
   /** Every answer the page got, with the headers and size the network inspector reads. */
   responses: NetResponse[];
+  /** Practice-site run (the-internet /slow): requests still waiting, by address, with the time they started. */
+  pending?: Map<string, number>;
+  /** Requests that took 10 s or more to answer. */
+  slow?: { url: string; ms: number }[];
 }
 
 /** One answer the browser received while loading a page. */
@@ -162,6 +166,8 @@ export interface SiteContext {
   pages: PageResult[];
   /** Every link found, mapped to the page it was found on. */
   linkSources: Map<string, string>;
+  /** A link's address as the site wrote it (with its trailing slash), by its normalised key, when they differ. */
+  linkedAs?: Map<string, string>;
   product: ProductType;
   site: SiteState;
   log: (message: string) => void;

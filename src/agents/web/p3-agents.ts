@@ -93,7 +93,7 @@ export const imageVideoSeoAgent: PageAgent = {
   async run(ctx: PageContext): Promise<Finding[]> {
     const facts = await ctx.page
       .evaluate((): MediaSeoFacts => {
-        const hasVideo = document.querySelector("video, iframe[src*='youtube'], iframe[src*='vimeo']") !== null;
+        const hasVideo = document.querySelector("video[src], video source, iframe[src*='youtube'], iframe[src*='vimeo']") !== null;
         let hasVideoSchema = false;
         for (const s of Array.from(document.querySelectorAll('script[type="application/ld+json"]'))) {
           if (/"@type"\s*:\s*"?VideoObject/.test(s.textContent ?? "")) hasVideoSchema = true;
@@ -131,7 +131,8 @@ export const mediaA11yAgent: PageAgent = {
   async run(ctx: PageContext): Promise<Finding[]> {
     const facts = await ctx.page
       .evaluate(() => {
-        const videos = Array.from(document.querySelectorAll("video"));
+        // A <video> with no file (a camera preview, a stream set by script) is not a video to caption.
+        const videos = Array.from(document.querySelectorAll("video")).filter((v) => v.currentSrc || v.getAttribute("src") || v.querySelector("source"));
         const videosNoCaptions = videos.filter((v) => !v.querySelector('track[kind="captions"],track[kind="subtitles"]')).length;
         const audios = Array.from(document.querySelectorAll("audio"));
         const bodyText = (document.body.textContent ?? "").toLowerCase();

@@ -25,13 +25,21 @@ export interface ReleaseSummary {
   reasons: string[];
   coverage: { area: string; status: "tested" | "partly" | "not-tested"; detail: string }[];
   notTested: { what: string; why: string }[];
-  risks: { risk: string; level: Exclude<Severity, "info">; status: string }[];
+  /** Round 10 (Lucky: "a Go / No-go with a confidence level for each risk"): how sure the status is. */
+  risks: { risk: string; level: Exclude<Severity, "info">; status: string; confidence?: Confidence }[];
+  /** Round 10 (Lucky: "traceability, requirement → test → result"): each plan requirement and the task that checked it. */
+  trace?: { requirement: string; test: string; result: TraceResult }[];
+  /** Round 10 (Lucky: "an acceptance sign-off checklist"): ticked from the results; the last line is the owner's. */
+  signOff?: { item: string; state: "done" | "open" | "owner" }[];
   /**
    * Round 10: risks outside this release (another party's look-alike domain): shown apart, never a
    * reason for No-go on their own.
    */
   outside: { risk: string; level: Exclude<Severity, "info">; status: string }[];
 }
+
+export type Confidence = "high" | "medium" | "low";
+export type TraceResult = "passed" | "failed" | "blocked" | "skipped" | "not run";
 
 /** The AI tester's tasks, as the report keeps them. */
 interface TaskLite {
@@ -47,16 +55,17 @@ const SMOKE_KINDS = new Set<string>(SMOKE);
 const WORDS = (s: string) => new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 3 && !/^(that|this|with|from|what|when|data|page|pages|site|they|their|have|does|more)$/.test(w)));
 
 /** How a plan risk fared: seen as a bug, covered by a check that passed, or not covered. Pure. */
-export function riskStatus(risk: string, bugs: Pick<Bug, "title" | "severity">[], tasks: TaskLite[]): { level: Exclude<Severity, "info">; status: string } {
+export function riskStatus(risk: string, bugs: Pick<Bug, "title" | "severity" | "confidence">[], tasks: TaskLite[]): { level: Exclude<Severity, "info">; status: string; confidence: Confidence } {
   const w = WORDS(risk);
   const hit = (t: string) => [...WORDS(t)].filter((x) => w.has(x) || [...w].some((y) => y.length > 4 && (x.startsWith(y.slice(0, 5)) || y.startsWith(x.slice(0, 5))))).length;
   const bug = bugs.filter((b) => hit(b.title) >= 1).sort((a, b) => ["critical", "high", "medium", "low"].indexOf(a.severity) - ["critical", "high", "medium", "low"].indexOf(b.severity))[0];
-  if (bug) return { level: bug.severity, status: `Seen: ${bug.title}` };
+  if (bug) return { level: bug.severity, status: `Seen: ${bug.title}`, confidence: bug.confidence ?? "high" };
   const task = tasks.filter((t) => t.status !== "skipped" && hit(t.title) >= 1);
-  if (task.some((t) => t.status === "failed")) return { level: "medium", status: `A task failed: ${task.find((t) => t.status === "failed")!.title}` };
-  if (task.some((t) => t.status === "passed")) return { level: "low", status: `Covered, no problem seen: ${task.find((t) => t.status === "passed")!.title}` };
-  if (task.length) return { level: "medium", status: `Needs manual check: ${task[0].title}` };
-  return { level: "medium", status: "Not covered by this test: check it by hand or add it to the plan's requirements" };
+  // A task that matched the risk's words is good evidence, but not proof it covered all of the risk.
+  if (task.some((t) => t.status === "failed")) return { level: "medium", status: `A task failed: ${task.find((t) => t.status === "failed")!.title}`, confidence: "medium" };
+  if (task.some((t) => t.status === "passed")) return { level: "low", status: `Covered, no problem seen: ${task.find((t) => t.status === "passed")!.title}`, confidence: "medium" };
+  if (task.length) return { level: "medium", status: `Needs manual check: ${task[0].title}`, confidence: "low" };
+  return { level: "medium", status: "Not covered by this test: check it by hand or add it to the plan's requirements", confidence: "low" };
 }
 
 /** The release summary of a finished test. Pure, for tests and the reports. */
@@ -67,7 +76,8 @@ export function releaseSummary(r: Pick<ScanResult, "agentStats" | "tools" | "pag
   const outcomes = checkOutcomes(r);
   const partial = partialAreas(r);
   const tester = (r.tools ?? []).find((t) => t.id === "ai-tester");
-  const tasks = ((tester?.tasks ?? []) as TaskLite[]).filter((t) => t.status !== "skipped");
+  const allTasks = (tester?.tasks ?? []) as TaskLite[];
+  const tasks = allTasks.filter((t) => t.status !== "skipped");
   const critical = bugs.filter((b) => b.severity === "critical");
   const highSure = bugs.filter((b) => b.severity === "high" && (b.confidence ?? "high") === "high");
   const highUnsure = bugs.filter((b) => b.severity === "high" && (b.confidence ?? "high") !== "high");
@@ -96,7 +106,7 @@ export function releaseSummary(r: Pick<ScanResult, "agentStats" | "tools" | "pag
   ].slice(0, 15);
 
   const risks: ReleaseSummary["risks"] = [
-    ...[...critical, ...highSure, ...highUnsure].slice(0, 5).map((b) => ({ risk: b.title, level: b.severity, status: `Open bug ${b.id}${b.severity === "high" && (b.confidence ?? "high") !== "high" ? " (not yet confirmed by a second method)" : ""}` })),
+    ...[...critical, ...highSure, ...highUnsure].slice(0, 5).map((b) => ({ risk: b.title, level: b.severity, status: `Open bug ${b.id}${b.severity === "high" && (b.confidence ?? "high") !== "high" ? " (not yet confirmed by a second method)" : ""}`, confidence: (b.confidence ?? "high") as Confidence })),
     ...(plan ? planRisks(plan).map((risk) => ({ risk, ...riskStatus(risk, bugs, tasks) })) : []),
   ];
 
@@ -125,7 +135,33 @@ export function releaseSummary(r: Pick<ScanResult, "agentStats" | "tools" | "pag
         : "Go: nothing found that should stop the release.";
   if (outsideBugs.length) reasons.push(`${outsideBugs.length} risk${outsideBugs.length === 1 ? "" : "s"} outside this release (for example a look-alike domain someone else owns): listed apart, not a reason to stop the release.`);
   const outside = outsideBugs.slice(0, 8).map((b) => ({ risk: b.title, level: b.severity, status: `Outside this release (bug ${b.id}): not the site's own code or servers` }));
-  return { decision, headline, reasons, coverage, notTested, risks, outside };
+  const trace = plan ? traceRequirements(plan, allTasks) : [];
+  const signOff: NonNullable<ReleaseSummary["signOff"]> = [
+    { item: "No Critical bug is open", state: critical.length ? "open" : "done" },
+    { item: "No confirmed High bug is open", state: highSure.length ? "open" : "done" },
+    ...(r.signIn ? [{ item: "Sign-in works, so the signed-in product was tested", state: signInFailed ? ("open" as const) : ("done" as const) }] : []),
+    ...(tasks.some((t) => t.kind && SMOKE_KINDS.has(t.kind)) ? [{ item: "The main journeys passed", state: smokeFailed.length ? ("open" as const) : ("done" as const) }] : []),
+    ...(trace.length ? [{ item: `Every requirement passed (${trace.filter((t) => t.result === "passed").length} of ${trace.length})`, state: trace.every((t) => t.result === "passed") ? ("done" as const) : ("open" as const) }] : []),
+    { item: "Checks that could not run were run again or accepted", state: couldNot.length ? "open" : "done" },
+    { item: "Items that need a person were checked by hand", state: manual ? "open" : "done" },
+    ...(plan && planRisks(plan).length ? [{ item: "Every risk in the test plan was covered", state: uncovered.length ? ("open" as const) : ("done" as const) }] : []),
+    { item: "The owner signs off the release (name and date)", state: "owner" },
+  ];
+  return { decision, headline, reasons, coverage, notTested, risks, outside, ...(trace.length ? { trace } : {}), signOff };
+}
+
+/** Each plan requirement, the task made from it ("Requirement 2: ...") and that task's result. Pure. */
+export function traceRequirements(plan: Pick<TestPlan, "requirements">, tasks: TaskLite[]): NonNullable<ReleaseSummary["trace"]> {
+  const lines = (plan.requirements ?? "")
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^\s*([-*•]|\d+[.)])\s*/, "").trim())
+    .filter((l) => l.length >= 4)
+    .slice(0, 20);
+  return lines.map((requirement, i) => {
+    // A signed-in task's title starts "Signed in: ".
+    const task = tasks.find((t) => new RegExp(`^(Signed in: )?Requirement ${i + 1}:`).test(t.title));
+    return { requirement, test: task?.title ?? "No task ran for it in this test", result: task?.status ?? "not run" };
+  });
 }
 
 /** The plan's risks, one per line (the tool's own "seen in the last test" notes left out). Pure. */

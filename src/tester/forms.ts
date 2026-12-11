@@ -87,6 +87,8 @@ export interface FillReport {
   unfilled: { label: string; kind: FormFieldKind; why: string }[];
   /** The fields the case changed on purpose (left empty or a wrong value). */
   changed: { label: string; kind: FormFieldKind; said: string }[];
+  /** Practice-site run (Sauce Demo checkout): typing in one field changed another. One line each. */
+  crosstalk?: string[];
 }
 
 /** Reads the form (and marks it data-glv-form, its fields data-glv-f). Argument: a selector for the form or something in it. */
@@ -334,6 +336,11 @@ export function messageOf(f: Pick<RawField, "own" | "msg">): string {
 /** Words of a form that waits for the email to be verified with a code (round 9 and 10). */
 export const VERIFY_RE = /verif(y|ied|ication)|one.?time (code|password)|\botp\b|\d-digit code|confirm your e-?mail/i;
 
+/** Item 15: the form says the code was accepted ("Email verified."): that is not a wait for a code. Pure. */
+export function verifiedDone(text: string): boolean {
+  return /\b(verified|confirmed)\b/i.test(text) && !/\b(not|unverified|please|needs?|must|before|until|enter|type)\b|\d-digit|\bcode\b/i.test(text);
+}
+
 /** A value as the report says it ("left empty", or the value in quotes). */
 const said = (v: string) => (v === "" ? "left empty" : `"${v.length > 60 ? `${v.slice(0, 57)}...` : v}"`);
 
@@ -351,6 +358,8 @@ export async function fillForm(page: Page, scope: string | undefined, o: { email
   const set = o.set ?? {};
   const doneGroups = new Set<string>();
   const targetOf = (f: RawField) => Object.keys(set).find((t) => matchField(f, t));
+  // What was typed into each text field, to see afterwards that it is still there.
+  const typed = new Map<number, { label: string; value: string }>();
   for (const f of state.fields) {
     if (!f.shown || f.disabled) continue;
     const kind = fieldKind(f);
@@ -393,6 +402,7 @@ export async function fillForm(page: Page, scope: string | undefined, o: { email
       }
       if (value !== undefined) {
         await loc.fill(value, { timeout: 5000 });
+        typed.set(f.i, { label: f.label, value });
         report.changed.push({ label: f.label, kind, said: said(value) });
         continue;
       }
@@ -407,6 +417,7 @@ export async function fillForm(page: Page, scope: string | undefined, o: { email
         kept = v;
         if (ok) break;
       }
+      if (kept) typed.set(f.i, { label: f.label, value: kept });
       report.filled.push({ label: f.label, kind, said: kind === "message" ? `${kept.length} characters` : said(kept) });
     } catch (e) {
       report.unfilled.push({ label: f.label, kind, why: `could not be filled (${(e as Error).message.split("\n")[0].slice(0, 120)})` });
@@ -420,6 +431,21 @@ export async function fillForm(page: Page, scope: string | undefined, o: { email
     if (!f.shown || f.disabled || targetOf(f) !== undefined) continue;
     const kind = fieldKind(f);
     if (f.required && !f.valid && !report.unfilled.some((u) => u.label === f.label)) report.unfilled.push({ label: f.label, kind, why: f.msg || "the browser still refuses it" });
+  }
+  // Practice-site run (Sauce Demo, problem_user): typing the last name changed the first name. A
+  // field that now holds what was typed into another field was changed by that typing.
+  const where = (() => {
+    try {
+      return new URL(page.url()).pathname;
+    } catch {
+      return "this page";
+    }
+  })();
+  for (const f of state?.fields ?? []) {
+    const mine = typed.get(f.i);
+    if (!mine || f.value === mine.value) continue;
+    const other = [...typed.entries()].find(([i, t]) => i !== f.i && t.value && (f.value === t.value || (t.value.length >= 3 && f.value.endsWith(t.value.slice(-3)) && !mine.value.endsWith(t.value.slice(-3)))));
+    if (other) (report.crosstalk ??= []).push(`Typing in "${other[1].label}" changed "${mine.label}" on ${where}: it was "${mine.value.slice(0, 40)}" and now says "${f.value.slice(0, 40)}"`);
   }
   return { form, report };
 }
@@ -520,7 +546,7 @@ export function sendGate(d: { form?: FormState; filled?: FillReport }, formSent:
   const form = d.form;
   if (!form?.found) return undefined;
   const bad = form.fields.filter((f) => f.shown && refused(f, form.novalidate));
-  const vBanner = form.banners.find((b) => VERIFY_RE.test(b));
+  const vBanner = form.banners.find((b) => VERIFY_RE.test(b) && !verifiedDone(b));
   const vField = bad.find((f) => VERIFY_RE.test(messageOf(f)));
   if (vField || (vBanner && !formSent)) {
     return {
@@ -535,4 +561,156 @@ export function sendGate(d: { form?: FormState; filled?: FillReport }, formSent:
     status: "blocked",
     actual: `Could not test: the form did not accept the test's details at the ${fieldName(o)} field ("${messageOf(o).slice(0, 140)}")${unfilled ? `: the test could not fill it (${unfilled.why})` : ""}, so it never tried to send.${bad.length > 1 ? ` Other fields marked: ${bad.slice(1, 4).map((f) => f.label).join(", ")}.` : ""}`,
   };
+}
+
+/**
+ * An open pop-up that holds none of the "keep" selectors (the form under test): its close button is
+ * marked data-glv-kb-close. "" when there is none, "?words" when it has no close button. Call it as
+ * `(${CLOSE_DIALOG_JS})(["[data-glv-form]"])`.
+ */
+export const CLOSE_DIALOG_JS = `(function (keep) {
+  function shown(el) { var r = el.getBoundingClientRect(); var s = getComputedStyle(el); return r.width > 1 && r.height > 1 && s.visibility !== "hidden" && s.display !== "none"; }
+  function words(d) { return (d.innerText || d.getAttribute("aria-label") || "pop-up").replace(/\\s+/g, " ").trim().slice(0, 60); }
+  var held = [];
+  (keep || []).forEach(function (k) { try { var x = document.querySelector(k); if (x) held.push(x); } catch (e) {} });
+  // A cookie banner is not in the way (the cookie tasks handle it), nor a box that holds what the task needs.
+  var ds = Array.prototype.slice.call(document.querySelectorAll("[role=dialog], [role=alertdialog], [aria-modal=true], dialog[open]")).filter(shown).filter(function (d) {
+    var w = ((d.getAttribute("aria-label") || "") + " " + (d.innerText || "").slice(0, 400)).toLowerCase();
+    return !held.some(function (x) { return d.contains(x); }) && !d.closest("[data-glv-banner]") && !/cookie|consent|gdpr/.test(w);
+  });
+  if (!ds.length) return "";
+  for (var k = ds.length - 1; k >= 0; k--) {
+    var bs = ds[k].querySelectorAll("button, [role=button], a");
+    for (var i = 0; i < bs.length; i++) {
+      var t = (bs[i].innerText || "").replace(/\\s+/g, " ").trim();
+      var l = bs[i].getAttribute("aria-label") || bs[i].getAttribute("title") || "";
+      if (shown(bs[i]) && (/^(close|dismiss|got it|no,? thanks|not now|skip|maybe later|continue|ok|okay|×|✕|x)$/i.test(t) || /close|dismiss/i.test(l))) { bs[i].setAttribute("data-glv-kb-close", "1"); return words(ds[k]); }
+    }
+  }
+  return "?" + words(ds[ds.length - 1]);
+})`;
+
+/** Where the keyboard focus is now: the form field (data-glv-f), the send button, whether it was here before, and the pop-up that holds it (not the form's own). */
+const FOCUS_JS = `(function () {
+  var a = document.activeElement;
+  if (!a || a === document.body) return null;
+  var seen = a.hasAttribute("data-glv-kb-n");
+  a.setAttribute("data-glv-kb-n", "1");
+  var form = document.querySelector("[data-glv-form]");
+  var dlg = a.closest("[role=dialog], [role=alertdialog], [aria-modal=true], dialog");
+  var trapped = dlg && !(form && dlg.contains(form)) ? (dlg.innerText || dlg.getAttribute("aria-label") || "pop-up").replace(/\\s+/g, " ").trim().slice(0, 60) : "";
+  return { f: a.getAttribute("data-glv-f"), send: a.hasAttribute("data-glv-kb-send"), seen: seen, trapped: trapped };
+})()`;
+
+/**
+ * Closes a pop-up that covers the page and holds none of `keep`: Escape first, as a keyboard user
+ * would, then its own close button ("Dismiss", "Close", ×). A pop-up with no such button is left
+ * alone unless `any` (then only Escape is tried). Returns the words of a pop-up still open, else "".
+ */
+export async function closePopup(page: Page, keep: string[], any = false): Promise<string> {
+  const look = async () => ((await page.evaluate(`(${CLOSE_DIALOG_JS})(${JSON.stringify(keep)})`).catch(() => "")) as string);
+  for (let i = 0; i < 2; i++) {
+    const open = await look();
+    if (!open || (!any && open.startsWith("?"))) return open;
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(500);
+    const still = await look();
+    if (!still) return "";
+    if (!still.startsWith("?")) await page.locator("[data-glv-kb-close]").first().click({ timeout: 3000 }).catch(() => {});
+    await page.waitForTimeout(600);
+  }
+  return look();
+}
+
+/** What the keyboard-only journey saw (round 10, Part 3 C). */
+export interface KeyboardReport {
+  /** The fields Tab reached, in the order it reached them. */
+  reached: string[];
+  /** Fields a visitor can see that Tab never reached. */
+  missed: string[];
+  /** Fields that had focus, where typing (or the arrow keys, or Space) changed nothing. */
+  untyped: string[];
+  /** Tab reached the form's send button. */
+  send: boolean;
+  /** The form has a send button. */
+  hasSend: boolean;
+  /** The send button was still greyed out at the end (browsers never give a disabled button focus). */
+  sendDisabled?: boolean;
+  presses: number;
+}
+
+/**
+ * Round 10, Part 3 C (Lucky: "keyboard-only task journeys"): fills a form the way someone who cannot
+ * use a mouse does. Tab from the top of the page; when a field gets focus, type a valid value into it
+ * (a drop-down gets the arrow key, a box Space); stop when Tab reaches the send button, which is not
+ * pressed. A radio group is one Tab stop. A file box is left out (it opens a window).
+ */
+export async function keyboardForm(page: Page, scope: string | undefined, email: string, maxPresses = 250): Promise<KeyboardReport> {
+  const state = (await page.evaluate(`${FORM_JS}(${JSON.stringify(scope ?? "")})`).catch(() => undefined)) as FormState | undefined;
+  if (!state?.found) throw new Error("Could not find the form on the page");
+  const fields = state.fields.filter((f) => f.shown && !f.disabled && f.type !== "file");
+  if (!fields.length) throw new Error("Could not find a field a visitor can use in the form");
+  const hasSend = (await page
+    .evaluate(
+      `(function () {
+        var f = document.querySelector("[data-glv-form]");
+        if (!f) return false;
+        var b = f.querySelector("button[type=submit], input[type=submit], button:not([type])") || (f.id ? document.querySelector('button[form="' + f.id + '"]') : null);
+        // A "Send" made of a div or a span with a click handler: a mouse can press it, Tab cannot reach it.
+        if (!b) b = Array.prototype.slice.call(f.querySelectorAll("div, span, a, [role=button]")).filter(function (x) { return /^\\s*(send|submit|send message|submit form|send enquiry|get in touch|contact us)\\s*$/i.test(x.innerText || ""); }).pop() || null;
+        if (!b) return false;
+        b.setAttribute("data-glv-kb-send", "1");
+        return true;
+      })()`,
+    )
+    .catch(() => false)) as boolean;
+  // A pop-up over the page (a welcome box, a newsletter offer) holds the keyboard: close it first, with
+  // Escape as a keyboard user would, then its own close button. If it stays, the form cannot be tested.
+  const left = await closePopup(page, ["[data-glv-form]"], true);
+  if (left) throw new Error(`Could not close the pop-up over the page ("${left.replace(/^\?/, "").slice(0, 60)}"), so the keyboard cannot reach the form`);
+  await page.evaluate("(function () { var a = document.activeElement; if (a && a.blur) a.blur(); window.scrollTo(0, 0); })()").catch(() => {});
+  const byIndex = new Map(fields.map((f) => [f.i, f]));
+  const groupOf = (f: RawField) => (f.type === "radio" ? `radio:${f.name || f.i}` : `f:${f.i}`);
+  const reached = new Set<string>();
+  const order: string[] = [];
+  const untyped: string[] = [];
+  let send = false;
+  let presses = 0;
+  for (; presses < maxPresses; presses++) {
+    await page.keyboard.press("Tab");
+    const at = (await page.evaluate(FOCUS_JS).catch(() => null)) as { f: string | null; send: boolean; seen: boolean; trapped: string } | null;
+    if (!at) continue;
+    if (at.send) {
+      send = true;
+      break;
+    }
+    // Focus came back to a place it had been: it went all the way round, or a pop-up keeps it.
+    if (at.seen) {
+      // Practice run (Juice Shop): after the form, Tab went on into the cookie banner and round to it
+      // again. That is the end of the page, not a trap: a trap keeps the keyboard from the form.
+      if (at.trapped && !reached.size) throw new Error(`Could not test: the keyboard stays inside a pop-up ("${at.trapped}") and never reaches the form`);
+      break;
+    }
+    const f = at.f === null ? undefined : byIndex.get(Number(at.f));
+    if (!f || reached.has(groupOf(f))) continue;
+    reached.add(groupOf(f));
+    order.push(f.label);
+    const kind = fieldKind(f);
+    const before = (await page.evaluate("(function (a) { return a ? (a.type === 'checkbox' || a.type === 'radio' ? String(a.checked) : a.value) : ''; })(document.activeElement)").catch(() => "")) as string;
+    if (f.type === "select") await page.keyboard.press("ArrowDown");
+    else if (f.type === "checkbox" || f.type === "radio") {
+      if (!f.required && f.type === "checkbox") continue;
+      await page.keyboard.press("Space");
+    } else if (["date", "time", "datetime-local", "month", "week", "color", "range"].includes(f.type)) continue;
+    else {
+      if (before) continue;
+      const value = validValues(f, email)[0] ?? "Test";
+      await page.keyboard.type(kind === "message" ? value.slice(0, 120) : value, { delay: 5 });
+    }
+    const after = (await page.evaluate("(function (a) { return a ? (a.type === 'checkbox' || a.type === 'radio' ? String(a.checked) : a.value) : ''; })(document.activeElement)").catch(() => "")) as string;
+    if (after === before) untyped.push(f.label);
+  }
+  const missed = [...new Map(fields.map((f) => [groupOf(f), f])).entries()].filter(([g]) => !reached.has(g)).map(([, f]) => f.label);
+  const sendDisabled = hasSend && !send ? ((await page.evaluate("(function () { var b = document.querySelector('[data-glv-kb-send]'); return !!(b && (b.disabled || b.getAttribute('aria-disabled') === 'true')); })()").catch(() => false)) as boolean) : false;
+  return { reached: order, missed, untyped, send, hasSend, presses, ...(sendDisabled ? { sendDisabled } : {}) };
 }

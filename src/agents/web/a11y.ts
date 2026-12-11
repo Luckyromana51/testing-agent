@@ -23,6 +23,7 @@ interface TabStop {
   obscuredBy: string;
   positive: boolean;
   inModal: boolean;
+  segmented?: boolean;
 }
 
 /** Presses Tab through the page like a keyboard user, and checks every stop. */
@@ -64,6 +65,45 @@ export const keyboardAgent: PageAgent = {
       window.scrollTo(0, 0);
       return els.length;
     })()`)) as number;
+    // Practice run (W3C's BAD demo): two things the page's own code does to keyboard users, read from
+    // the markup. A link that throws its focus away (onfocus="blur()") cannot be used with Tab, and a
+    // drop-down that opens another page as soon as its choice changes moves a keyboard user, who
+    // changes it with the arrow keys, away before they can pick (WCAG 2.4.7, 3.2.2).
+    const marks = (await page
+      .evaluate(`(function () {
+        var out = { blur: [], jump: [] };
+        var name = function (el) { return (el.innerText || el.getAttribute("aria-label") || el.getAttribute("name") || el.tagName.toLowerCase()).replace(/\\s+/g, " ").trim().slice(0, 40); };
+        document.querySelectorAll("[onfocus]").forEach(function (el) { if (/\\bblur\\s*\\(/.test(el.getAttribute("onfocus") || "")) out.blur.push(name(el)); });
+        document.querySelectorAll("select[onchange]").forEach(function (el) { if (/location|href|submit\\s*\\(|window\\.open/i.test(el.getAttribute("onchange") || "")) out.jump.push(name(el)); });
+        return out;
+      })()`)
+      .catch(() => ({ blur: [], jump: [] }))) as { blur: string[]; jump: string[] };
+    if (marks.blur.length)
+      out.push(
+        finding({
+          category: "accessibility",
+          rule: "a11y:focus-blur",
+          severity: "medium",
+          title: `${marks.blur.length} link${marks.blur.length === 1 ? " throws" : "s throw"} the keyboard focus away (onfocus blur)`,
+          detail: 'Their code says onfocus="blur()": the moment Tab reaches them, the focus is taken away, so keyboard users cannot see or use them (WCAG 2.4.7, 2.1.1). Remove the onfocus handler; to hide the focus ring for mouse users only, use :focus-visible in CSS.',
+          pageUrl: url,
+          evidence: list([...new Set(marks.blur)], 6),
+          count: marks.blur.length,
+        }),
+      );
+    if (marks.jump.length)
+      out.push(
+        finding({
+          category: "accessibility",
+          rule: "a11y:select-changes-page",
+          severity: "medium",
+          title: "A drop-down opens another page as soon as its choice changes",
+          detail: "Keyboard users change a drop-down with the arrow keys, one option at a time: the first press already opens another page, so they cannot reach the option they want (WCAG 3.2.2 On Input). Add a Go button, and open the page only when it is pressed.",
+          pageUrl: url,
+          evidence: list([...new Set(marks.jump)], 4),
+          count: marks.jump.length,
+        }),
+      );
     if (!total) return out;
 
     const stops: TabStop[] = [];
@@ -75,6 +115,9 @@ export const keyboardAgent: PageAgent = {
       const stop = (await page.evaluate(`(function () {
         var el = document.activeElement;
         if (!el || el === document.body || el === document.documentElement) return null;
+        // Practice-site run (the-internet's star rating and date pickers): inside a shadow root the
+        // document only shows the host element, so Tab moving between its parts looked "stuck".
+        while (el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
         var list = window.__glvFocus || [];
         var key = -1;
         for (var i = 0; i < list.length; i++) if (list[i].el === el) { key = i; break; }
@@ -98,6 +141,8 @@ export const keyboardAgent: PageAgent = {
           obscuredBy: obscuredBy,
           positive: Number(el.getAttribute("tabindex")) > 0,
           inModal: Boolean(el.closest('[aria-modal="true"], dialog[open]')),
+          // A native date or time box: Tab first moves through its own parts (day, month, year).
+          segmented: el.tagName === "INPUT" && /^(date|time|datetime-local|month|week)$/i.test(el.getAttribute("type") || ""),
         };
       })()`)) as TabStop | null;
       if (!stop) {
@@ -107,7 +152,7 @@ export const keyboardAgent: PageAgent = {
       const last = stops.at(-1);
       if (last && last.key === stop.key && last.desc === stop.desc) {
         sameInARow++;
-        if (sameInARow >= 3) {
+        if (sameInARow >= (stop.segmented ? 8 : 3)) {
           trapped = stop.desc;
           // A second, different method (round 7): send the Tab key straight to the stuck element.
           // When the page's own code cancels it, the trap is in the page, not in how this browser
@@ -434,7 +479,8 @@ export const screenReaderAgent: PageAgent = {
         var a = as[j];
         if (!visible(a)) continue;
         var described = a.getAttribute("aria-describedby") || a.getAttribute("title");
-        links.push({ name: nameOf(a).toLowerCase().slice(0, 80), href: a.href.split("#")[0], described: Boolean(described) });
+        // "Read More...", "Learn more »" and "See more →" say no more than "read more" (W3C BAD demo, practice run).
+        links.push({ name: nameOf(a).toLowerCase().replace(/^[\\s«‹<←]+|[\\s.…:!»›>→]+$/g, "").slice(0, 80), href: a.href.split("#")[0], described: Boolean(described) });
       }
       return {
         headings: headings,
@@ -482,7 +528,7 @@ export const screenReaderAgent: PageAgent = {
           category: "accessibility",
           rule: "a11y:vague-link",
           severity: "low",
-          title: `${vague.length} link${vague.length === 1 ? " says" : "s say"} only "${vague[0].name}"`,
+          title: `${vague.length} link${vague.length === 1 ? " says" : "s say"} only ${[...new Set(vague.map((l) => l.name))].slice(0, 2).map((n) => `"${n}"`).join(" or ")}`,
           detail:
             "Screen reader users often list all the links on a page; \"Read more\" five times tells them nothing (WCAG 2.4.4). Name the target, e.g. \"Read more about pricing\", or add the words for screen readers with aria-label.",
           pageUrl: url,

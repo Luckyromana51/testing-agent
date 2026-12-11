@@ -33,7 +33,7 @@ import { forgotPasswordAgent, lockoutAgent, massAssignAgent, salesforceGuestAgen
 import { formFillAgent } from "../app/forms.js";
 import { appInstallAgent } from "./web/pwa.js";
 import { linkGraphAgent, thinContentAgent, urlsAgent } from "./web/seo-site.js";
-import { jsErrorsAgent, mixedContentAgent, resourcesAgent } from "./web/signals.js";
+import { hangingRequestsAgent, jsErrorsAgent, mixedContentAgent, resourcesAgent } from "./web/signals.js";
 import { cleanConsoleAgent } from "./web/console-clean.js";
 import {
   crawlabilityAgent,
@@ -82,6 +82,7 @@ export const WEB_AGENTS: WebAgent[] = [
   securityHeadersAgent,
   httpsAgent,
   mixedContentAgent,
+  hangingRequestsAgent,
   exposedFilesAgent,
   wordpressAgent,
   privacyAgent,

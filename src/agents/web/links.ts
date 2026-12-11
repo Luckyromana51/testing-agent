@@ -65,6 +65,7 @@ export async function checkLinks(
   linkSources: Map<string, string>,
   onProgress?: (m: string) => void,
   loggedIn = false,
+  linkedAs?: Map<string, string>,
 ): Promise<Finding[]> {
   const out: Finding[] = [];
   const all = [...linkSources.keys()];
@@ -91,7 +92,9 @@ export async function checkLinks(
   let i = 0;
   const worker = async () => {
     while (i < links.length) {
-      const link = links[i++];
+      // The address as the site wrote it ("/page/" with its slash): that is what a visitor opens.
+      const link = linkedAs?.get(links[i]) ?? links[i];
+      const key = links[i++];
       const host = new URL(link).host;
       const internal = new URL(link).origin === origin;
       const failed = (r: { status: number; error: string }) =>
@@ -106,7 +109,7 @@ export async function checkLinks(
       r = await withHostSlot(host, () => (isPage ? browserStatus(context, link) : probe(context, link)));
       if (!failed(r)) continue;
 
-      const source = linkSources.get(link) ?? link;
+      const source = linkSources.get(key) ?? link;
       const what = r.error ? r.error : describeStatus(r.status);
       // Round 6 (Lucky): no answer is "could not check", never a broken link. Only an error the
       // server gave twice (4xx or 5xx) is a bug.
@@ -175,13 +178,13 @@ export const linksAgent: SiteAgent = {
   engine: "web",
   products: WEB_PRODUCTS,
   stage: "site",
-  run({ browser, origin, linkSources, pages, site, log }) {
+  run({ browser, origin, linkSources, linkedAs, pages, site, log }) {
     const toCheck = new Map(linkSources);
     // Pages we already visited were checked by loading them.
     for (const p of pages) {
       toCheck.delete(p.url);
       if (p.redirectedFrom) toCheck.delete(p.redirectedFrom);
     }
-    return checkLinks(browser, origin, toCheck, log, site.loggedIn);
+    return checkLinks(browser, origin, toCheck, log, site.loggedIn, linkedAs);
   },
 };

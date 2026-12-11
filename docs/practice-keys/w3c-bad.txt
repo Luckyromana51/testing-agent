@@ -1,0 +1,66 @@
+# Answer key: W3C "Before and After Demonstration" (BAD), the CityLights site, from W3C's own
+# annotations and reports (before/annotated/*.html, before/reports/*.html). Copy of
+# w3.org/WAI/demos/bad/ from github.com/ckundo/inaccessible, served locally on port 8090.
+# The "after" pages are W3C's fixed version: known good.
+
+## A machine can find these (a scanner should report them)
+/before/home.html: image without any alt text (teaser_right1.jpg)
+/before/home.html: link that holds only an image with empty alt text, the link has no name (morearrow.gif)
+/before/home.html: no language set on the page (html lang missing)
+/before/home.html: no way to skip the repeated navigation (no skip link or landmarks)
+/before/home.html: HTML errors, the page does not parse cleanly
+/before/news.html: no language set on the page (html lang missing)
+/before/news.html: old presentational HTML (font and center tags)
+/before/news.html: HTML errors, the page does not parse cleanly
+/before/tickets.html: no language set on the page (html lang missing)
+/before/tickets.html: low colour contrast text
+/before/tickets.html: HTML errors, the page does not parse cleanly
+/before/survey.html: no language set on the page (html lang missing)
+/before/survey.html: radio button not linked to its label
+/before/survey.html: select box without a label
+/before/survey.html: HTML errors, the page does not parse cleanly
+/before/template.html: no language set on the page (html lang missing)
+/before/template.html: images without any alt text
+/before/template.html: low colour contrast text
+/before/template.html: HTML errors, the page does not parse cleanly
+
+## A person has to judge these (they belong in the manual checklist)
+# W3C marks home and news as failing contrast because text colours are set without a background
+# colour (technique F24). A scanner sees enough contrast there, so a person has to judge it.
+/before/home.html: text colours set without a background colour, contrast can fail (F24)
+/before/news.html: text colours set without a background colour, contrast can fail (F24)
+/before/home.html: every page has the same title "Welcome to CityLights!", the title does not say which page it is
+/before/home.html: logo alt text is far too long and does not match the image (top_logo.gif)
+/before/home.html: background image with title "image" carries information (BrainInJar.jpg)
+/before/home.html: link text "Read more..." does not say where it goes
+/before/home.html: reading order is wrong, three columns are one layout table
+/before/home.html: decorative bullet image has alt "bullet" instead of empty alt
+/before/home.html: list is not marked up as a list (Killer bees, Onions)
+/before/home.html: link looks like a heading, not like a link
+/before/home.html: image alt "1234 56789" is out of date (telefon_white_bg.gif)
+/before/news.html: heading not marked up as a heading
+/before/news.html: font is hard to read
+/before/news.html: columns are too close together
+/before/news.html: link purpose is unclear
+/before/news.html: link is shown by colour only
+/before/news.html: emphasized text not marked up as such
+/before/news.html: diagram alt text does not explain the diagram
+/before/tickets.html: image of text used as a heading has no real text alternative
+/before/tickets.html: table column headings are not marked up as headers (no th)
+/before/tickets.html: CSS is used to show meaning
+/before/tickets.html: seat-option abbreviations are not explained
+/before/tickets.html: justified text is hard to read
+/before/survey.html: instructions needed to fill in the form are missing
+/before/survey.html: radio buttons are not grouped (no fieldset and legend)
+/before/survey.html: select box is hard to use with a keyboard, it changes page on change
+/before/template.html: select menu jumps to another page as soon as it changes
+/before/template.html: links remove focus on focus (onfocus blur), keyboard users cannot reach them
+
+## Known good: W3C's fixed pages
+Not a bug: /after/home.html images have alt text
+Not a bug: /after/home.html the page language is set (lang)
+Not a bug: /after/home.html colour contrast is enough
+Not a bug: /after/news.html colour contrast is enough
+Not a bug: /after/tickets.html table headers are marked up
+Not a bug: /after/survey.html form fields have labels
+Not a bug: /after/survey.html the page language is set (lang)

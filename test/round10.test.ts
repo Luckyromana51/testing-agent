@@ -376,3 +376,38 @@ describe("round 10: a form whose Send stays greyed out until the email is verifi
     }
   });
 });
+
+describe("round 10, Part 3 E: traceability, sign-off and confidence per risk", () => {
+  const r = (tasks: { title: string; status: string; kind?: string }[]) => ({ agentStats: [], tools: [{ id: "ai-tester", tasks }], pages: [], scores: { functional: 80 }, findings: [], manual: [] }) as never;
+  const plan = { purpose: "", users: "", journeys: "", risks: "Payments fail at checkout\nSign-in breaks", requirements: '1. The home page shows "Book a call"\n- /pricing opens\nA third requirement nobody tested' };
+
+  it("lists each requirement with the task made from it and that task's result", () => {
+    const s = releaseSummary(r([{ title: 'Requirement 1: The home page shows "Book a call"', status: "passed", kind: "requirement" }, { title: "Signed in: Requirement 2: /pricing opens", status: "failed", kind: "requirement" }, { title: "Sign in with the test account", status: "passed", kind: "login" }]), [], plan);
+    assert.deepEqual(
+      s.trace?.map((t) => [t.requirement, t.result]),
+      [
+        ['The home page shows "Book a call"', "passed"],
+        ["/pricing opens", "failed"],
+        ["A third requirement nobody tested", "not run"],
+      ],
+    );
+    assert.match(s.trace![1].test, /^Signed in: Requirement 2/);
+    const req = s.signOff?.find((x) => /requirement/.test(x.item));
+    assert.equal(req?.state, "open");
+    assert.match(req?.item ?? "", /1 of 3/);
+    assert.equal(s.signOff?.at(-1)?.state, "owner");
+  });
+
+  it("ticks the sign-off lines the results settle, and gives each risk a confidence level", () => {
+    const s = releaseSummary(r([{ title: "Sign in with the test account", status: "passed", kind: "login" }]), [{ id: "B-1", title: "Checkout payments fail with a server error", severity: "high", confidence: "medium" }], plan);
+    assert.equal(s.signOff?.find((x) => x.item === "No Critical bug is open")?.state, "done");
+    assert.equal(s.signOff?.find((x) => x.item === "No confirmed High bug is open")?.state, "done");
+    const open = s.risks.find((x) => x.status.startsWith("Open bug B-1"));
+    assert.equal(open?.confidence, "medium");
+    assert.equal(s.risks.find((x) => x.risk === "Sign-in breaks")?.confidence, "medium");
+    assert.equal(s.risks.find((x) => x.risk === "Payments fail at checkout")?.confidence, "medium");
+    const none = releaseSummary(r([]), [], { ...plan, risks: "Refunds are lost" });
+    assert.equal(none.risks[0].confidence, "low");
+    assert.equal(none.signOff?.find((x) => /risk in the test plan/.test(x.item))?.state, "open");
+  });
+});

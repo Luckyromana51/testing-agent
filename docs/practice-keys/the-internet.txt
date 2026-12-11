@@ -1,0 +1,34 @@
+# Answer key: The Internet (github.com/saucelabs/the-internet), run locally on port 9292.
+# One bug per line with its page. "Not a bug:" lines are known-good: the tool must not report them.
+# Source: the site's own examples list (examples.csv) and its code (server.rb, views/).
+
+# Bugs the site has on purpose, that a normal test can see without pressing buttons
+/broken_images: two broken images, asdf.jpg and hjkl.jpg do not load
+/javascript_error: JavaScript error on page load (document.propertyThatDoesNotExist is undefined)
+/status_codes: link to /status_codes/404 is broken, the page is not found (404)
+/status_codes: link to /status_codes/500 answers a server error (500)
+/disappearing_elements: broken link About, /about/ is not found (404)
+/disappearing_elements: broken link Contact Us, /contact-us/ is not found (404)
+/disappearing_elements: broken link Portfolio, /portfolio/ is not found (404)
+/slow: a request to /slow_external takes 30 seconds, the page keeps loading
+/accessibility_issues: image without alt text (#profile-image)
+/accessibility_issues: text field without a label (#search-input)
+/accessibility_issues: select list without a label (#size-select)
+/accessibility_issues: icon button without a name, no text for screen readers (#icon-button)
+/accessibility_issues: icon link without a name, no link text (#icon-link)
+/accessibility_issues: low colour contrast, light grey text #ccc on white (#faint-text)
+/accessibility_issues: misspelled ARIA role "buton" (#bad-role)
+/accessibility_issues: heading skips levels, an h6 after the h3 (#skipped-heading)
+
+# Bugs that show on some page loads only (random on purpose)
+/disappearing_elements: broken link Gallery, /gallery/ is not found (404), shows on some visits only
+/typos: spelling mistake "won,t" in the text, shows on some visits only
+/notification_message_rendered: spelling mistake "unsuccesful" in the message, shows on some visits only
+
+# Found by the tool on the first run and checked by hand (not in the site's own list)
+/hovers: the "View profile" links go to /users/1, /users/2 and /users/3, which are not found (404)
+
+# Known good: asking for a password is on purpose, not a broken page
+Not a bug: /basic_auth broken link 401, the page asks for a user name and password on purpose
+Not a bug: /digest_auth broken link 401, the page asks for a user name and password on purpose
+Not a bug: /download_secure broken link 401, the page asks for a user name and password on purpose
