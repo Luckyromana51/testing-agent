@@ -133,7 +133,7 @@ describe("round 8, 5: evidence on every failed or blocked task", () => {
   it("says what the page said, the console and the network, also when there was nothing", () => {
     const ev = caseEvidence(result({ messages: ["The conversion failed. Please try again."], consoleErrors: [], failedRequests: ["500 POST https://example.com/api/merge"], har: "x.har" }));
     assert.match(ev[0], /^What the page said: "The conversion failed/);
-    assert.equal(ev[1], "Browser console: no errors.");
+    assert.match(ev[1], /^Browser console during this task: no errors/);
     assert.match(ev[2], /^Network: 1 call failed: 500 POST/);
   });
   it("a blocked task gets the same evidence, its picture and its network log in the manual section", () => {
@@ -182,7 +182,8 @@ describe("round 8, 9: broken text", () => {
 describe("round 8, 10: more coverage", () => {
   it("pairwise combinations of the contact form put two wrong fields together", () => {
     const cs = pairwiseFormCases("https://example.com/contact", "/contact", undefined, "a@example.com");
-    assert.ok(cs.length >= 2 && cs.length <= 4, String(cs.length));
+    // Round 10: real pairwise over every value a visitor gets wrong (empty, too short, a broken email), at most 6.
+    assert.ok(cs.length >= 2 && cs.length <= 6, String(cs.length));
     for (const c of cs) {
       assert.equal(c.kind, "form-combos");
       assert.match(c.title, /combination \d/);

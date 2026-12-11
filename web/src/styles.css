@@ -6790,7 +6790,7 @@ code {
 .bug-card.sev-low { border-left-color: #1d4ed8; }
 .bug-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; width: 100%; padding: 12px 14px; background: none; border: 0; text-align: left; cursor: pointer; color: inherit; font: inherit; }
 .bug-title { font-weight: 600; flex: 1 1 260px; }
-.sev-badge { color: #fff; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 5px; text-transform: uppercase; letter-spacing: 0.02em; }
+.sev-badge { color: #fff; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 5px; text-transform: uppercase; letter-spacing: 0.02em; white-space: nowrap; flex-shrink: 0; display: inline-block; }
 .change-tag { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 5px; border: 1px solid var(--border-strong); }
 .change-tag.new { border-color: var(--accent); color: var(--accent); }
 .change-tag.back { border-color: var(--bad); color: var(--bad); }
@@ -6867,3 +6867,11 @@ code {
 .release-card details { margin-top: 8px; }
 .release-card summary { cursor: pointer; font-weight: 600; }
 .release-card .table td { vertical-align: top; }
+
+/* Round 10: the same box takes a known-bug site's answer key, scored on each test */
+.human-form [role="radiogroup"] { gap: 6px 16px; }
+.human-form [role="radiogroup"] label { flex-direction: row; align-items: center; gap: 6px; }
+.human-compare table { border-collapse: collapse; width: 100%; margin: 4px 0; }
+.human-compare th, .human-compare td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--border, #e5e7eb); white-space: nowrap; }
+.human-compare tr.current td { font-weight: 600; }
+.human-compare .table-wrap { overflow-x: auto; }

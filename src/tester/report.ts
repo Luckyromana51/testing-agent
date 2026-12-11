@@ -34,7 +34,7 @@ export function caseEvidence(c: CaseResult): string[] {
   const calls = c.failedRequests.filter((x) => !/^(301|302|303|304|307|308)\b/.test(x));
   return [
     said.length ? `What the page said: ${said.slice(0, 3).map((m) => `"${m.replace(/\s+/g, " ").slice(0, 200)}"`).join(" | ")}` : "What the page said: nothing (no message, alert or error text showed).",
-    c.consoleErrors.length ? `Browser console: ${c.consoleErrors.length} error${c.consoleErrors.length === 1 ? "" : "s"}: ${c.consoleErrors.slice(0, 2).map((x) => x.slice(0, 200)).join(" | ")}` : "Browser console: no errors.",
+    c.consoleErrors.length ? `Browser console: ${c.consoleErrors.length} error${c.consoleErrors.length === 1 ? "" : "s"}: ${c.consoleErrors.slice(0, 2).map((x) => x.slice(0, 200)).join(" | ")}` : "Browser console during this task: no errors in the test browser (consent-only tags on every page are checked separately, in a clean Chrome after accepting the cookie banner).",
     calls.length ? `Network: ${calls.length} call${calls.length === 1 ? "" : "s"} failed: ${calls.slice(0, 3).join(" | ")}` : `Network: no failed calls${c.har ? " (the full network log is attached)" : ""}.`,
   ];
 }

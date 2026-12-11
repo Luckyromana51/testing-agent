@@ -338,6 +338,8 @@ export interface AgentStat {
 }
 
 export interface ScanResult {
+  /** Round 10: the version of the tool's checks this test ran with (corrections.ts). */
+  checksVersion?: number;
   startUrl: string;
   startedAt: string;
   finishedAt: string;
@@ -901,6 +903,11 @@ export interface Project {
   appJourneys?: AppJourney[];
   /** The mock server's secret address part, when the mock is on. */
   mockToken?: string;
+  /**
+   * Round 10 (Lucky: "a known-bug test site with an answer key ... track found, missed and false
+   * alarms per release"): the answer key pasted once for this project, used on every test.
+   */
+  answerKey?: import("./human-compare.js").HumanList;
   /** The real-visitor speed snippet's id, when it is on. */
   rumToken?: string;
   /** SEO audit input. */

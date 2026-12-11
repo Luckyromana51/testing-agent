@@ -2,6 +2,7 @@ import { couldNotAct } from "../manual-checks.js";
 import type { Severity } from "../types.js";
 import type { RunData } from "./runner.js";
 import { TEST_COLOURS, type FileSet } from "./testfiles.js";
+import { acceptVerdict, messageOf, sendGate, validationVerdict, type FormState } from "./forms.js";
 import type { Action, CaseKind, Component, OutputExpectation, PageInfo, SiteMap, TestCase } from "./types.js";
 
 /*
@@ -18,6 +19,22 @@ export const REFUSE = /invalid|not (a )?valid|not supported|unsupported|only .{0
  * Round 9 (Lucky: "'Failed to fetch' is not a refusal ... it is our test mode stopping the send"): what
  * a page shows when a send did not get through (the browser's own words), never the form's answer.
  */
+/**
+ * Round 10: a field's own message ("Budget: Please select an item in the list."), which says
+ * nothing about the connection or a spam filter. "Could not convert: check your internet
+ * connection" is the page's own news, not a field: only a known field's label or name before the
+ * colon (or, with no form read, a field-check phrase after it) makes a line a field's.
+ */
+export function isFieldLine(m: string, form?: FormState): boolean {
+  const fields = form?.fields ?? [];
+  if (fields.some((f) => messageOf(f) && messageOf(f) === m)) return true;
+  const hit = /^([^:]{1,40}): (.*)$/s.exec(m);
+  if (!hit) return false;
+  const head = hit[1].trim().toLowerCase().replace(/\s*\*$/, "");
+  if (fields.some((f) => [f.label, f.name, f.id, f.placeholder].some((x) => x && x.trim().toLowerCase().replace(/\s*\*$/, "") === head))) return true;
+  return !fields.length && /please (fill|select|enter|choose|match|include|lengthen)|is required|required field|not a valid|is invalid|must (be|contain|have)|at least \d|too (short|long)/i.test(hit[2]);
+}
+
 export const NETWORK_NOISE = /failed to fetch|networkerror|network ?error|load failed|network request failed|net::err_|err_blocked_by_client|err_failed|fetch failed|request failed|could not connect to the server|the internet connection appears to be offline/i;
 
 export const SUCCESS = /thank(s| you)|received|we('ll| will) (be in touch|get back|contact)|message (has been |was )?sent|success|submitted|subscribed|confirm(ation)? (email|link)|check your (email|inbox)|added to (your )?(cart|bag|basket)/i;
@@ -256,6 +273,7 @@ export function planCases(input: PlanInput): TestCase[] {
         expected: "The form shows which fields are needed, and nothing is sent.",
         severity: "medium",
         by: "rules",
+        field: ["*"],
       });
       const test = !input.sendForms;
       out.push({
@@ -268,13 +286,8 @@ export function planCases(input: PlanInput): TestCase[] {
         url: p.url,
         // Round 6 (Lucky): spam filters block text like "this is only for the testing purpose", so the
         // form gets a realistic enquiry (20+ characters) and the owner's test email address.
-        steps: [
-          { do: "fill", target: "@field:name", value: ENQUIRY.name, scope: contact.selector },
-          { do: "fill", target: "@field:email", value: input.testEmail || ENQUIRY.email, scope: contact.selector },
-          { do: "fill", target: "@field:message", value: ENQUIRY.message, scope: contact.selector },
-          { do: "click", target: "@submit", scope: contact.selector },
-          { do: "wait", ms: 4000 },
-        ],
+        // Round 10 (Lucky): every field the form has (the drop-down, the phone, the terms box...), not only name, email and message.
+        steps: [{ do: "fill-form", scope: contact.selector, email: input.testEmail || ENQUIRY.email }, { do: "click", target: "@submit", scope: contact.selector }, { do: "wait", ms: 4000 }],
         expected: test
           ? "The form takes the details without a warning and sends them (the test stops the request, so no enquiry is sent)."
           : 'A thank-you or "message sent" note shows, with no error. (Check the lead arrived in the site\'s inbox or CRM.)',
@@ -289,13 +302,8 @@ export function planCases(input: PlanInput): TestCase[] {
         title: test ? "Contact form: does the spam filter stop fake text? (test mode)" : "Contact form: does the spam filter stop fake text?",
         why: "Spam filters should stop throw-away text like \"this is only for the testing purpose\". Blocked fake text means the filter works.",
         url: p.url,
-        steps: [
-          { do: "fill", target: "@field:name", value: "test", scope: contact.selector },
-          { do: "fill", target: "@field:email", value: input.testEmail || ENQUIRY.email, scope: contact.selector },
-          { do: "fill", target: "@field:message", value: SPAM_TEXT, scope: contact.selector },
-          { do: "click", target: "@submit", scope: contact.selector },
-          { do: "wait", ms: 3000 },
-        ],
+        // Round 10: every other field valid, so only the fake text can stop it.
+        steps: [{ do: "fill-form", scope: contact.selector, email: input.testEmail || ENQUIRY.email, set: { message: SPAM_TEXT } }, { do: "click", target: "@submit", scope: contact.selector }, { do: "wait", ms: 3000 }],
         expected: "The form refuses the fake text (a spam or error message), or does not send it.",
         severity: "low",
         by: "rules",
@@ -545,6 +553,8 @@ export interface Verdict {
 
 const has = (texts: string[], re: RegExp) => texts.some((t) => re.test(t));
 const FAILED_RE = /went wrong|error|failed|could not|couldn't|unable|try again|problem/i;
+/** Round 10: cases that need the form to go out (they cannot say anything when the form refused the test's details). */
+const SEND_KINDS: CaseKind[] = ["contact-submit", "contact-spam", "form-offline", "form-server-error", "form-timeout", "retry-after-error", "refresh-after-submit", "back-after-submit", "double-submit"];
 const slowMs = (tc: TestCase) => tc.steps.reduce((ms, s) => (s.do === "slow-server" ? s.ms : ms), 0);
 
 /**
@@ -604,7 +614,10 @@ export function judge(tc: TestCase, d: RunData): Verdict {
   const outputsGood = d.outputs.flatMap((o) => o.checks.filter((c) => c.ok).map((c) => c.text));
   const said = [...d.messages, d.finalText.slice(0, 1500)];
   const crashed = d.pageErrors.length > 0;
-  const stoppedSend = d.stopped.length > 0;
+  // Round 10: in a form's case only a stopped send carrying the form's own values counts (the page's
+  // "verification status" checks and other calls are not the form being sent).
+  const sentList = d.formCase ? (d.formStopped ?? []) : d.stopped;
+  const stoppedSend = sentList.length > 0;
 
   // Round 7: a combination the form does not need (the field is not marked required): skipped.
   if (failedStep && /^Skip: /.test(failedStep.error ?? "")) return { status: "skipped", actual: `Not needed: ${(failedStep.error ?? "").slice(6)}.` };
@@ -627,6 +640,15 @@ export function judge(tc: TestCase, d: RunData): Verdict {
   // (Round 9: the contact form's retry judges a missing Send button itself: a classic form shows the server's error page.)
   if (failedStep && couldNotAct(failedStep.error) && tc.kind !== "upload-wrong-type" && tc.kind !== "upload-nothing" && tc.id !== "retry-form" && !(tc.kind === "retry-after-error" && /stayed disabled/i.test(bare))) {
     return { status: "blocked", actual: `Could not test: ${failedStep.text.replace(/^./, (c) => c.toLowerCase())}: ${bare}.` };
+  }
+  // Round 10 (Lucky: "If the message belongs to a different field, do not pass the test"): a case
+  // that needs the form to go out, whose form refused the test's valid details, never tried to send.
+  if (SEND_KINDS.includes(tc.kind) && d.form) {
+    const spamHit = tc.kind === "contact-spam" ? d.form.fields.find((f) => SPAM_BLOCK.test(messageOf(f))) : undefined;
+    if (spamHit) return { status: "passed", actual: `The spam filter stopped the fake text at the "${spamHit.label}" field: "${messageOf(spamHit).slice(0, 160)}".` };
+    const formSent = stoppedSend || (d.sends ?? []).length > 0 || (d.tried ?? []).length > 0 || Boolean(d.docSend);
+    const gate = sendGate(d, formSent);
+    if (gate) return gate;
   }
   switch (tc.kind) {
     case "book-meeting": {
@@ -696,7 +718,12 @@ export function judge(tc: TestCase, d: RunData): Verdict {
     case "form-offline": {
       if (failedStep) return { status: "blocked", actual: `Could not test: ${bare}` };
       const tool = tc.id.startsWith("offline-tool");
-      const told = d.messages.find((m) => REFUSE.test(m) || /offline|connection|network|internet|try again|unable to (send|connect)|went wrong/i.test(m));
+      // Round 10 (Lucky: "Send with no internet passed without trying to send"): the form must have
+      // tried to send its details (a send that failed for want of a connection, or the browser's own
+      // "no internet" page). A field's own message is the form's checks, not news about the connection.
+      const chromeOffline = /^chrome-error:/.test(d.finalUrl) || /ERR_INTERNET_DISCONNECTED|no internet|you are offline|you're offline/i.test(d.finalText);
+      if (!tool && d.formCase && !(d.tried ?? []).length && !stoppedSend && !chromeOffline) return { status: "blocked", actual: "Could not test: with no connection, pressing Send started no send of the form's details that the test could see, so whether the visitor is told could not be checked. Check by hand: turn off the Wi-Fi, press Send, and see that the page says it did not go." };
+      const told = [...(d.form?.banners ?? []), ...d.messages].find((m) => !isFieldLine(m, d.form) && (REFUSE.test(m) || /offline|connection|network|internet|try again|unable to (send|connect)|went wrong/i.test(m)));
       if (told) return { status: "passed", actual: tool ? `With no connection, the page said it could not finish: "${told.slice(0, 160)}".` : `The page said it could not be sent: "${told.slice(0, 160)}".` };
       // A tool that works in the browser needs no connection: its file is ready offline too.
       if (tool && (/\b(download|ready|done|converted|merged|finished)\b/i.test(d.messages.join(" ")) || /your (new |merged |converted )?(pdf|file) is ready/i.test(d.finalText))) return { status: "passed", actual: "The tool worked with no connection (it works in your browser), and its result was ready." };
@@ -830,9 +857,17 @@ export function judge(tc: TestCase, d: RunData): Verdict {
     case "forgot-password":
     case "newsletter": {
       if (failedStep) return { status: "blocked", actual: `Could not fill the form: ${failedStep.error}` };
+      // Round 10: the message of the field under test, never another field's (the form read right after Send).
+      if (tc.field?.length) {
+        const v = tc.accept ? acceptVerdict(tc.field, d) : validationVerdict(tc.field, d);
+        if (v) return v;
+        // The browser let the form go out with the valid value in it (test mode stopped the request): it was accepted.
+        if (tc.accept && stoppedSend) return { status: "passed", actual: `The form accepted the valid value and tried to send it (blocked by test mode: ${sentList[0].replace(/ — .*$/, "")}, nothing reached the site).` };
+        if (tc.accept) return { status: "blocked", actual: "Needs manual check: the form could not be read after pressing Send, so whether it accepted the valid value is not known." };
+      }
       // Round 9: the form's own words (the red text under each field, the banner), never the
       // browser's "Failed to fetch" when the test stopped the send.
-      const real = d.messages.filter((m) => !NETWORK_NOISE.test(m));
+      const real = d.form?.found ? [...d.form.fields.filter((f) => f.shown && (f.marked || f.own)).map((f) => `${f.label}: ${messageOf(f)}`), ...d.form.banners].filter((m) => !NETWORK_NOISE.test(m)) : d.messages.filter((m) => !NETWORK_NOISE.test(m));
       const fieldMsgs = real.filter((m) => /^[^:]{1,40}: /.test(m));
       const refusal = real.find((m) => REFUSE.test(m)) ?? fieldMsgs[0];
       if (refusal) {
@@ -843,16 +878,20 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       // note: no validation message appeared before sending." Test mode stopped the send, so the
       // site's server never answered: it may still check the details itself.
       if (stoppedSend)
-        return { status: "blocked", actual: `Needs manual check: blocked by test mode. The form sent the details (the test stopped the request in the browser: ${d.stopped[0].replace(/ — .*$/, "")}), so the site's server never answered. Note: no validation message appeared before sending.${d.messages.some((m) => NETWORK_NOISE.test(m)) ? ` The page then said "${d.messages.find((m) => NETWORK_NOISE.test(m))}", which is the browser's own message for the stopped request, not the form's.` : ""} Check by hand that the server refuses it, or run on a test copy with "Send forms" on.` };
+        return { status: "blocked", actual: `Needs manual check: blocked by test mode. The form sent the details (the test stopped the request in the browser: ${sentList[0].replace(/ — .*$/, "")}), so the site's server never answered. Note: no validation message appeared before sending.${d.messages.some((m) => NETWORK_NOISE.test(m)) ? ` The page then said "${d.messages.find((m) => NETWORK_NOISE.test(m))}", which is the browser's own message for the stopped request, not the form's.` : ""} Check by hand that the server refuses it, or run on a test copy with "Send forms" on.` };
+      // Round 10: the form neither refused it nor sent it: nothing to go on (rule 12: never a bug).
+      if (d.form?.found || tc.field?.length) return { status: "blocked", actual: `Needs manual check: after pressing Send, the form showed no message${tc.field?.length && !tc.field.includes("*") ? ` at the field under test (${tc.field.join(", ")})` : ""} and sent nothing the test could see. Check by hand that it asks for a correct value.` };
       return { status: "failed", actual: "Nothing showed what was wrong.", severity: "low" };
     }
     case "contact-spam": {
       if (failedStep) return { status: "blocked", actual: `Could not test: ${failedStep.error}` };
-      const said = d.messages.find((m) => SPAM_BLOCK.test(m) || REFUSE.test(m));
-      if (said) return { status: "passed", actual: `The spam filter stopped the fake text: "${said}".` };
+      // Round 10 (Lucky: "Spam filter stopped the fake text passed with the unrelated dropdown
+      // message"): only words of a spam filter or bot check count, never a field's own message.
+      const said = [...(d.form?.banners ?? []), ...d.messages].find((m) => SPAM_BLOCK.test(m) && !isFieldLine(m, d.form));
+      if (said) return { status: "passed", actual: `The spam filter stopped the fake text: "${said.slice(0, 160)}".` };
       if (tc.testMode) return { status: "skipped", actual: "Not checked in test mode: the request is stopped in the browser before the site's spam filter can answer. Turn on \"Send forms\" on a test site or your own site to check it." };
       if (has([d.finalText], SUCCESS)) return { status: "failed", actual: "The form accepted throw-away text (\"this is only for the testing purpose\") and said thank you: there is no spam filter.", severity: "low" };
-      return { status: "passed", actual: "The fake text was not accepted (no thank-you message)." };
+      return { status: "blocked", actual: "Needs manual check: after sending the fake text, no spam message and no thank-you showed. Check by hand whether the site's spam filter stops it." };
     }
     case "contact-submit": {
       if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}` };
@@ -861,10 +900,14 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       if (spam) return { status: "blocked", actual: `Could not test (blocked by spam filter): the form refused a realistic enquiry with "${spam}". Ask the site owner to allow the test email address, or check the form by hand.` };
       if (tc.testMode) {
         if (crashed) return { status: "failed", actual: `Pressing Send gave a JavaScript error: ${d.pageErrors[0]}`, severity: "high" };
-        const refused = d.messages.find((m) => !NETWORK_NOISE.test(m) && (REFUSE.test(m) || /:/.test(m)));
+        // (A form the test could read was judged above: its fields' own messages.)
+        const refused = d.form?.found ? undefined : d.messages.find((m) => !NETWORK_NOISE.test(m) && (REFUSE.test(m) || /:/.test(m)));
         if (refused && /verif(y|ied|ication)|confirm your e-?mail|otp|one.time code/i.test(refused)) return { status: "blocked", actual: `Could not test (email verification needed): the form says "${refused}". It needs a code from the inbox before it can be sent. Turn on the test mailbox for a test copy, or check it by hand.` };
-        if (refused && !stoppedSend) return { status: "failed", actual: `The form refused real-looking details: "${refused}".`, severity: "high" };
-        if (stoppedSend) return { status: "passed", actual: `Test mode: the form took the details and tried to send them; the request was blocked by test mode (${d.stopped[0].replace(/ — .*$/, "")}), so no enquiry reached the site and its thank-you message was not checked.` };
+        // Round 10 (rule 12): a refusal of the test's own details is "could not test", never a bug.
+        if (refused && !stoppedSend) return { status: "blocked", actual: `Could not test: the form did not accept the test's details ("${refused.slice(0, 160)}"), so it never tried to send.` };
+        // Round 10 (Lucky, rule 13: "If our test mode blocks a request, write blocked by test mode, not
+        // Passed and not a bug"): the form took every field and tried to send; the answer was not seen.
+        if (stoppedSend) return { status: "skipped", actual: `Blocked by test mode: the form took every field (${d.filled?.filled.length ?? "all"} filled with valid test data) and tried to send them (${sentList[0].replace(/ — .*$/, "")}). The test stopped the request in the browser, so no enquiry reached the site and its thank-you message was not checked. Turn on "Send forms" on a test copy to check the whole send.` };
         if (has(said, SUCCESS)) return { status: "passed", actual: "Test mode: a thank-you message showed." };
         return { status: "blocked", actual: "Could not test: pressing Send showed nothing and sent nothing the test could see (the form may send in a way the test cannot watch)." };
       }

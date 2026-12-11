@@ -40,9 +40,23 @@ const UPLOADISH = /upload|convert|process|merge|compress|split|resize|file|image
 /** Requests that send a personal enquiry, a sign-up or a comment: only with "Send forms" on. */
 const ENQUIRY = /contact|enquir|inquir|newsletter|subscribe|comment|feedback|lead|quote|callback|wpcf7|wpforms|gform|ninja-forms|formidable|elementor[-_]pro[-_]forms|hubspot\.com\/submissions|forms\.hsforms|mailchimp|list-manage|sendinblue|brevo|register|sign-?up|signup/i;
 
+/** Round 10: the test's own values in a request body: the request sends the form, not a status check. */
+export function isFormBody(body: string | null | undefined, marks: string[]): boolean {
+  if (!body) return false;
+  let text = body.slice(0, 20_000);
+  try {
+    text = `${text} ${decodeURIComponent(text.replace(/\+/g, " "))}`;
+  } catch {
+    /* not url-encoded */
+  }
+  return marks.some((m) => m && text.includes(m));
+}
+
 export interface Guard {
   /** What was stopped, in plain words. */
   stopped: string[];
+  /** Round 10: the stopped sends that carried the form's own values (not a status check the page makes). */
+  formStopped: string[];
   setMode(mode: WriteMode): void;
 }
 
@@ -56,8 +70,8 @@ function describe(req: Request): string {
 }
 
 /** Puts the safety rules on a browser context. */
-export async function guard(context: BrowserContext, mode: WriteMode): Promise<Guard> {
-  const g = { stopped: [] as string[], mode };
+export async function guard(context: BrowserContext, mode: WriteMode, marks: string[] = []): Promise<Guard> {
+  const g = { stopped: [] as string[], formStopped: [] as string[], mode };
   await context.route("**/*", (route) => {
     const req = route.request();
     const method = req.method();
@@ -68,6 +82,8 @@ export async function guard(context: BrowserContext, mode: WriteMode): Promise<G
     const stop = (why: string) => {
       const line = `${describe(req)} — ${why}`;
       if (!g.stopped.includes(line)) g.stopped.push(line);
+      // A classic form's send is the page itself (a document POST): always the form, never a status check.
+      if (marks.length && g.formStopped.length < 20 && (req.resourceType() === "document" || isFormBody(req.postData(), marks))) g.formStopped.push(line);
       return route.abort("blockedbyclient");
     };
     if (NEVER_PAY.test(url)) return stop("never sent (order, payment or closing an account)");
@@ -93,6 +109,7 @@ export async function guard(context: BrowserContext, mode: WriteMode): Promise<G
   });
   return {
     stopped: g.stopped,
+    formStopped: g.formStopped,
     setMode(m) {
       g.mode = m;
     },

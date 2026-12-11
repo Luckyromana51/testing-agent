@@ -8,6 +8,7 @@ import { COMPONENTS_JS } from "./discover.js";
 import { ENQUIRY, fileKey, planCases, REFUSE, SUCCESS, toolSteps, toolTask } from "./flows.js";
 import { pairwise } from "../tools/pairwise.js";
 import { badValues } from "./test-data.js";
+import { fieldKind, KIND_WORDS as FIELD_WORDS } from "./forms.js";
 import { guard, NEVER_CLICK } from "./safety.js";
 import type { FileSet } from "./testfiles.js";
 import type { Action, CaseKind, CaseResult, Component, PageInfo, SiteMap, StepRecord, TestCase } from "./types.js";
@@ -621,41 +622,156 @@ export function settleRequirement(tc: TestCase, cases: CaseResult[]): CaseResult
 
 // ---------------------------------------------------------------- 16. Form combinations and error handling
 
+/** Round 10: a form's fields as discovery saw them (the ones a visitor can use). */
+export interface ModelField {
+  key: string;
+  type: string;
+  name: string;
+  id: string;
+  label: string;
+  placeholder: string;
+  autocomplete: string;
+  required: boolean;
+  minlength: number;
+  maxlength?: number;
+  /** The lowest and highest value a number or date field allows (its min and max). */
+  min?: string;
+  max?: string;
+  options: number;
+}
+
+/**
+ * Round 10 (Lucky: "positive, negative, boundary and equivalence tests for every field type"): the
+ * value just outside a number or date field's range. Pure, for tests.
+ */
+export function outside(f: Pick<ModelField, "type" | "min" | "max">, side: "min" | "max"): string | undefined {
+  const v = side === "min" ? f.min : f.max;
+  if (!v) return undefined;
+  if (f.type === "number" || f.type === "range") {
+    const n = Number(v);
+    return Number.isFinite(n) ? String(side === "min" ? n - 1 : n + 1) : undefined;
+  }
+  if (f.type === "date" && /^\d{4}-\d{2}-\d{2}$/.test(v)) {
+    const d = new Date(`${v}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + (side === "min" ? -1 : 1));
+    return d.toISOString().slice(0, 10);
+  }
+  return undefined;
+}
+
+/** The form's fields from the explorer's look at it; none when it is not known. Pure. */
+export function formModel(c?: Component): ModelField[] {
+  try {
+    const list = JSON.parse(String(c?.meta?.fl ?? "[]")) as ModelField[];
+    return Array.isArray(list) ? list.filter((f) => f && typeof f.type === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** How a field is named in a case title ("the name", "the "What are you planning?" list"). Pure. */
+export function fieldWords(f: ModelField): string {
+  const kind = fieldKind(f);
+  if (kind === "select") return `the "${f.label}" list`;
+  if (kind === "checkbox") return `the "${f.label}" box`;
+  return FIELD_WORDS[kind] === "text" ? `the "${f.label}" field` : `the ${FIELD_WORDS[kind]}`;
+}
+
 /** Form combinations, no connection and a server error (made up in the browser: nothing reaches the site). */
 export function formErrorCases(site: SiteMap, fileSets: Map<string, FileSet>, testEmail?: string): TestCase[] {
   const out: TestCase[] = [];
   const email = testEmail || ENQUIRY.email;
   const cp = site.pages.find((p) => p.components.some((c) => c.kind === "contact-form"));
   if (cp) {
-    const scope = cp.components.find((c) => c.kind === "contact-form")?.selector;
-    const all = (skip?: "name" | "email" | "message", badEmail = false): Action[] => [
-      ...(skip !== "name" ? [{ do: "fill", target: "@field:name", value: ENQUIRY.name, scope } as Action] : []),
-      ...(skip !== "email" ? [{ do: "fill", target: "@field:email", value: badEmail ? "name@" : email, scope } as Action] : []),
-      ...(skip !== "message" ? [{ do: "fill", target: "@field:message", value: ENQUIRY.message, scope } as Action] : []),
-    ];
+    const comp = cp.components.find((c) => c.kind === "contact-form");
+    const scope = comp?.selector;
+    const model = formModel(comp);
+    // Round 10 (Lucky: "Fill every required field with valid test data, change only the field under
+    // test, and read that field's message"): every case fills the whole form, then changes one thing.
+    const fill = (set?: Record<string, string>): Action => ({ do: "fill-form", scope, email, ...(set ? { set } : {}) });
+    const all = (): Action[] => [fill()];
     const where = new URL(cp.url).pathname;
     out.push({
       id: "combo1",
       kind: "form-combos",
-      title: `Contact form on ${where}: a wrong email address ("name@")`,
+      title: `Contact form on ${where}: a wrong email address ("name@"), every other field valid`,
       why: "The commonest typo. The form should catch it before sending.",
       url: cp.url,
-      steps: [...all(undefined, true), { do: "click", target: "@submit", scope }, { do: "wait", ms: 2000 }],
-      expected: "The form says the email address is wrong, and nothing is sent.",
+      steps: [fill({ email: "name@" }), { do: "click", target: "@submit", scope }, { do: "wait", ms: 2000 }],
+      expected: "The email field says the address is wrong, and nothing is sent.",
       severity: "low",
       by: "rules",
+      field: ["email"],
     });
-    for (const field of ["message", "name"] as const) {
+    // Each required field left empty, one at a time (name, email, phone, the drop-down, message, the terms box).
+    const required = model.length ? model.filter((f) => f.required && !["radio", "file", "password"].includes(fieldKind(f))) : (["message", "name"].map((k) => ({ key: k, type: "text", name: k, id: "", label: k, placeholder: "", autocomplete: "", required: true, minlength: 0, options: 0 })) as ModelField[]);
+    for (const f of required.slice(0, 7)) {
+      const kind = fieldKind(f);
+      const target = model.length ? f.key || f.label : f.key;
+      const what = kind === "select" ? `choose nothing in ${fieldWords(f)}` : kind === "checkbox" ? `do not tick ${fieldWords(f)}` : `leave ${fieldWords(f)} empty`;
       out.push({
-        id: `combo-${field}`,
+        id: `combo-${(f.key || kind).replace(/[^a-z0-9]/gi, "").slice(0, 20) || kind}`,
         kind: "form-combos",
-        title: `Contact form on ${where}: leave the ${field} empty`,
-        why: `The form marks the ${field} as required. Left empty, the form should ask for it.`,
+        title: `Contact form on ${where}: ${what}, every other field valid`,
+        why: `The form marks ${fieldWords(f)} as required. With every other field filled in correctly, the form should ask for it.`,
         url: cp.url,
-        steps: [{ do: "if-required", target: `@field:${field}`, scope }, ...all(field), { do: "click", target: "@submit", scope }, { do: "wait", ms: 2000 }],
-        expected: `The form asks for the ${field}, and nothing is sent.`,
+        steps: [...(model.length ? [] : [{ do: "if-required", target: `@field:${f.key}`, scope } as Action]), fill({ [target]: "" }), { do: "click", target: "@submit", scope }, { do: "wait", ms: 2000 }],
+        expected: `${fieldWords(f).replace(/^the/, "The")} shows a message asking for it, and nothing is sent.`,
         severity: "low",
         by: "rules",
+        field: [target],
+      });
+    }
+    // Round 10 (Lucky: "boundary tests"): one character below the shortest the form allows.
+    for (const f of model.filter((x) => x.minlength >= 2 && ["name", "message", "first-name", "text"].includes(fieldKind(x))).slice(0, 2)) {
+      const short = "Ab Cd Ef Gh Ij Kl Mn Op Qr St Uv Wx Yz".slice(0, f.minlength - 1);
+      out.push({
+        id: `bound-${(f.key || "f").replace(/[^a-z0-9]/gi, "").slice(0, 20)}`,
+        kind: "form-formats",
+        title: `Contact form on ${where}: ${fieldWords(f)} one character too short (${f.minlength - 1} of at least ${f.minlength})`,
+        why: `Boundary test: the form asks for at least ${f.minlength} characters in ${fieldWords(f)}. One less must be refused, with a message at that field.`,
+        url: cp.url,
+        steps: [fill({ [f.key || f.label]: short }), { do: "click", target: "@submit", scope }, { do: "wait", ms: 2000 }],
+        expected: `${fieldWords(f).replace(/^the/, "The")} says it is too short, and nothing is sent.`,
+        severity: "low",
+        by: "rules",
+        field: [f.key || f.label],
+      });
+    }
+    // Round 10: number and date fields, one step outside their range (negative boundary).
+    for (const f of model.filter((x) => (x.type === "number" || x.type === "date") && (x.min || x.max)).slice(0, 2)) {
+      for (const side of ["min", "max"] as const) {
+        const v = outside(f, side);
+        if (!v) continue;
+        out.push({
+          id: `bound-${side}-${(f.key || "f").replace(/[^a-z0-9]/gi, "").slice(0, 20)}`,
+          kind: "form-formats",
+          title: `Contact form on ${where}: ${fieldWords(f)} ${side === "min" ? "below its lowest" : "above its highest"} value (${v}; allowed ${f.min || "any"} to ${f.max || "any"})`,
+          why: `Boundary test: ${fieldWords(f)} allows ${f.min || "any"} to ${f.max || "any"}. One step outside must be refused, with a message at that field.`,
+          url: cp.url,
+          steps: [fill({ [f.key || f.label]: v }), { do: "click", target: "@submit", scope }, { do: "wait", ms: 2000 }],
+          expected: `${fieldWords(f).replace(/^the/, "The")} says the value is out of range, and nothing is sent.`,
+          severity: "low",
+          by: "rules",
+          field: [f.key || f.label],
+        });
+      }
+    }
+    // Round 10 (equivalence, positive): a valid address of another common shape must be accepted.
+    const emailField = model.find((x) => fieldKind(x) === "email");
+    if (emailField) {
+      out.push({
+        id: "accept-email",
+        kind: "form-formats",
+        title: `Contact form on ${where}: a valid email address of another common shape ("rahul.mehta@example.co.in") is accepted`,
+        why: "Equivalence test: addresses with a dot before the @ and a two-part ending (.co.in) are valid and common in India. The form must not refuse them.",
+        url: cp.url,
+        steps: [fill({ [emailField.key || emailField.label]: "rahul.mehta@example.co.in" }), { do: "click", target: "@submit", scope }, { do: "wait", ms: 2000 }],
+        expected: "The email field shows no message: the address is accepted.",
+        severity: "low",
+        by: "rules",
+        field: [emailField.key || emailField.label],
+        accept: true,
       });
     }
     out.push({
@@ -682,8 +798,8 @@ export function formErrorCases(site: SiteMap, fileSets: Map<string, FileSet>, te
       by: "rules",
       testMode: true,
     });
-    out.push(...pairwiseFormCases(cp.url, where, scope, email));
-    out.push(...stateFormCases(cp.url, where, scope, all));
+    out.push(...pairwiseFormCases(cp.url, where, scope, email, model));
+    out.push(...stateFormCases(cp.url, where, scope, all, (set) => [fill(set)]));
     // Round 8 (Lucky: race conditions): a visitor double-clicks Send while the server is slow.
     out.push({
       id: "double-send",
@@ -779,7 +895,7 @@ export function formErrorCases(site: SiteMap, fileSets: Map<string, FileSet>, te
  * a server that fails once, then refreshed and left with Back after sending. Every answer is made up
  * in the test browser: nothing reaches the site.
  */
-export function stateFormCases(url: string, where: string, scope: string | undefined, all: () => Action[]): TestCase[] {
+export function stateFormCases(url: string, where: string, scope: string | undefined, all: () => Action[], change?: (set: Record<string, string>) => Action[]): TestCase[] {
   const out: TestCase[] = [];
   for (const v of badValues("phone", 2)) {
     out.push({
@@ -788,11 +904,12 @@ export function stateFormCases(url: string, where: string, scope: string | undef
       title: `Contact form on ${where}: a wrong phone number (${v.says}: "${v.value}")`,
       why: "Test data for the phone field: a wrong number must be caught before sending, or the enquiry cannot be answered by phone.",
       url,
-      steps: [{ do: "if-field", target: "@field:phone", scope }, ...all(), { do: "fill", target: "@field:phone", value: v.value, scope }, { do: "click", target: "@submit", scope }, { do: "wait", ms: 2000 }],
-      expected: "The form says the phone number is wrong, and nothing is sent.",
+      steps: [{ do: "if-field", target: "@field:phone", scope }, ...(change ? change({ phone: v.value }) : [...all(), { do: "fill", target: "@field:phone", value: v.value, scope } as Action]), { do: "click", target: "@submit", scope }, { do: "wait", ms: 2000 }],
+      expected: "The phone field says the number is wrong, and nothing is sent.",
       severity: "low",
       by: "rules",
       testMode: true,
+      field: ["phone"],
     });
   }
   out.push({
@@ -847,45 +964,61 @@ export function stateFormCases(url: string, where: string, scope: string | undef
 }
 
 /**
- * Round 8 (Lucky: "pairwise form tests"): the contact form's fields, each with a good value and the
- * wrong ones a visitor types, combined two by two (all pairs, the way PICT does it) instead of one
- * field at a time. A combination with something wrong in it must be refused. The cases the single
- * checks above already cover (one wrong field alone) and the all-good one are left out.
+ * Round 8 (Lucky: "pairwise form tests"), round 10 (Lucky: "Pairwise: Passed (4 tasks) comes from
+ * empty-field tests. They are not pairwise tests"): the contact form's real fields (name, email,
+ * phone, the drop-down, message, the terms box...), each with its valid value and the wrong ones a
+ * visitor gives (empty, too short, a broken email, letters for a phone, nothing chosen, not ticked),
+ * combined two by two the way PICT does it (every pair of values of any two fields appears in some
+ * case). A case with two or more wrong values, at least one of them typed in, is kept; every field
+ * not in the combination is filled in correctly.
  */
-export function pairwiseFormCases(url: string, where: string, scope: string | undefined, email: string): TestCase[] {
-  const fields = [
-    { name: "name", values: ["good", "empty"] },
-    // Round 9: the wrong emails come from the test data sets (src/tester/test-data.ts).
-    { name: "email", values: ["good", "empty", ...badValues("email", 4).map((v) => v.value)] },
-    { name: "message", values: ["good", "empty"] },
-  ];
-  const good: Record<string, string> = { name: ENQUIRY.name, email, message: ENQUIRY.message };
-  // Round 9 (Lucky: "Pairwise: Passed comes from empty-field tests"): each combination has two or
-  // more wrong fields, and at least one of them is a wrong value typed in (not only empty fields).
-  const rows = pairwise(fields)
-    .map((r) => Object.fromEntries(fields.map((f, i) => [f.name, r[i]])) as Record<string, string>)
-    .filter((r) => Object.values(r).filter((v) => v !== "good").length >= 2 && Object.values(r).some((v) => v !== "good" && v !== "empty"));
-  return rows.slice(0, 4).map((r, i) => {
-    const wrongEmail = r.email !== "good" && r.email !== "empty";
-    const empties = fields.map((f) => f.name).filter((n) => r[n] === "empty");
-    const steps: Action[] = [
-      // Left empty, a field must be marked required for the form to refuse; with a wrong email it is refused anyway.
-      ...(!wrongEmail && empties.length ? [{ do: "if-required", target: `@field:${empties[0]}`, scope } as Action] : []),
-      ...fields.filter((f) => r[f.name] !== "empty").map((f) => ({ do: "fill", target: `@field:${f.name}`, value: r[f.name] === "good" ? good[f.name] : r[f.name], scope }) as Action),
-      { do: "click", target: "@submit", scope },
-      { do: "wait", ms: 2000 },
-    ];
-    const said = fields.map((f) => `${f.name} ${r[f.name] === "good" ? "filled in" : r[f.name] === "empty" ? "empty" : `"${r[f.name]}"`}`).join(", ");
+export function pairwiseFormCases(url: string, where: string, scope: string | undefined, email: string, model: ModelField[] = []): TestCase[] {
+  const fields = model.length
+    ? model
+    : ([
+        { key: "name", type: "text", name: "name", id: "", label: "name", placeholder: "", autocomplete: "", required: true, minlength: 0, options: 0 },
+        { key: "email", type: "email", name: "email", id: "", label: "email", placeholder: "", autocomplete: "", required: true, minlength: 0, options: 0 },
+        { key: "message", type: "textarea", name: "message", id: "", label: "message", placeholder: "", autocomplete: "", required: true, minlength: 0, options: 0 },
+      ] as ModelField[]);
+  // Each field's values: "good", then the wrong ones (by kind; a field that is not required is not wrong empty).
+  const wrongOf = (f: ModelField): { value: string; says: string }[] => {
+    const kind = fieldKind(f);
+    const empty = f.required ? [{ value: "", says: kind === "select" ? "nothing chosen" : kind === "checkbox" ? "not ticked" : "empty" }] : [];
+    if (kind === "email") return [...empty, ...badValues("email", 3).map((v) => ({ value: v.value, says: `"${v.value}"` }))];
+    if (kind === "phone") return [...empty, ...badValues("phone", 2).map((v) => ({ value: v.value, says: `"${v.value}"` }))];
+    if (kind === "name" || kind === "first-name") return [...empty, { value: "A", says: '"A"' }];
+    if (kind === "message") return [...empty, { value: "a", says: '"a"' }];
+    if (kind === "select" || kind === "checkbox") return empty;
+    return [];
+  };
+  const dims = fields.map((f) => ({ f, wrong: wrongOf(f) })).filter((x) => x.wrong.length).slice(0, 6);
+  if (dims.length < 2) return [];
+  const rows = pairwise(dims.map((x, i) => ({ name: String(i), values: ["good", ...x.wrong.map((_, j) => String(j))] })))
+    .map((r) => r.map((v, i) => (v === "good" ? undefined : dims[i].wrong[Number(v)])))
+    .filter((r) => r.filter(Boolean).length >= 2 && r.some((v) => v && v.value !== ""));
+  return rows.slice(0, 6).map((r, i) => {
+    const set: Record<string, string> = {};
+    const said: string[] = [];
+    const targets: string[] = [];
+    r.forEach((v, k) => {
+      if (!v) return;
+      const f = dims[k].f;
+      const key = f.key || f.label;
+      set[key] = v.value;
+      targets.push(key);
+      said.push(`${fieldWords(f).replace(/^the /, "")} ${v.says}`);
+    });
     return {
       id: `pair${i + 1}`,
       kind: "form-combos" as const,
-      title: `Contact form on ${where}: combination ${i + 1} (${said})`,
-      why: "Pairwise test: two wrong fields at once, a mix a visitor really makes. The form must catch it before sending.",
+      title: `Contact form on ${where}: combination ${i + 1} of ${Math.min(rows.length, 6)} (${said.join(", ")}; every other field valid)`,
+      why: `Pairwise test over the form's ${dims.length} fields that can be wrong (${dims.map((x) => fieldWords(x.f).replace(/^the /, "")).join(", ")}): every pair of their values is covered by ${rows.length} combination${rows.length === 1 ? "" : "s"}. This one has ${targets.length} wrong at once, a mix visitors really make. The form must catch it before sending, at one of those fields.`,
       url,
-      steps,
-      expected: "The form says what is wrong, and nothing is sent.",
+      steps: [{ do: "fill-form", scope, email, set } as Action, { do: "click", target: "@submit", scope }, { do: "wait", ms: 2000 }],
+      expected: "The form says what is wrong at one of the wrong fields (not at a field filled in correctly), and nothing is sent.",
       severity: "low" as const,
       by: "rules" as const,
+      field: targets,
     };
   });
 }

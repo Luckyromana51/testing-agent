@@ -7,10 +7,12 @@ import { healLocator } from "../runner/heal.js";
 import { COMPONENTS_JS } from "./discover.js";
 import { checkOutput } from "./outputs.js";
 import { registrableDomain } from "../agents/web/domain.js";
-import { BEACON, guard, NEVER_CLICK, type WriteMode } from "./safety.js";
+import { BEACON, guard, isFormBody, NEVER_CLICK, type WriteMode } from "./safety.js";
 import type { Action, OutputCheck, OutputExpectation, StepRecord, TestCase } from "./types.js";
 import { getReady, mainButton, MESSAGES_JS, pressAndWait, type Got } from "./tool-steps.js";
 import { newEmail } from "./features.js";
+import { fillForm, fillNote, FORM_JS, TEST_PERSON, type FillReport, type FormState } from "./forms.js";
+
 
 /*
  * Act: does a test case in a real browser, step by step, and keeps the proof a tester would
@@ -82,6 +84,16 @@ export interface RunData {
   docSend?: boolean;
   /** Round 9: the screen after a reload or Back. */
   afterNav?: { url: string; status: number; text: string; error?: string };
+  /** Round 10: the form right after Send was pressed: each field, what the site and browser say about it, the banner. */
+  form?: FormState;
+  /** Round 10: what the test filled in the form, what it changed on purpose and what it could not fill. */
+  filled?: FillReport;
+  /** Round 10: sends stopped by test mode that carried the form's own values (not the page's other calls). */
+  formStopped?: string[];
+  /** Round 10: sends of the form's values the page started with no connection (they failed). */
+  tried?: string[];
+  /** Round 10: the case fills a form: only sends carrying the form's values count as the form's send. */
+  formCase?: boolean;
 }
 
 export interface RunOptions {
@@ -124,6 +136,28 @@ const WAITS_FOR_MESSAGE = new Set(["login-wrong-password", "signup-validation", 
 const ACCEPT_WORDS = /accept|agree|allow|got it|^ok|okay|i understand|continue/i;
 export const BANNER = "[id*=cookie i], [class*=cookie i], [id*=consent i], [class*=consent i], [aria-label*=cookie i], #onetrust-banner-sdk, #CybotCookiebotDialog, .cky-consent-container";
 
+/**
+ * Marks the page's real cookie banners (data-glv-banner) and returns how many show. Round 10: a
+ * form's own "I agree to the terms" box (class "consent") is not a cookie banner, so a banner is
+ * outside every form, has no text fields, speaks of cookies, consent, privacy or tracking, and
+ * offers a choice. Only the outermost match counts.
+ */
+export const MARK_BANNER_JS = `(function () {
+  document.querySelectorAll("[data-glv-banner]").forEach(function (e) { e.removeAttribute("data-glv-banner"); });
+  var n = 0;
+  document.querySelectorAll(${JSON.stringify(BANNER)}).forEach(function (e) {
+    if (e.closest("form") || e.querySelector("input[type=email], input[type=text], textarea")) return;
+    if (e.parentElement && e.parentElement.closest("[data-glv-banner]")) return;
+    var r = e.getBoundingClientRect(), cs = getComputedStyle(e);
+    if (!r.width || !r.height || cs.visibility === "hidden" || cs.display === "none" || e.hidden) return;
+    var words = ((e.innerText || "") + " " + (e.getAttribute("aria-label") || "") + " " + (e.id || "") + " " + (typeof e.className === "string" ? e.className : "")).toLowerCase();
+    if (!/cookie|consent|privacy|gdpr|tracking/.test(words) || !/accept|agree|allow|reject|decline|got it|ok/i.test(e.innerText || "")) return;
+    e.setAttribute("data-glv-banner", "1");
+    n++;
+  });
+  return n;
+})()`;
+
 const isSelector = (t: string) => /^(css=|xpath=|\/\/|#|\.|\[|[a-z]+\[|[a-z]+[#.][\w-])/i.test(t) || /^(input|button|a|form|select|textarea)(\[|$)/i.test(t);
 
 /** Finds what a step points at, the way a person would: by role and name, label, placeholder, text; then the closest match. */
@@ -137,7 +171,8 @@ export async function locate(page: Page, target: string, kind: "click" | "field"
     return { locator: page.locator('[data-glv-main="1"]').first(), how: m.text };
   }
   if (target === "@accept") {
-    const scope = page.locator(BANNER).filter({ visible: true }).first();
+    await page.evaluate(MARK_BANNER_JS).catch(() => 0);
+    const scope = page.locator("[data-glv-banner]");
     const re = ACCEPT_WORDS;
     const l = scope.locator("button, [role=button], input[type=submit], input[type=button], a.btn, a.button, a[class*=btn]").filter({ hasText: re }).filter({ visible: true });
     const byValue = scope.locator("input[type=submit], input[type=button]").filter({ visible: true });
@@ -176,7 +211,11 @@ function describeStep(a: Action, files: Record<string, string>): string {
       if (a.twice) return a.target === "@submit" ? "Press the form's Send button twice quickly (like a double-click)" : a.target === "@action" ? "Press the tool's main button twice quickly (like a double-click)" : `Click ${a.label ?? `"${a.target}"`} twice quickly (like a double-click)`;
       return a.target === "@action" ? "Press the tool's main button (Convert / Start...)" : a.target === "@retry" ? "Press the button again (Try again, or the main button)" : a.target === "@accept" ? "Press Accept on the cookie banner" : a.target === "@menu" ? "Open the menu (the menu button on a phone)" : a.target === "@submit" ? "Press the form's Send button" : a.label ? `Click ${a.label}` : `Click "${a.target}"`;
     case "fill":
-      return a.target.startsWith("@field:") ? `Type "${a.value}" into the ${a.target.slice(7)} field` : `Type "${a.value}" into "${a.target}"`;
+      return a.target.startsWith("@field:") ? (a.value === "" ? `Leave the ${a.target.slice(7)} field empty` : `Type "${a.value}" into the ${a.target.slice(7)} field`) : `Type "${a.value}" into "${a.target}"`;
+    case "fill-form": {
+      const changed = Object.entries(a.set ?? {}).map(([k, v]) => `the ${k} ${v === "" ? "left empty" : `set to "${v.length > 50 ? `${v.slice(0, 47)}...` : v}"`}`);
+      return `Fill every field of the form with valid test data${changed.length ? `, except ${changed.join(" and ")}` : ""}`;
+    }
     case "select":
       return `Choose "${a.value}" in "${a.target}"`;
     case "check":
@@ -257,6 +296,15 @@ async function catchDownload(page: Page, context: BrowserContext, start: () => P
   return first ?? {};
 }
 
+/** Round 10: values only this case types into a form (a request carrying one sends the form). Pure. */
+export function formMarks(tc: Pick<TestCase, "steps">): string[] {
+  const typed = tc.steps.flatMap((x) => (x.do === "fill" && x.value.length >= 4 ? [x.value] : x.do === "fill-form" ? [x.email, ...Object.values(x.set ?? {}).filter((v) => v.length >= 4)] : []));
+  const form = tc.steps.some((x) => x.do === "fill-form" || (x.do === "fill" && x.target.startsWith("@field:")));
+  if (!form) return [];
+  // The name and the message, not the email alone: a "verification status" check sends the email too.
+  return [...new Set([TEST_PERSON.name, TEST_PERSON.message.slice(0, 40), "only for the testing purpose", ...typed.filter((v) => !/@/.test(v) || v.length < 4)])];
+}
+
 /** Does the case's steps, with evidence. */
 export async function runCase(tc: TestCase, opts: RunOptions): Promise<RunData> {
   const started = Date.now();
@@ -269,7 +317,10 @@ export async function runCase(tc: TestCase, opts: RunOptions): Promise<RunData> 
     recordHar: { path: path.join(caseDir, harName), content: "omit" },
     ...(opts.storageState ? { storageState: opts.storageState } : {}),
   });
-  const g = await guard(context, opts.mode);
+  // Round 10: the test's own values, to tell the form's send from the page's other calls (an email
+  // "verification status" check, analytics...).
+  const marks = formMarks(tc);
+  const g = await guard(context, opts.mode, marks);
   await context.addInitScript(TOAST_WATCH).catch(() => {});
   const data: RunData = {
     steps: [],
@@ -278,6 +329,8 @@ export async function runCase(tc: TestCase, opts: RunOptions): Promise<RunData> 
     pageErrors: [],
     failedRequests: [],
     stopped: g.stopped,
+    formStopped: g.formStopped,
+    ...(marks.length ? { formCase: true } : {}),
     tracking: [],
     messages: [],
     downloads: 0,
@@ -342,16 +395,30 @@ export async function runCase(tc: TestCase, opts: RunOptions): Promise<RunData> 
       let error: string | undefined;
       state.pressed = undefined;
       state.pressedStep = false;
+      state.note = undefined;
       try {
         await doStep(page, context, step, files, data, tc, opts, state);
         await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
       } catch (e) {
         error = (e as Error).message.split("\n")[0].slice(0, 300);
       }
+      // Round 10: the form right after Send (and the wait after it): each field's own message and the
+      // banner, read again after every step until the page is reloaded or left.
+      if (step.do === "click" && step.target === "@submit" && !error) {
+        state.submitted = true;
+        state.formScope ??= step.scope ?? "";
+        state.formUrl ??= page.url();
+      }
+      if (step.do === "reload" || step.do === "back" || step.do === "open") state.submitted = false;
+      if (state.submitted && state.formUrl && page.url().replace(/#.*$/, "") === state.formUrl.replace(/#.*$/, "")) {
+        const now = (await page.evaluate(`${FORM_JS}(${JSON.stringify(state.formScope ?? "")})`).catch(() => undefined)) as FormState | undefined;
+        if (now?.found) data.form = now;
+      }
       n++;
       // What the page says after each step, kept as evidence (round 8).
       data.seen ??= [];
       for (const m of (await page.evaluate(MESSAGES_JS).catch(() => [])) as string[]) if (!data.seen.includes(m) && data.seen.length < 20) data.seen.push(m.slice(0, 300));
+      if (state.note) text = `${text}: ${state.note}`;
       if (state.pressedStep) text = step.do === "download" ? "Save the file the tool gave back, and open it to check it" : text;
       else if (state.pressed) text = text.replace("the tool's main button (Convert / Start...)", `the tool's main button ("${state.pressed}")`).replace("the tool's main button and", `the tool's main button ("${state.pressed}") and`);
       const rec: StepRecord = { n, text, ok: !error, ms: Date.now() - t0, ...(error ? { error } : {}) };
@@ -400,6 +467,12 @@ interface StepState {
   pressed?: string;
   /** Round 8: the press was recorded as its own step (before the wait for the file). */
   pressedStep?: boolean;
+  /** Round 10: what the step did, said after its text ("filled 6 fields: ..."). */
+  note?: string;
+  /** Round 10: Send was pressed: the form is read after each step until the page is reloaded or left. */
+  submitted?: boolean;
+  formScope?: string;
+  formUrl?: string;
 }
 
 async function doStep(page: Page, context: BrowserContext, a: Action, files: Record<string, string>, data: RunData, tc: TestCase, opts: RunOptions, state: StepState = {}): Promise<void> {
@@ -458,6 +531,21 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
       await locator.fill(a.value, { timeout });
       return;
     }
+    case "fill-form": {
+      const { form, report } = await fillForm(page, a.scope, { email: a.email, set: a.set });
+      state.form = form;
+      state.formScope = a.scope ?? "";
+      state.formUrl = page.url();
+      data.filled = report;
+      state.note = fillNote(report);
+      // Round 10 (Lucky: "Handle the email Verify step (use a test inbox)"): on a test copy with the
+      // test mailbox on, the code is read from the mailbox and typed in before Send.
+      if (form && opts.mailUrl && (opts.mode === "forms" || opts.mode === "test-copy")) {
+        const v = await verifyButton(form);
+        if (v) await verifyEmail(page, form, v, opts.mailUrl, state);
+      }
+      return;
+    }
     case "select": {
       const { locator } = await locate(page, a.target, "field");
       if (a.value === "@next") {
@@ -472,8 +560,7 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
       return;
     }
     case "hidden": {
-      const sel = a.target === "@banner" ? BANNER : a.target;
-      const shown = await page.locator(sel).filter({ visible: true }).count().catch(() => 0);
+      const shown = a.target === "@banner" ? Number(await page.evaluate(MARK_BANNER_JS).catch(() => 0)) : await page.locator(a.target).filter({ visible: true }).count().catch(() => 0);
       if (shown > 0) throw new Error(a.target === "@banner" ? "The cookie banner is still showing" : "It is still showing");
       return;
     }
@@ -545,9 +632,19 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
     case "download":
       await download(page, context, a.target, a.expect ?? {}, data, tc, opts, state, a.twice);
       return;
-    case "offline":
+    case "offline": {
       await context.setOffline(true);
+      // Round 10 (Lucky: "Send with no internet passed without trying to send"): the sends of the
+      // form's values that failed for want of a connection, as proof the form really tried.
+      const marks = formMarks(tc);
+      page.on("requestfailed", (r) => {
+        if (["GET", "HEAD", "OPTIONS"].includes(r.method()) && r.resourceType() !== "document") return;
+        if (marks.length && r.resourceType() !== "document" && !isFormBody(r.postData(), marks)) return;
+        data.tried ??= [];
+        if (data.tried.length < 10) data.tried.push(`${r.method()} ${r.url().replace(/[?#].*$/, "").slice(0, 160)} (${r.failure()?.errorText ?? "failed"})`);
+      });
       return;
+    }
     case "online":
       await context.setOffline(false);
       return;
@@ -555,6 +652,9 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
       await context.route("**/*", async (route) => {
         const req = route.request();
         if (["GET", "HEAD", "OPTIONS"].includes(req.method()) || isInfraUrl(req.url()) || BEACON.test(req.url())) return route.fallback();
+        // Round 10: in a form's case only the form's own send counts (not a status check the page makes).
+        const marks = formMarks(tc);
+        if (marks.length && !isFormBody(req.postData(), marks)) return route.fallback();
         // Every send is counted (a double-click that sends twice); only the site's own are slowed, unless asked.
         data.sends ??= [];
         if (data.sends.length < 50) data.sends.push(`${req.method()} ${req.url().replace(/[?#].*$/, "")}`);
@@ -572,6 +672,8 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
         const req = route.request();
         if (["GET", "HEAD", "OPTIONS"].includes(req.method()) || isInfraUrl(req.url())) return route.fallback();
         if (!ownSite(req.url(), tc.url) || left <= 0) return route.fallback();
+        const marks = formMarks(tc);
+        if (marks.length && !isFormBody(req.postData(), marks)) return route.fallback();
         left--;
         data.simulated = true;
         // A page the browser opens gets an error page; a call the page's script makes gets plain
@@ -599,6 +701,8 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
         const req = route.request();
         if (["GET", "HEAD", "OPTIONS"].includes(req.method()) || isInfraUrl(req.url()) || BEACON.test(req.url())) return route.fallback();
         if (!ownSite(req.url(), tc.url)) return route.fallback();
+        const marks = formMarks(tc);
+        if (marks.length && !isFormBody(req.postData(), marks)) return route.fallback();
         data.sends ??= [];
         if (data.sends.length < 50) data.sends.push(`${req.method()} ${req.url().replace(/[?#].*$/, "")}`);
         data.simulated = true;
@@ -614,8 +718,10 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
       const sent: string[] = [];
       // Only a send to an address the form already sent to counts as sent again (not the page's other calls).
       const before = new Set(data.sends ?? []);
+      const marks = formMarks(tc);
       const on = (r: import("playwright").Request) => {
-        if (!["GET", "HEAD", "OPTIONS"].includes(r.method()) && !isInfraUrl(r.url()) && !BEACON.test(r.url())) sent.push(`${r.method()} ${r.url().replace(/[?#].*$/, "")}`);
+        // A page loaded again by the browser re-sends the form's body; the page's own status checks do not count.
+        if (!["GET", "HEAD", "OPTIONS"].includes(r.method()) && !isInfraUrl(r.url()) && !BEACON.test(r.url()) && (!marks.length || r.resourceType() === "document" || isFormBody(r.postData(), marks))) sent.push(`${r.method()} ${r.url().replace(/[?#].*$/, "")}`);
       };
       page.on("request", on);
       let error: string | undefined;

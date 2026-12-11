@@ -203,7 +203,11 @@ export function cspParts(c: { text: string; source: string; line?: number; colum
 export function cspFindings(url: string, csp: PageSignals["consoleErrors"], note?: { when?: string; confirmedBy?: string }): Finding[] {
   const seen = new Map<string, PageSignals["consoleErrors"][number]>();
   for (const c of csp) if (!seen.has(c.text)) seen.set(c.text, c);
-  const list = [...seen.values()];
+  // Chrome writes one blocked call twice ("Connecting to 'X' violates..." and "Fetch API cannot load X. Refused to connect..."): one line each.
+  const list = [...seen.values()].filter((c) => {
+    const again = /^(?:Fetch API|XMLHttpRequest) cannot load (\S+?)\.? Refused to connect/i.exec(c.text)?.[1];
+    return !again || ![...seen.values()].some((o) => o !== c && o.text.includes(`'${again}'`));
+  });
   if (!list.length) return [];
   const parts = list.map((c) => ({ c, p: cspParts(c, url) }));
   const first = parts[0];

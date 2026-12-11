@@ -180,9 +180,12 @@ describe("round 4, 4 and 5: short, plain bug cards", () => {
       f({ rule: `dpdp:notice-no-${i}`, category: "security", severity: "medium", title: `Privacy notice does not explain ${w}`, pageUrl: notice, steps: [`Open the privacy notice: ${notice}`], expected: `The privacy notice explains ${w}.` }),
     );
     const bugs = bugList(run([...items, f({ rule: "dpdp:english-only", category: "security", severity: "low", title: "Privacy notice only in English", pageUrl: notice })], { scores: { security: 80 } }));
-    assert.equal(bugs.length, 1);
+    // Round 10 (Lucky, item 9): the "missing items" card holds only items really missing; "only in
+    // English" is its own card, not a missing item.
+    assert.equal(bugs.length, 2);
     assert.equal(bugs[0].key, "family:privacy-notice");
-    assert.equal(bugs[0].parts?.length, 4);
+    assert.equal(bugs[0].parts?.length, 3);
+    assert.ok(bugs.some((b) => b.key.startsWith("dpdp:english-only")));
     assert.match(bugs[0].steps[0], /privacy notice: https:\/\/co\.test\/privacy/);
     assert.doesNotMatch(bugs[0].steps.join(" "), /home page|named in the title/);
   });

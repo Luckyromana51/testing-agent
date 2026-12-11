@@ -45,7 +45,21 @@ export const COMPONENTS_JS = `(function () {
     var area = fm.querySelector("textarea");
     var search = fm.querySelector("input[type=search], input[name=q], input[name=s], input[name*=search i], input[name=query]") || fm.getAttribute("role") === "search";
     var b = btnOf(fm);
-    var meta = { fields: inputs.length, button: txt(b), method: (fm.getAttribute("method") || "get").toLowerCase(), csrf: !!fm.querySelector("input[type=hidden][name*=csrf i], input[type=hidden][name*=token i], input[type=hidden][name=_token], input[type=hidden][name=authenticity_token], input[type=hidden][name*=nonce i]") };
+    // Round 10 (Lucky: "Learn each form's fields"): the fields a visitor can use, for the form tests.
+    var fl = [];
+    for (var q = 0; q < inputs.length && fl.length < 20; q++) {
+      var x = inputs[q];
+      var xt = (x.getAttribute("type") || x.tagName).toLowerCase();
+      if (x.tagName === "SELECT") xt = "select";
+      if (x.tagName === "TEXTAREA") xt = "textarea";
+      var xl = x.labels && x.labels[0];
+      if (!(shown(x) || ((xt === "checkbox" || xt === "radio") && shown(xl)))) continue;
+      var lt = xl ? (xl.innerText || "") : "";
+      if (x.tagName === "SELECT" && x.innerText) lt = lt.replace(x.innerText, "");
+      lt = (lt.split("\\n").filter(function (y) { return y.trim(); })[0] || x.getAttribute("aria-label") || x.getAttribute("placeholder") || x.name || xt).replace(/\\s+/g, " ").replace(/\\s*\\((required|optional)\\)\\s*$/i, "").replace(/\\s*\\*+\\s*$/, "").trim().slice(0, 50);
+      fl.push({ key: x.name || x.id || "", type: xt, name: x.name || "", id: x.id || "", label: lt, placeholder: (x.getAttribute("placeholder") || "").slice(0, 50), autocomplete: x.getAttribute("autocomplete") || "", required: !!x.required, minlength: Number(x.getAttribute("minlength") || 0), maxlength: Number(x.getAttribute("maxlength") || 0), min: x.getAttribute("min") || "", max: x.getAttribute("max") || "", options: x.tagName === "SELECT" ? x.options.length : 0 });
+    }
+    var meta = { fields: inputs.length, fl: JSON.stringify(fl), button: txt(b), method: (fm.getAttribute("method") || "get").toLowerCase(), csrf: !!fm.querySelector("input[type=hidden][name*=csrf i], input[type=hidden][name*=token i], input[type=hidden][name=_token], input[type=hidden][name=authenticity_token], input[type=hidden][name*=nonce i]") };
     if (pw >= 2 || (pw === 1 && /sign ?up|register|create (an |your )?account|join/.test(t))) add("signup-form", fm, "Sign-up form", meta);
     else if (pw === 1) add("login-form", fm, "Sign-in form", meta);
     else if (/forgot|reset (your )?password|lost password/.test(t) && email && inputs.length <= 3) add("forgot-form", fm, "Forgot password form", meta);
@@ -99,7 +113,8 @@ export const COMPONENTS_JS = `(function () {
 
   // Cookie banner, chat, pop-ups.
   var banners = document.querySelectorAll("[id*=cookie i], [class*=cookie i], [id*=consent i], [class*=consent i], [aria-label*=cookie i], #onetrust-banner-sdk, #CybotCookiebotDialog, .cky-consent-container");
-  for (var m = 0; m < banners.length; m++) { if (shown(banners[m]) && /accept|agree|allow|reject|decline|got it|ok/i.test(banners[m].innerText || "")) { add("cookie-banner", banners[m], "Cookie banner"); break; } }
+  // Round 10: a form's own "I agree to the terms" box (class "consent") is not a cookie banner.
+  for (var m = 0; m < banners.length; m++) { var bw = ((banners[m].innerText || "") + " " + (banners[m].getAttribute("aria-label") || "") + " " + (banners[m].id || "") + " " + (typeof banners[m].className === "string" ? banners[m].className : "")).toLowerCase(); if (shown(banners[m]) && !banners[m].closest("form") && !banners[m].querySelector("input[type=email], input[type=text], textarea") && /cookie|consent|privacy|gdpr|tracking/.test(bw) && /accept|agree|allow|reject|decline|got it|ok/i.test(banners[m].innerText || "")) { add("cookie-banner", banners[m], "Cookie banner"); break; } }
   var chat = document.querySelector("iframe[src*=tawk], iframe[title*=chat i], #tidio-chat, #crisp-chatbox, .intercom-launcher, #hubspot-messages-iframe-container, [id*=chat-widget i], [class*=chat-widget i], a[href*='wa.me/'], a[href*='api.whatsapp.com']");
   if (!chat) {
     // The site's own chat button ("Chat with us", a ?contact=chat link).

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
-import { isInfraCookie } from "../infra-noise.js";
+import { isInfraCookie, onlyDemoFiles } from "../infra-noise.js";
 import path from "node:path";
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page, type Response } from "playwright";
 import { agentsFor, WEB_AGENTS } from "../agents/registry.js";
@@ -1199,6 +1199,8 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
       for (const f of added) findings.push({ ...f, agent: "web.console-clean" });
       if (moved || added.length) log(`Console errors: ${moved} seen only with the test's own helpers (to check by hand), ${added.length ? `${added.length} CSP block${added.length === 1 ? "" : "s"} seen only on the clean load added` : "nothing added"}`);
     }
+    // Round 10 (Lucky: "Ignore ... /examples/ demo files"): findings only about a library's demo files.
+    for (let i = findings.length - 1; i >= 0; i--) if (onlyDemoFiles(findings[i], startUrl)) findings.splice(i, 1);
     // Round 9: each run is a clean first load in a fresh browser (empty cache, a normal Chrome name,
     // no blocking rules of ours); a signed-in test keeps its sign-in so the same pages open.
     const keepSignIn = opts.login ? await context.storageState().catch(() => undefined) : undefined;

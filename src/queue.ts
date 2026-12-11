@@ -1,3 +1,4 @@
+import { CHECKS_VERSION } from "./corrections.js";
 import { randomUUID } from "node:crypto";
 import { domainOf, shareDomainBugs } from "./domain-level.js";
 import { copyFile, mkdir, rm } from "node:fs/promises";
@@ -392,6 +393,8 @@ export class ScanQueue {
       // Round 7 (Lucky): domain bugs (DNS, lookalike domains, demo hosts) once per domain.
       const dom = WEB_TYPES.has(project.type) ? domainOf(result.startUrl) : undefined;
       if (dom && !dom.main) result = shareDomainBugs(result, this.stores.runs.domainHistory(dom.domain, dom.host, new Date(Date.now() - 30 * 86_400_000).toISOString()));
+      // Round 10: the version of the checks, so a later test tells a corrected false alarm from a fix.
+      result = { ...result, checksVersion: CHECKS_VERSION };
       update({ result });
       // The first API test's file becomes the approved copy that later tests are compared with.
       if (project.type === "api" && result.api?.baselineSaved) await this.approveApiFile(project.id, run.id).catch(() => {});

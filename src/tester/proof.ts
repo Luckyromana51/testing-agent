@@ -113,7 +113,7 @@ const CRM: CaseKind[] = ["crm-duplicates", "crm-search", "crm-export", "crm-impo
 /** A pairwise form task: two or more wrong fields at once, one of them a wrong value typed in (not only empty fields). Pure, for tests. */
 export function isRealPairwise(c: Pick<CaseResult, "id" | "title">): boolean {
   if (!/^pair\d/.test(c.id)) return false;
-  const inner = /\(([^)]*)\)\s*$/.exec(c.title)?.[1] ?? "";
+  const inner = (/\(([^)]*)\)\s*$/.exec(c.title)?.[1] ?? "").split(";")[0];
   const parts = inner.split(/,\s*/);
   const wrong = parts.filter((p) => !/filled in$/.test(p));
   return wrong.length >= 2 && wrong.some((p) => /"/.test(p));

@@ -23,14 +23,21 @@ export interface CheckOutcome {
 
 /** Reasons that mean "this check does not fit the site", not "something stopped it". */
 const NOT_APPLICABLE =
-  /not meant for search|does not (fit|apply|use|have|sell)|not applicable|no (shop|store|cart|checkout|form|forms|login form|sign-up|search box|video|audio|map|address|file upload|upload|pdf|api|app|password field|embed|iframe)s?\b|nothing (to|that)|not a (shop|store|game|app|local business)|isn't a|is not a |only for (games|shops|apps|tv|watches|kiosks)|left out: the (tablet|phone) pass was turned off/i;
+  /not meant for search|does not (fit|apply|use|have|sell)|not applicable|no (shop|store|cart|checkout|form|forms|login form|sign-up|search box|video|audio|map|address|file upload|upload|pdf|api|app|password field|embed|iframe)s?\b|nothing (to|that)|not a (shop|store|game|app|local business)|isn't a (shop|store|game|app)|is not a (shop|store|game|app)\b|only for (games|shops|apps|tv|watches|kiosks)|left out: the (tablet|phone) pass was turned off/i;
 
 /** Reasons that mean "an optional connection or permission was not added", not "something stopped it". */
 const NOT_CONNECTED =
   /connections tab|has no (an? )?(ssh|hostinger|mcp|kubernetes|database|log|backup)\b[^.]*connection|no (ssh|hostinger|mcp) connection|not connected|runs only with consent|no permission from the client|needs? (the owner's|written) permission/i;
 
+/**
+ * A program error, a crash or a time-out: the check could not test, whatever words the message has
+ * (Round 10, Lucky: "Lighthouse: Not applicable" was a crash, "... is not a function").
+ */
+const CRASH = /is not a function|is not iterable|cannot read propert|cannot set propert|is not defined|is undefined|undefined is not|TypeError|ReferenceError|SyntaxError|RangeError|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|timed? ?out|Timeout \d|stopped with (code|an error)|crash|Could not test/i;
+
 export function classifyReason(why: string): Exclude<Outcome, "passed" | "failed"> {
   if (/^(Could not test \(sign-in failed\)|Sign-in failed)/.test(why)) return "could-not-test";
+  if (!/^Not applicable\b/i.test(why) && CRASH.test(why)) return "could-not-test";
   return NOT_CONNECTED.test(why) ? "not-connected" : NOT_APPLICABLE.test(why) ? "not-applicable" : "could-not-test";
 }
 

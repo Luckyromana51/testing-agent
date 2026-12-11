@@ -346,10 +346,20 @@ const READ_JS = `(function () {
     var lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.2;
     var lines = Math.round(el.getBoundingClientRect().height / lh);
     if (lines < 3) continue;
-    var perLine = text.length / lines;
-    // Scripts without spaces between words (Chinese, Japanese, Thai) carry more meaning per character.
+    // Round 10 (Lucky: "'Lines too long' is measured in characters on Hindi text. Measure by rendered
+    // width or words"): words a line and the column's width in ems, so Hindi (whose letters carry
+    // vowel signs that count as characters) is measured like any other language.
+    // Scripts without spaces between words (Chinese, Japanese, Thai) are left out: words cannot be counted.
     if (/[\\u0E00-\\u0E7F\\u3040-\\u30FF\\u4E00-\\u9FFF]/.test(text)) continue;
-    if (perLine > 120 && long.length < 20) long.push(describe(el) + ": about " + Math.round(perLine) + " characters a line");
+    var words = text.split(" ").length;
+    var perLine = words / lines;
+    var px = Math.round(el.getBoundingClientRect().width);
+    var widthEm = px / (parseFloat(cs.fontSize) || 16);
+    // Indian scripts (Hindi, Bengali, Tamil...): vowel signs count as characters, so the column's
+    // rendered width decides. Other scripts: characters on each rendered line, as before.
+    var indic = /[\\u0900-\\u0DFF]/.test(text);
+    var chars = text.length / lines;
+    if ((indic ? widthEm > 55 : chars > 120) && long.length < 20) long.push(describe(el) + ": about " + (indic ? "" : Math.round(chars) + " characters and ") + Math.round(perLine) + " words a line, " + px + " px wide, " + Math.round(widthEm) + " times the font size");
   }
   return { long: long, justified: justified };
 })()`;
@@ -357,7 +367,7 @@ const READ_JS = `(function () {
 export const readabilityAgent: PageAgent = {
   id: "ui.readability",
   name: "Reading comfort",
-  description: "Finds paragraphs with lines too long to read easily on a desktop screen (over 120 characters), and justified text, which leaves uneven gaps that make reading hard for people with dyslexia (WCAG 1.4.8).",
+  description: "Finds paragraphs with lines too long to read easily on a desktop screen (over 120 characters on each rendered line; for Hindi and other Indian scripts, a column wider than 55 times the font size, since their vowel signs count as characters), and justified text, which leaves uneven gaps that make reading hard for people with dyslexia (WCAG 1.4.8).",
   category: "accessibility",
   engine: "web",
   products: WEB_PRODUCTS,
@@ -374,7 +384,7 @@ export const readabilityAgent: PageAgent = {
           severity: "low",
           title: `${r.long.length} paragraph${r.long.length === 1 ? " has" : "s have"} lines too long to read easily`,
           detail:
-            "Readers lose their place when lines run past about 80 characters (WCAG 1.4.8 asks for 80 at most). Limit the text column, for example max-width: 70ch on paragraphs.",
+            "Readers lose their place when lines run past about 80 characters, or 12 to 15 words (WCAG 1.4.8 asks for 80 at most). Limit the text column, for example max-width: 70ch on paragraphs.",
           pageUrl: url,
           evidence: list(r.long),
           count: r.long.length,

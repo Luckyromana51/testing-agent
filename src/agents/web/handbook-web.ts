@@ -298,7 +298,28 @@ export const downloadsAgent: SiteAgent = {
 // Caching
 
 /** A file name with a content hash in it (app.3f9a1c2b.js): safe to cache for a year. */
-const HASHED = /[.-][a-f0-9]{8,}\.|[.-][A-Za-z0-9_]{8,}\.(js|css|woff2?)$|[?&](v|ver|version|hash)=/;
+/**
+ * Whether a file's address changes when the file changes, so caching it forever is safe. Round 10
+ * (Lucky: "/assets/glv-sitewide-v6.20/sitewide.css and /assets/glv-navigation-v6.21.0/navigation.css
+ * have versions in the folder names. Treat folder versions, query strings and hashes as versioned"):
+ * a version in a folder or file name (-v6.20/, /6.21.0/, @1.2.3/, style.v2.css), any query string
+ * (?v=6.20, ?1700000000), or a hash (app.3f9a1c2b.js, /build/a1b2c3d4e5/). Pure, for tests.
+ */
+export function isVersioned(url: string): boolean {
+  let p = url;
+  let q = "";
+  try {
+    const u = new URL(url, "https://x.invalid/");
+    p = u.pathname;
+    q = u.search;
+  } catch {
+    // Use it as it is.
+  }
+  if (q.length > 1) return true;
+  if (/(^|[/._@-])v?\d+(\.\d+){1,3}(?=[/._-]|$)/i.test(p)) return true;
+  if (/[/._-]v\d+(?=[/._-]|$)/i.test(p)) return true;
+  return /[/._-](?=[A-Za-z0-9_]*\d)(?=[A-Za-z0-9_]*[A-Za-z])[A-Za-z0-9_]{8,}(?=[./-]|$)/.test(p) || /[/._-][a-f0-9]{8,}(?=[./-]|$)/i.test(p);
+}
 
 export const cacheAgent: SiteAgent = {
   id: "web.cache",
@@ -367,7 +388,7 @@ export const cacheAgent: SiteAgent = {
       // Case: immutable only on versioned names.
       if (info.type !== "document") {
         tried++;
-        if (/immutable/.test(cc) && !HASHED.test(new URL(url).pathname + new URL(url).search)) {
+        if (/immutable/.test(cc) && !isVersioned(url)) {
           failed++;
           add("cache:immutable-unversioned", name);
         }

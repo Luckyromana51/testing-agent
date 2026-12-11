@@ -226,7 +226,7 @@ describe("round 7, 18: the tool against one human tester", () => {
     assert.deepEqual(cmp.both.map((x) => x.bug.id), ["B-1", "B-2"]);
     assert.deepEqual(cmp.onlyHuman.map((h) => h.text), ["Contact form sends twice"]);
     assert.deepEqual(cmp.onlyTool.map((b) => b.id), ["B-3"]);
-    assert.deepEqual(cmp.counts, { human: 3, tool: 3, both: 2, onlyHuman: 1, onlyTool: 1 });
+    assert.deepEqual(cmp.counts, { human: 3, good: 0, tool: 3, both: 2, onlyHuman: 1, onlyTool: 1, falseAlarms: 0 });
   });
   it("never matches a bug on another page", () => {
     assert.equal(similarity({ text: "Image has no alt text", page: "/about" }, bugs[0]), 0);

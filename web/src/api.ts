@@ -56,9 +56,21 @@ export interface TestPlanView {
 }
 
 /** A run as its report page gets it: with master control's settings in words and its live switches. */
-export type RunDetail = Run & { controlSummary?: string[]; liveActions?: LiveAction[]; siteSince?: { new: number; still: number; cameBack: number; fixed: number; notFound?: number; notRetested?: number; falseAlarms?: number; runs: number } | null; release?: ReleaseView | null };
+export type RunDetail = Run & { controlSummary?: string[]; liveActions?: LiveAction[]; siteSince?: { new: number; still: number; cameBack: number; fixed: number; notFound?: number; notRetested?: number; falseAlarms?: number; corrected?: number; correctedList?: { id: string; title: string; what: string }[]; runs: number } | null; release?: ReleaseView | null };
 
 /** Round 9: the release summary (the same shape as src/release.ts ReleaseSummary). */
+/** Round 10: one test of the project scored against its answer key. */
+export interface KeyRelease {
+  runId: string;
+  at: string;
+  version?: number;
+  found: number;
+  missed: number;
+  falseAlarms: number;
+  notOnKey: number;
+  total: number;
+}
+
 export interface ReleaseView {
   decision: "go" | "go-with-risks" | "no-go";
   headline: string;
@@ -66,6 +78,8 @@ export interface ReleaseView {
   coverage: { area: string; status: "tested" | "partly" | "not-tested"; detail: string }[];
   notTested: { what: string; why: string }[];
   risks: { risk: string; level: "critical" | "high" | "medium" | "low"; status: string }[];
+  /** Round 10: risks outside the release (another party's look-alike domain). */
+  outside?: { risk: string; level: "critical" | "high" | "medium" | "low"; status: string }[];
 }
 
 export interface ControlMeta {
@@ -388,15 +402,15 @@ export interface BugsInfo {
   };
   /** When the last earlier test of the site ran, for the "since the last test" line. */
   lastTestAt: string | null;
-  since: { new: number; still: number; cameBack: number; fixed: number; notFound?: number; notRetested?: number; falseAlarms?: number; unsure?: number; runs: number } | null;
+  since: { new: number; still: number; cameBack: number; fixed: number; notFound?: number; notRetested?: number; falseAlarms?: number; unsure?: number; corrected?: number; runs: number } | null;
   score: { overall: number; scores: Record<string, number>; cap?: { score: number; by: string[] }; partial: string[] };
 }
 
 export const api = {
   bugs: (runId: string) => call<BugsInfo>("GET", `/api/runs/${runId}/bugs`),
   falseAlarm: (runId: string, key: string, reason: string, undo = false, kind?: "intended-public") => call<{ ok: boolean }>("POST", `/api/runs/${runId}/false-alarm`, { key, reason, undo, ...(kind ? { kind } : {}) }),
-  humanCompare: (runId: string) => call<{ compare: import("../../src/human-compare.ts").HumanCompare | null }>("GET", `/api/runs/${runId}/human-compare`),
-  saveHumanList: (runId: string, tester: string, text: string) => call<{ compare: import("../../src/human-compare.ts").HumanCompare | null }>("POST", `/api/runs/${runId}/human-compare`, { tester, text }),
+  humanCompare: (runId: string) => call<{ compare: import("../../src/human-compare.ts").HumanCompare | null; perRelease?: KeyRelease[] }>("GET", `/api/runs/${runId}/human-compare`),
+  saveHumanList: (runId: string, tester: string, text: string, kind: "human" | "key" = "human") => call<{ compare: import("../../src/human-compare.ts").HumanCompare | null; perRelease?: KeyRelease[] }>("POST", `/api/runs/${runId}/human-compare`, { tester, text, kind }),
   draftJourney: (text: string, startUrl?: string) => call<{ steps: string; by: "claude" | "rules"; notes: string[] }>("POST", "/api/journeys/draft", { text, startUrl }),
   connections: (id: string) => call<ConnectionsInfo>("GET", `/api/projects/${id}/connections`),
   addConnection: (id: string, b: ConnectionDraft) => call<ConnectionsInfo & { id: string }>("POST", `/api/projects/${id}/connections`, b),

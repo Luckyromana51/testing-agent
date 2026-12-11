@@ -62,7 +62,9 @@ async function localSeoFindings({ browser, origin, pages, log }: SiteContext): P
     log("Local SEO: not applicable (no physical address on the site)");
     return out;
   }
-  if (!hasLocalBusiness) add("seo:no-localbusiness-schema", "medium", "No LocalBusiness schema", "A business with a physical place should add LocalBusiness JSON-LD (name, address, phone, opening hours, geo) so Google and maps show it correctly and it can appear in the local pack.", naps[0].url);
+  // Round 10 (Lucky: "'No LocalBusiness schema' should be Low, and only for sites with a physical
+  // address"): a map or a business-profile link alone is not an address.
+  if (!hasLocalBusiness && anyAddress) add("seo:no-localbusiness-schema", "low", "No LocalBusiness schema", "A business with a physical place should add LocalBusiness JSON-LD (name, address, phone, opening hours, geo) so Google and maps show it correctly and it can appear in the local pack.", naps[0].url);
   // The main number of each page (its tel: link, else the first number in its text), compared by
   // its last 10 digits. Pages that share any number with the others are consistent.
   const withPhone = naps.filter((n) => n.phones.length);

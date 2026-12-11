@@ -70,6 +70,8 @@ export const PLANTED: Planted[] = [
   { page: "/pricing", name: "Prices and a name show \"₹NaN\", \"$NaN\" and \"undefined undefined\"", expect: /^content:broken-value$/ },
   // Round 9 (Lucky: "Console and CSP errors are not reported"): a call blocked by the page's own connect-src.
   { page: "/csp-connect", name: "A tracking call blocked by the page's own CSP (connect-src), shown in the Console", expect: /^csp-violation$/ },
+  // Round 10 (Lucky: "After Accept the cookie banner, then reload, capture the console, CSP violations and failed requests on every page").
+  { page: "/consent-tags", name: "A tag that loads only after the cookie banner is accepted, blocked by the page's CSP (connect-src)", expect: /^csp-violation$/ },
 ];
 
 export const TRAPS: Trap[] = [
@@ -132,6 +134,8 @@ export const BENCHMARK_AGENTS = [
   // Round 9: broken values ("₹NaN") and the phone number in a CSS file's address.
   "web.content",
   "seo.local",
+  // Round 10: console, CSP blocks and failed requests after the cookie banner is accepted, in a clean Chrome.
+  "web.console-clean",
 ];
 
 export interface Scorecard {

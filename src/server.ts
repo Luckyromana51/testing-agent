@@ -55,7 +55,7 @@ import { appendixHtml, reportHtml, reportPdf } from "./report-html.js";
 import { bugList, bugsCsv, compareRuns, effectiveScore, falseAlarms, partialAreas, plainText } from "./bugs.js";
 import { releaseSummary, type ReleaseSummary } from "./release.js";
 import { checkOutcomes, notConnectedWhy } from "./outcomes.js";
-import { compareWithHuman, parseHumanList } from "./human-compare.js";
+import { compareWithHuman, parseHumanList, type HumanList } from "./human-compare.js";
 import { validateTarget } from "./runner/urls.js";
 
 export { validateTarget } from "./runner/urls.js";
@@ -843,13 +843,13 @@ export async function createApp(opts: AppOptions) {
     if (!run) return reply.code(404).send({ error: "Run not found" });
     // Master control: what this test changed, in words, and which live switches it answers to.
     // Bugs compared with earlier tests of the same site by bug ID (kept even when a project was deleted).
-    let siteSince: { new: number; still: number; cameBack: number; fixed: number; notFound: number; notRetested: number; falseAlarms: number; runs: number } | null = null;
+    let siteSince: { new: number; still: number; cameBack: number; fixed: number; notFound: number; notRetested: number; falseAlarms: number; corrected: number; runs: number; correctedList?: { id: string; title: string; what: string }[] } | null = null;
     let release: ReleaseSummary | null = null;
     if (run.status === "done" && run.result) {
       const issues = run.projectId ? stores.issues.list(run.projectId) : [];
       const history = stores.runs.siteHistory(run);
       const cmp = compareRuns(run, history, falseAlarms(issues));
-      siteSince = cmp ? { ...cmp.counts, runs: cmp.runs } : null;
+      siteSince = cmp ? { ...cmp.counts, runs: cmp.runs, correctedList: cmp.corrected.slice(0, 20).map((c) => ({ id: c.id, title: c.title, what: c.what })) } : null;
       // Round 9: the release summary (coverage, not tested and why, risks, Go / No-go).
       release = releaseSummary(run.result, bugList(run, issues, history), stores.projects.get(run.projectId ?? "")?.testPlan);
     }
@@ -1082,20 +1082,46 @@ export async function createApp(opts: AppOptions) {
   // Round 7 (Lucky, item 18): the tool against one human tester on the same site.
   app.get<{ Params: { id: string } }>("/api/runs/:id/human-compare", async (req) => {
     const { run, bugs } = bugsOf(req.params.id);
-    return { compare: run.humanList ? compareWithHuman(run.humanList, bugs) : null };
+    // Round 10: a project's answer key applies to every test of it, so each release is scored.
+    const key = run.projectId ? stores.projects.get(run.projectId)?.answerKey : undefined;
+    const list = run.humanList ?? key;
+    return { compare: list ? compareWithHuman(list, bugs) : null, ...(list?.kind === "key" && run.projectId ? { perRelease: perRelease(list, run.projectId) } : {}) };
   });
+  /**
+   * Round 10: found, missed and false alarms for each of the project's last tests against the
+   * answer key, counted on the tool's own list (before anyone marked a false alarm), newest first.
+   */
+  const perRelease = (key: HumanList, projectId: string) =>
+    stores.runs
+      .list(12, projectId)
+      .filter((r) => r.status === "done" && r.result)
+      .slice(0, 10)
+      .map((r) => {
+        const c = compareWithHuman(key, bugList(r));
+        return { runId: r.id, at: r.finishedAt ?? r.createdAt, version: r.result?.checksVersion, found: c.counts.both, missed: c.counts.onlyHuman, falseAlarms: c.counts.falseAlarms, notOnKey: c.counts.onlyTool, total: c.counts.human };
+      });
   app.post<{ Params: { id: string } }>("/api/runs/:id/human-compare", async (req) => {
     const { run, bugs } = bugsOf(req.params.id);
-    const b = body<{ tester: string; text: string }>(req);
+    const b = body<{ tester: string; text: string; kind?: string }>(req);
     const list = parseHumanList(String(b.text ?? "").slice(0, 60_000));
+    const kind = b.kind === "key" ? ("key" as const) : ("human" as const);
     const { humanList: _old, ...rest } = run;
+    const project = run.projectId ? stores.projects.get(run.projectId) : undefined;
     if (!list.length) {
       stores.runs.save(rest);
+      if (kind === "key" && project?.answerKey) {
+        const { answerKey: _k, ...p } = project;
+        stores.projects.save(p);
+      }
       return { compare: null };
     }
-    const humanList = { tester: String(b.tester ?? "").trim().slice(0, 80) || "Human tester", at: new Date().toISOString(), by: req.user?.name, bugs: list };
-    stores.runs.save({ ...rest, humanList });
-    return { compare: compareWithHuman(humanList, bugs) };
+    const humanList = { tester: String(b.tester ?? "").trim().slice(0, 80) || (kind === "key" ? "Answer key" : "Human tester"), at: new Date().toISOString(), by: req.user?.name, kind, bugs: list };
+    if (kind === "key" && project) {
+      // The key belongs to the project: every later test of it is scored against it too.
+      stores.projects.save({ ...project, answerKey: humanList });
+      stores.runs.save(rest);
+    } else stores.runs.save({ ...rest, humanList });
+    return { compare: compareWithHuman(humanList, bugs), ...(kind === "key" && run.projectId ? { perRelease: perRelease(humanList, run.projectId) } : {}) };
   });
   app.get<{ Params: { id: string } }>("/api/runs/:id/report.html", async (req, reply) => {
     const { html } = clientReport(req.params.id);

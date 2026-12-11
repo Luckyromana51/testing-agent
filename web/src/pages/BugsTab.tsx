@@ -3,7 +3,7 @@ import type { Bug } from "../../../src/bugs.ts";
 import { ranLine } from "../../../src/outcomes.ts";
 import { MANUAL_LABEL } from "../../../src/manual-checks.ts";
 import type { HumanCompare } from "../../../src/human-compare.ts";
-import { api, type BugsInfo } from "../api.ts";
+import { api, type BugsInfo, type KeyRelease } from "../api.ts";
 import { plural } from "../lib.ts";
 
 /**
@@ -55,6 +55,7 @@ export function BugsTab({ runId, hasProject }: { runId: string; hasProject: bool
                 {data.since.notFound ? `, ${data.since.notFound} not found this time (fixed after one more clean test)` : ""}
                 {data.since.notRetested ? `, ${data.since.notRetested} not re-tested (this test did not open their page)` : ""}
                 {data.since.falseAlarms ? `, ${data.since.falseAlarms} removed (marked as a false alarm)` : ""}
+                {data.since.corrected ? `, ${data.since.corrected} removed (false alarm: the tool's check was corrected, nothing was fixed on the site)` : ""}
                 {data.since.unsure ? `, ${data.since.unsure} could not be confirmed this time (not counted as fixed)` : ""} (matched by bug ID).
               </span>
             ) : (
@@ -337,24 +338,31 @@ function BugCard({ b, runId, canMark, onChange }: { b: Bug; runId: string; canMa
  */
 function HumanCompareCard({ runId }: { runId: string }) {
   const [cmp, setCmp] = useState<HumanCompare | null>(null);
+  const [releases, setReleases] = useState<KeyRelease[]>([]);
   const [open, setOpen] = useState(false);
   const [tester, setTester] = useState("");
   const [text, setText] = useState("");
+  // Round 10 (Lucky: "a known-bug test site with an answer key"): the same box takes an answer key.
+  const [kind, setKind] = useState<"human" | "key">("human");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
     api
       .humanCompare(runId)
-      .then((r) => setCmp(r.compare))
+      .then((r) => {
+        setCmp(r.compare);
+        setReleases(r.perRelease ?? []);
+      })
       .catch(() => {});
   }, [runId]);
   const save = (t: string) => {
     setBusy(true);
     setError("");
     api
-      .saveHumanList(runId, tester, t)
+      .saveHumanList(runId, tester, t, kind)
       .then((r) => {
         setCmp(r.compare);
+        setReleases(r.perRelease ?? []);
         setOpen(false);
       })
       .catch((e: Error) => setError(e.message))
@@ -363,30 +371,54 @@ function HumanCompareCard({ runId }: { runId: string }) {
   const edit = () => {
     if (cmp) {
       setTester(cmp.tester);
-      setText([...cmp.both.map((x) => x.human), ...cmp.onlyHuman].map((h) => (h.page ? `${h.text} ${h.page}` : h.text)).join("\n"));
+      setKind(cmp.kind ?? "human");
+      const line = (h: HumanCompare["onlyHuman"][number]) => `${h.good ? "Not a bug: " : ""}${h.page ? `${h.text} ${h.page}` : h.text}`;
+      const good = (cmp.falseAlarms ?? []).map((x) => x.human).filter((h, i, a) => a.indexOf(h) === i);
+      setText([...cmp.both.map((x) => x.human), ...cmp.onlyHuman, ...good].map(line).join("\n"));
     }
     setOpen(true);
   };
+  const key = (cmp?.kind ?? kind) === "key";
+  const who = cmp ? (key ? "the answer key" : cmp.tester) : "";
+  const alarms = cmp?.falseAlarms ?? [];
   return (
     <div className="card human-compare">
-      <strong>Compare with a human tester</strong>
+      <strong>Compare with an answer key or a human tester</strong>
       {!cmp && !open && (
         <div className="muted small">
-          Paste the bug list a human tester wrote for the same site to see what both found, what the tool missed and what only the tool found.{" "}
+          Paste the answer key of a known-bug test site, or the bug list a human tester wrote for the same site, to see what the tool found, what it missed and its false alarms.{" "}
           <button className="btn small ghost" onClick={edit}>
-            Paste a bug list
+            Paste a list
           </button>
         </div>
       )}
       {open && (
         <div className="human-form">
+          <div className="row" role="radiogroup" aria-label="What the list is">
+            <label>
+              <input type="radio" name={`kind-${runId}`} checked={kind === "key"} onChange={() => setKind("key")} /> The answer key of a known-bug test site
+            </label>
+            <label>
+              <input type="radio" name={`kind-${runId}`} checked={kind === "human"} onChange={() => setKind("human")} /> A human tester's bug list
+            </label>
+          </div>
           <label>
-            Tester's name
-            <input value={tester} onChange={(e) => setTester(e.target.value)} placeholder="Human tester" maxLength={80} />
+            {kind === "key" ? "Name of the test site or key" : "Tester's name"}
+            <input value={tester} onChange={(e) => setTester(e.target.value)} placeholder={kind === "key" ? "Answer key" : "Human tester"} maxLength={80} />
           </label>
           <label>
-            Bug list, one bug per line (add the page address when you have it)
-            <textarea rows={8} value={text} onChange={(e) => setText(e.target.value)} placeholder={"Image has no alt text /images\nContact form fields have no name /form\nCountdown starts again on every visit https://example.com/offer"} />
+            One bug per line (add the page address when you have it).{" "}
+            {kind === "key" ? 'Start a line with "Not a bug:" for a case the tool must not report: a match counts as a false alarm.' : ""}
+            <textarea
+              rows={8}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder={
+                kind === "key"
+                  ? "Image has no alt text /images\nContact form accepts a wrong email /contact\nNot a bug: the hidden honeypot field /contact\nNot a bug: privacy notice is long but has a summary /privacy"
+                  : "Image has no alt text /images\nContact form fields have no name /form\nCountdown starts again on every visit https://example.com/offer"
+              }
+            />
           </label>
           {error && <div className="error small">{error}</div>}
           <div className="row">
@@ -403,17 +435,25 @@ function HumanCompareCard({ runId }: { runId: string }) {
         <>
           <div className="human-counts">
             <span>
-              <b>{cmp.counts.both}</b> found by both
+              <b>{cmp.counts.both}</b> {key ? "found" : "found by both"}
             </span>
             <span className="bad">
-              <b>{cmp.counts.onlyHuman}</b> only {cmp.tester} found (the tool missed)
+              <b>{cmp.counts.onlyHuman}</b> {key ? "missed" : `only ${cmp.tester} found (the tool missed)`}
             </span>
+            {(key || alarms.length > 0) && (
+              <span className="bad">
+                <b>{alarms.length}</b> false {alarms.length === 1 ? "alarm" : "alarms"}
+              </span>
+            )}
             <span>
-              <b>{cmp.counts.onlyTool}</b> only the tool found
+              <b>{cmp.counts.onlyTool}</b> {key ? "not on the answer key" : "only the tool found"}
             </span>
           </div>
           <div className="muted small">
-            {cmp.tester} listed {plural(cmp.counts.human, "bug")}, the tool {cmp.counts.tool}. Matched by meaning on the same page, not by exact words: check the pairs.
+            {key
+              ? `${cmp.tester !== "Answer key" ? `${cmp.tester}: ` : ""}the answer key lists ${plural(cmp.counts.human, "bug")}${cmp.counts.good ? ` and ${plural(cmp.counts.good, "known-good case")}` : ""}, the tool reported ${cmp.counts.tool}. `
+              : `${cmp.tester} listed ${plural(cmp.counts.human, "bug")}, the tool ${cmp.counts.tool}. `}
+            Matched by meaning on the same page, not by exact words: check the pairs.
             {cmp.by ? ` Pasted by ${cmp.by} on ${new Date(cmp.at).toLocaleDateString("en-IN", { dateStyle: "medium" })}.` : ""}{" "}
             <button className="btn small ghost" onClick={edit}>
               Change the list
@@ -424,7 +464,7 @@ function HumanCompareCard({ runId }: { runId: string }) {
           </div>
           {cmp.onlyHuman.length > 0 && (
             <>
-              <div className="human-head">Only {cmp.tester} found (the tool missed)</div>
+              <div className="human-head">{key ? "Missed: on the answer key, not reported by the tool" : `Only ${who} found (the tool missed)`}</div>
               <ul>
                 {cmp.onlyHuman.map((h, i) => (
                   <li key={i}>
@@ -434,9 +474,24 @@ function HumanCompareCard({ runId }: { runId: string }) {
               </ul>
             </>
           )}
+          {alarms.length > 0 && (
+            <>
+              <div className="human-head">False alarms: the tool reported a case the list says is not a bug</div>
+              <ul>
+                {alarms.map((x, i) => (
+                  <li key={i}>
+                    <span className={`sev-badge ${x.bug.severity}`}>{SEV[x.bug.severity as Bug["severity"]] ?? x.bug.severity}</span> {x.bug.title} <span className="muted small">{x.bug.id}</span>
+                    <div className="muted small">
+                      Not a bug: {x.human.text} {x.human.page}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
           {cmp.both.length > 0 && (
             <>
-              <div className="human-head">Found by both</div>
+              <div className="human-head">{key ? "Found" : "Found by both"}</div>
               <ul>
                 {cmp.both.map((x, i) => (
                   <li key={i}>
@@ -449,9 +504,44 @@ function HumanCompareCard({ runId }: { runId: string }) {
               </ul>
             </>
           )}
+          {key && releases.length > 1 && (
+            <>
+              <div className="human-head">Each test of this project against the answer key</div>
+              <div className="table-wrap">
+                <table className="small">
+                  <thead>
+                    <tr>
+                      <th>Test</th>
+                      <th>Found</th>
+                      <th>Missed</th>
+                      <th>False alarms</th>
+                      <th>Not on the key</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {releases.map((r) => (
+                      <tr key={r.runId} className={r.runId === runId ? "current" : undefined}>
+                        <td>
+                          {new Date(r.at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}
+                          {r.version ? <span className="muted small"> checks v{r.version}</span> : null}
+                        </td>
+                        <td>
+                          {r.found} of {r.total}
+                        </td>
+                        <td>{r.missed}</td>
+                        <td>{r.falseAlarms}</td>
+                        <td>{r.notOnKey}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="muted small">Counted on the tool's own list, before anyone marked a false alarm, so a release that gets worse shows up here.</div>
+            </>
+          )}
           {cmp.onlyTool.length > 0 && (
             <>
-              <div className="human-head">Only the tool found</div>
+              <div className="human-head">{key ? "Not on the answer key: a real extra find, or a false alarm to check" : "Only the tool found"}</div>
               <ul>
                 {cmp.onlyTool.slice(0, 40).map((b) => (
                   <li key={b.id}>

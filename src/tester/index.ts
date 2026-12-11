@@ -241,9 +241,26 @@ async function runGoal(tc: TestCase, o: TesterOptions, ctx: { browser: Browser; 
   };
 }
 
+/** Round 10: tasks that need the form to go out (skipped once the form is known to wait for an email code). */
+const SENDS: CaseKind[] = ["contact-submit", "contact-spam", "form-offline", "form-server-error", "form-timeout", "retry-after-error", "refresh-after-submit", "back-after-submit", "double-submit"];
+
+/**
+ * How early a task runs (Lucky, round 10: "test data, login, money and consent first"): 0 forms
+ * that take people's data, 1 sign-in and access, 2 money (cart, coupon, checkout), 3 consent, 4 the rest.
+ */
+export function riskRank(kind: CaseKind): number {
+  if (/^(contact-|form-|signup-|newsletter$|double-submit$|refresh-after-submit$|back-after-submit$|email-arrives$)/.test(kind)) return 0;
+  if (/^(login|logout|forgot-password|signed-out-blocked|role-access|session-timeout|open-record)/.test(kind)) return 1;
+  if (/^cart-/.test(kind)) return 2;
+  if (kind === "cookie-banner") return 3;
+  return 4;
+}
+
 export async function runAiTester(o: TesterOptions): Promise<{ report: TesterReport; findings: Finding[] }> {
   const started = new Date().toISOString();
-  const browser = o.browser ?? (await chromium.launch());
+  // Round 10 (Lucky: "Chrome's Console shows 5 errors ... the tool says no errors"): no "automated
+  // browser" flag, so tags that stay quiet for robots (ads, analytics) run as for a visitor.
+  const browser = o.browser ?? (await chromium.launch({ args: ["--disable-blink-features=AutomationControlled"] }));
   const notes: string[] = [];
   const retries = o.retries ?? 2;
   const testCopy = Boolean(o.testCopy);
@@ -325,7 +342,9 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
     // GLV's rules explore the same way whatever the goal says: one session per start page is enough.
     const goals = given ? goalCases(given, site, budget) : o.brain.kind === "rules" ? own.filter((g, i) => own.findIndex((x) => x.url === g.url && Boolean(x.signedIn) === Boolean(g.signedIn)) === i) : own;
     const reqs = o.requirements?.trim() ? requirementCases(o.requirements, [site, ...(signed ? [{ ...signed, pages: signedOnly(signed, site) }] : [])], { ai: o.brain.kind !== "rules", budget }) : [];
-    const plan = [...ruleCases, ...extra, ...ai, ...goals, ...reqs];
+    // Round 10 (Lucky: "Risk-based order: test data, login, money and consent first"): the tasks that
+    // touch people's data, sign-in, money and consent run first; the order inside each group is kept.
+    const plan = [...ruleCases, ...extra, ...ai, ...goals, ...reqs].map((tc, i) => ({ tc, i })).sort((a, b) => riskRank(a.tc.kind) - riskRank(b.tc.kind) || a.i - b.i).map((x) => x.tc);
     if (!plan.length) notes.push("Nothing on the pages a tester could try (no forms, uploads, search, cart or pop-ups were found).");
     if (goals.length && !given) notes.push(`No goals were given, so the exploratory agent made ${goals.length} of its own from what it found${o.brain.kind === "rules" ? " (GLV's rules explored them: no AI model is set up)" : ""}.`);
     if (ai.length && o.brain.kind === "rules") notes.push("The AI's own cases need an AI model (Claude key or a local Ollama model).");
@@ -346,9 +365,11 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
       // Round 9 (Lucky: "report Could not test (email verification needed)"): once a form's Send is
       // found waiting for an email code, its other tasks are not tried one by one (each would only
       // say the same thing): the first one says why, the rest are skipped.
-      const waits = tc.steps.some((x) => x.do === "click" && x.target === "@submit") && cases.find((c) => c.url === tc.url && c.status === "blocked" && /email verification needed/i.test(c.actual));
+      // Round 10: only the tasks that need the form to go out; the form's own field checks (a field left
+      // empty, a wrong email) still run, because the form checks them before it asks for the code.
+      const waits = SENDS.includes(tc.kind) && tc.steps.some((x) => x.do === "click" && x.target === "@submit") && cases.find((c) => c.url === tc.url && c.status === "blocked" && /email verification needed/i.test(c.actual));
       if (waits) {
-        cases.push(plainResult(tc, "skipped", `Not run: this form's Send button stays off until the email is verified with a code (see "${waits.title}": Could not test, email verification needed).`));
+        cases.push(plainResult(tc, "skipped", `Not run: this form cannot be sent until the email is verified with a code (see "${waits.title}": Could not test, email verification needed). Turn on the test mailbox for a test copy to run it.`));
         continue;
       }
       // A requirement that is about other tasks is settled once they have run.

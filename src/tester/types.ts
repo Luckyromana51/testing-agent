@@ -160,7 +160,14 @@ export type Action =
   /** Round 9: click a link inside the app (its menu), as the next thing a user does. */
   | { do: "app-link" }
   /** Round 9: watch the page for this long for signs it is sending (a greyed-out button, "Sending…", a spinner). */
-  | { do: "watch-busy"; ms: number };
+  | { do: "watch-busy"; ms: number }
+  /**
+   * Round 10 (Lucky: "Fill every required field with valid test data, change only the field under
+   * test"): every field of the form a visitor can use gets valid test data (the drop-down gets its
+   * first real choice, a required tick box is ticked), except the fields in `set` (by kind, name or
+   * label), which get that value ("" = left empty, not ticked, nothing chosen).
+   */
+  | { do: "fill-form"; scope?: string; email: string; set?: Record<string, string> };
 
 /** What the output file must be like. */
 export interface OutputExpectation {
@@ -274,6 +281,13 @@ export interface TestCase {
    * is that the form takes the details and tries to send them.
    */
   testMode?: boolean;
+  /**
+   * Round 10: the field(s) this case changes on purpose ("name", "email", a field's own name...), or
+   * "*" for the whole form. Its result comes from that field's own message, never another field's.
+   */
+  field?: string[];
+  /** Round 10: a positive (equivalence) test: the value in `field` is valid and must be accepted. */
+  accept?: boolean;
 }
 
 export interface StepRecord {

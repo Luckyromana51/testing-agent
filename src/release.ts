@@ -26,6 +26,11 @@ export interface ReleaseSummary {
   coverage: { area: string; status: "tested" | "partly" | "not-tested"; detail: string }[];
   notTested: { what: string; why: string }[];
   risks: { risk: string; level: Exclude<Severity, "info">; status: string }[];
+  /**
+   * Round 10: risks outside this release (another party's look-alike domain): shown apart, never a
+   * reason for No-go on their own.
+   */
+  outside: { risk: string; level: Exclude<Severity, "info">; status: string }[];
 }
 
 /** The AI tester's tasks, as the report keeps them. */
@@ -55,7 +60,10 @@ export function riskStatus(risk: string, bugs: Pick<Bug, "title" | "severity">[]
 }
 
 /** The release summary of a finished test. Pure, for tests and the reports. */
-export function releaseSummary(r: Pick<ScanResult, "agentStats" | "tools" | "pages" | "notTested" | "scores" | "signIn" | "manual" | "findings">, bugs: Pick<Bug, "title" | "severity" | "confidence" | "id">[], plan?: TestPlan): ReleaseSummary {
+export function releaseSummary(r: Pick<ScanResult, "agentStats" | "tools" | "pages" | "notTested" | "scores" | "signIn" | "manual" | "findings">, allBugs: Pick<Bug, "title" | "severity" | "confidence" | "id" | "outside">[], plan?: TestPlan): ReleaseSummary {
+  // Round 10 (Lucky: "do not let them alone cause a NO-GO"): risks outside the release are listed apart.
+  const bugs = allBugs.filter((b) => !b.outside);
+  const outsideBugs = allBugs.filter((b) => b.outside);
   const outcomes = checkOutcomes(r);
   const partial = partialAreas(r);
   const tester = (r.tools ?? []).find((t) => t.id === "ai-tester");
@@ -115,7 +123,9 @@ export function releaseSummary(r: Pick<ScanResult, "agentStats" | "tools" | "pag
       : decision === "go-with-risks"
         ? "Go with risks: nothing blocks the release, but the points below should be known and planned."
         : "Go: nothing found that should stop the release.";
-  return { decision, headline, reasons, coverage, notTested, risks };
+  if (outsideBugs.length) reasons.push(`${outsideBugs.length} risk${outsideBugs.length === 1 ? "" : "s"} outside this release (for example a look-alike domain someone else owns): listed apart, not a reason to stop the release.`);
+  const outside = outsideBugs.slice(0, 8).map((b) => ({ risk: b.title, level: b.severity, status: `Outside this release (bug ${b.id}): not the site's own code or servers` }));
+  return { decision, headline, reasons, coverage, notTested, risks, outside };
 }
 
 /** The plan's risks, one per line (the tool's own "seen in the last test" notes left out). Pure. */

@@ -265,6 +265,11 @@ export function Report({ id }: { id: string }) {
           {Boolean(run.siteSince.notFound) && <span className="muted" title="Not found in this test only: it counts as fixed if the next test agrees">{run.siteSince.notFound} not found this time</span>}
           {Boolean(run.siteSince.notRetested) && <span className="muted" title="This test did not open their pages or run their checks">{run.siteSince.notRetested} not re-tested</span>}
           {Boolean(run.siteSince.falseAlarms) && <span className="muted" title="Marked as a false alarm by your team">{run.siteSince.falseAlarms} removed</span>}
+          {Boolean(run.siteSince.corrected) && (
+            <span className="muted" title={`Reported by an older version of the tool, whose check was corrected. Nothing changed on the site, so not "Fixed": ${(run.siteSince.correctedList ?? []).map((c) => `${c.title} (${c.what})`).join("; ")}`}>
+              {run.siteSince.corrected} removed (false alarm)
+            </span>
+          )}
           {run.diff && <a href={`#/issues?project=${run.projectId}`}>{plural(run.diff.open, "open issue")} on the board →</a>}
         </div>
       ) : (
@@ -1370,6 +1375,24 @@ function ReleaseCard({ s }: { s: ReleaseView }) {
           <table className="table small">
             <tbody>
               {s.risks.map((r) => (
+                <tr key={r.risk}>
+                  <td>{r.risk}</td>
+                  <td>
+                    <span className={`sev-badge ${r.level}`}>{r.level}</span>
+                  </td>
+                  <td className="muted">{r.status}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      )}
+      {(s.outside?.length ?? 0) > 0 && (
+        <details>
+          <summary>Outside this release ({s.outside!.length}): other people's domains, not a reason to stop the release</summary>
+          <table className="table small">
+            <tbody>
+              {s.outside!.map((r) => (
                 <tr key={r.risk}>
                   <td>{r.risk}</td>
                   <td>

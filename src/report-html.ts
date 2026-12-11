@@ -74,7 +74,8 @@ export function releaseSection(s: ReleaseSummary): string {
   return `<section class="release ${s.decision}"><h2>Release summary: <span class="decision">${DECISION_WORD[s.decision]}</span></h2><p><b>${esc(s.headline)}</b> This is a recommendation; the owner decides.</p><ul>${s.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
 <details open><summary><b>Coverage</b></summary><table><tr><th>Area</th><th>Result</th><th>Detail</th></tr>${cov}</table></details>
 ${nt ? `<details><summary><b>Not tested and why (${s.notTested.length})</b></summary><ul>${nt}</ul></details>` : ""}
-${risks ? `<details open><summary><b>Risks</b></summary><table><tr><th>Risk</th><th>Level</th><th>Status</th></tr>${risks}</table></details>` : ""}</section>`;
+${risks ? `<details open><summary><b>Risks</b></summary><table><tr><th>Risk</th><th>Level</th><th>Status</th></tr>${risks}</table></details>` : ""}
+${s.outside?.length ? `<details><summary><b>Outside this release (${s.outside.length})</b>: other people's domains and services, not a reason to stop the release</summary><table><tr><th>Risk</th><th>Level</th><th>Status</th></tr>${s.outside.map((x) => `<tr><td>${esc(x.risk)}</td><td><span class="sev ${x.level}">${SEV_WORD[x.level]}</span></td><td>${esc(cut(x.status, 200))}</td></tr>`).join("")}</table></details>` : ""}</section>`;
 }
 
 /** A picture as a data: address (the report fetches nothing), when it is small enough. */
@@ -100,7 +101,7 @@ h1{font-size:24px;margin:4px 0}h2{font-size:17px;margin:22px 0 8px;border-bottom
 .sevs{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:10px 0}.sevbox{border-radius:8px;padding:8px 10px;color:#fff}.sevbox b{font-size:24px;display:block}
 .sevbox.critical{background:#b91c1c}.sevbox.high{background:#ea580c}.sevbox.medium{background:#ca8a04}.sevbox.low{background:#2563eb}
 table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e3e7ed;padding:5px 6px;text-align:left;vertical-align:top}th{font-size:11px;color:#5f6b7a;text-transform:uppercase}
-.sev{display:inline-block;font-size:10px;font-weight:700;text-transform:uppercase;padding:1px 6px;border-radius:4px;color:#fff;background:#64748b}
+.sev{display:inline-block;white-space:nowrap;flex-shrink:0;font-size:10px;font-weight:700;text-transform:uppercase;padding:1px 6px;border-radius:4px;color:#fff;background:#64748b}
 .sev.critical{background:#b91c1c}.sev.high{background:#ea580c}.sev.medium{background:#ca8a04}.sev.low{background:#2563eb}
 .tag{display:inline-block;font-size:10px;font-weight:700;padding:1px 6px;border-radius:4px;border:1px solid #16a34a;color:#15803d;margin-left:4px}.tag.new{border-color:#2563eb;color:#1d4ed8}.tag.back{border-color:#dc2626;color:#b91c1c}
 .bug{border:1px solid #e3e7ed;border-left:4px solid #ea580c;border-radius:6px;padding:10px 12px;margin:10px 0;page-break-inside:avoid}.bug.critical{border-left-color:#b91c1c}
@@ -271,6 +272,8 @@ export function reportHtml(run: Run, projectName: string, brand = process.env.RE
   const outcomes = checkOutcomes(r);
   const notTested = outcomes.list.filter((o) => o.outcome === "could-not-test");
   const fixed = cmp ? cmp.fixed : [];
+  // Round 10 (Lucky: "'Fixed' must be honest"): false alarms the tool stopped making are not fixes.
+  const corrected = cmp ? cmp.corrected : [];
   const scoreCards = (Object.entries(shown.scores) as [Category, number][])
     .map(([c, s]) => `<div class="score"><b style="color:${tone(s)}">${s}</b><span>${LABEL[c]}${partial.has(c) ? " (partial)" : ""}</span></div>`)
     .join("");
@@ -280,7 +283,7 @@ export function reportHtml(run: Run, projectName: string, brand = process.env.RE
     : "";
   const lastDate = earlier[0] ? new Date("at" in earlier[0] ? earlier[0].at : earlier[0].createdAt).toLocaleDateString("en-IN", { dateStyle: "medium" }) : "";
   const since = cmp
-    ? ` · since the last test of this site${lastDate ? ` (${esc(lastDate)})` : ""}: <b>${cmp.counts.new} new</b>, <b>${cmp.counts.still} still open</b>, <b>${cmp.counts.cameBack} came back</b>, <b>${cmp.counts.fixed} fixed</b> (not found in 2 tests in a row)${cmp.counts.notFound ? `, <b>${cmp.counts.notFound} not found this time</b> (fixed if the next test agrees)` : ""}${cmp.counts.notRetested ? `, <b>${cmp.counts.notRetested} not re-tested</b> (this test did not open their pages)` : ""}${cmp.counts.falseAlarms ? `, <b>${cmp.counts.falseAlarms} removed</b> (marked as a false alarm)` : ""}${cmp.counts.unsure ? `, <b>${cmp.counts.unsure} could not be confirmed this time</b> (in "Needs manual check", not counted as fixed)` : ""} (matched by bug ID)`
+    ? ` · since the last test of this site${lastDate ? ` (${esc(lastDate)})` : ""}: <b>${cmp.counts.new} new</b>, <b>${cmp.counts.still} still open</b>, <b>${cmp.counts.cameBack} came back</b>, <b>${cmp.counts.fixed} fixed</b> (not found in 2 tests in a row)${cmp.counts.notFound ? `, <b>${cmp.counts.notFound} not found this time</b> (fixed if the next test agrees)` : ""}${cmp.counts.notRetested ? `, <b>${cmp.counts.notRetested} not re-tested</b> (this test did not open their pages)` : ""}${cmp.counts.falseAlarms ? `, <b>${cmp.counts.falseAlarms} removed</b> (marked as a false alarm)` : ""}${cmp.counts.corrected ? `, <b>${cmp.counts.corrected} removed (false alarm)</b>: the tool's check was corrected, nothing was fixed on the site` : ""}${cmp.counts.unsure ? `, <b>${cmp.counts.unsure} could not be confirmed this time</b> (in "Needs manual check", not counted as fixed)` : ""} (matched by bug ID)`
     : " · first test of this site";
   const manualCount = r.manual?.length ?? 0;
   const marked = falseAlarmList(r, issues, cmp?.falseAlarm);
@@ -334,6 +337,7 @@ ${releaseSection(releaseSummary(r, bugs, opts.plan))}
 ${top ? `<h2>Fix these 5 first</h2><ol class="top">${top}</ol>` : ""}
 ${marked.length ? `<p class="muted"><b>Removed (${marked.length}): marked as a false alarm by your team and left out:</b> ${marked.slice(0, 10).map((m) => `${esc(m.title)}${m.reason ? ` (${esc(cut(m.reason, 120))})` : ""}`).join("; ")}${marked.length > 10 ? ` and ${marked.length - 10} more` : ""}</p>` : ""}
 ${r.domainShared ? `<p class="muted"><b>Domain checks (${r.domainShared.count}) are in the ${esc(r.domainShared.host)} report</b> of ${esc(r.domainShared.at.slice(0, 10))}: ${esc(r.domainShared.titles.slice(0, 6).join("; "))}. They belong to ${esc(r.domainShared.domain)} (DNS, email records, lookalike domains, demo hosts), so they are shown once per domain and are not counted here.</p>` : ""}
+${corrected.length ? `<p class="muted"><b>Removed (false alarm) (${corrected.length}): reported by an older version of the tool, whose check was corrected. Nothing changed on the site, so they are not "Fixed":</b> ${corrected.slice(0, 10).map((c) => `${esc(plainText(c.title))} (${esc(c.id)}: ${esc(c.what)})`).join("; ")}${corrected.length > 10 ? ` and ${corrected.length - 10} more` : ""}</p>` : ""}
 ${fixed.length ? `<p class="muted"><b>Fixed since the last test (${fixed.length}):</b> ${fixed.slice(0, 10).map((f) => `${esc(plainText(f.title))} (${esc(f.id)})`).join("; ")}${fixed.length > 10 ? ` and ${fixed.length - 10} more` : ""}</p>` : ""}
 <h2>What was not tested</h2>
 ${notTestedBox(r)}

@@ -46,6 +46,7 @@ import {
 import { speedAgent } from "./web/speed.js";
 import { consentGateAgent } from "./web/consent.js";
 import { coverAgent, cutTextAgent, overlapAgent, overlapPhoneAgent, readabilityAgent, tabletAgent } from "./web/ui.js";
+import { formFrictionAgent } from "./web/friction.js";
 import { seoAuditAgent } from "../seo/audit.js";
 import { geoAgent, securityTxtAgent } from "./web/geo.js";
 import { cloakingAgent, hackedAgent } from "./web/hacked.js";
@@ -94,6 +95,8 @@ export const WEB_AGENTS: WebAgent[] = [
   screenReaderAgent,
   motionAgent,
   readabilityAgent,
+  // Round 10 (Lucky: usability beyond fixed rules): what an enquiry form asks before it can be sent.
+  formFrictionAgent,
   // Using the site: form limits, random clicking, screen sizes, other browsers, search.
   formFieldsAgent,
   monkeyAgent,

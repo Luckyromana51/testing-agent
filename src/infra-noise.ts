@@ -54,3 +54,29 @@ export async function passChallenge(page: { title(): Promise<string>; waitForTim
   }
   return true;
 }
+
+/**
+ * Round 10 (Lucky: "Ignore Cloudflare noise (/cdn-cgi/, __cf_bm), third-party sites, and /examples/
+ * demo files"): a finding that is only about a library's demo and sample files (/examples/, /demo/,
+ * /samples/...) is not about the client's site. Kept when the test itself starts inside such a folder.
+ */
+const DEMO_FILES = /\/(examples?|demos?|samples?|playground|storybook|test-pages?|fixtures)\//i;
+export function onlyDemoFiles(f: { pageUrl?: string; evidence?: string; title?: string }, startUrl: string): boolean {
+  let startPath = "";
+  try {
+    startPath = new URL(startUrl).pathname;
+  } catch {
+    // No start page: nothing is left out.
+  }
+  if (DEMO_FILES.test(startPath)) return false;
+  const pagePath = (() => {
+    try {
+      return new URL(f.pageUrl ?? "").pathname;
+    } catch {
+      return "";
+    }
+  })();
+  if (pagePath && DEMO_FILES.test(pagePath)) return true;
+  const urls = [...`${f.title ?? ""}\n${f.evidence ?? ""}`.matchAll(/https?:\/\/[^\s"'<>)]+|(?:^|[\s"'(])(\/[^\s"'<>)]+\.[a-z0-9]{1,5})\b/gi)].map((m) => m[1] ?? m[0]);
+  return urls.length > 0 && urls.every((u) => DEMO_FILES.test(u));
+}

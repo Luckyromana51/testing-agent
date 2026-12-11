@@ -50,7 +50,9 @@ export const FAMILIES: { key: string; title: string; rules: RegExp; titles?: Reg
   { key: "private-page-public", title: "A signed-in page opens without signing in", rules: /^(app:private-page-public|ai-tester:signed-out-blocked)$/ },
   { key: "role-forbidden", title: "A role can open a screen it must not open", rules: /^(app:role-forbidden-screen|ai-tester:role-access)$/ },
   // Round 4 (Lucky, 2 December 2026): the missing items of one privacy notice are one bug, not six.
-  { key: "privacy-notice", title: "The privacy notice is missing items India's DPDP Act asks for", rules: /^dpdp:(notice-no-.+|notice-gdpr-only|notice-too-long|english-only)$/ },
+  // Round 10 (Lucky: "Show only the items really missing"): only missing items; the notice's length
+  // (readability), its languages and a GDPR-only wording are their own bugs.
+  { key: "privacy-notice", title: "The privacy notice is missing items India's DPDP Act asks for", rules: /^dpdp:notice-no-.+$/ },
 ];
 
 /** The family a finding belongs to, if any. AI-review titles join a family by their wording. */

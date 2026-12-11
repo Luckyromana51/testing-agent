@@ -435,6 +435,8 @@ The scanner checks pages; the **AI tester** (tool tab "AI tester", on by default
 
 **Safe mode** (default): never places an order, pays, deletes or unsubscribes; uploads test files to converters; checks forms but does not send enquiries unless "Send forms" is chosen (test site or your own site only). Polite speed, one page at a time.
 
+**Form tests** (round 10): the tester reads each form's fields first (required dropdowns, an email with a Verify step, terms box), fills every required field with valid test data (hidden honeypot boxes stay empty), changes only the field under test and passes a test only when the message belongs to that field. It adds boundary tests for number and date fields and one valid-value test (a real-looking address must not be refused). A form that needs an email code before Send is "Could not test (email verification needed)", never a pass. Tasks run in risk order: forms first, then sign-in, cart and consent.
+
 **Brain**: Claude with `ANTHROPIC_API_KEY` in `.env` (sees screenshots too); else a local Ollama model on GLV's server (`OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_VISION_MODEL`); else GLV's rules (the built-in flows still run; the exploratory goals and AI page review are skipped and the report says so). PDF page pictures need Poppler, which is in the Docker image.
 
 The same release adds 15 website checks a human tester does (analytics events after consent, embeds, video that plays, social links, www/trailing-slash redirects, the error page, date/number/email field formats, CSRF tokens on public forms, risky HTTP methods, secrets in JavaScript, password rules, HTTP/2 and CDN, outside services that failed, domain expiry, dark mode), and the report now opens with **In short** and **Fix these 5 first** (P1–P4) above the score.
@@ -716,6 +718,26 @@ npm run benchmark -- --human list.txt --tester "Asha"   # compare with this rele
 
 With `--repeat`, a planted bug counts as found only when every run found it, a false alarm counts
 when any run raised it, and anything that changed between runs is listed as flaky.
+
+Round 10 added a page whose tracking calls are blocked by its own CSP only after the cookie banner
+is accepted (the clean-console check must find it), and the checks version (`src/corrections.ts`):
+a bug that disappears because a check was corrected is listed as "Removed (false alarm)", never as
+"Fixed".
+
+### Your own known-bug site (answer key)
+
+On any test's **Bugs** tab, the box **Compare with an answer key or a human tester** takes the
+answer key of your own known-bug site: one bug per line with its page, and a line that starts with
+`Not a bug:` for each case the tool must not report (a honeypot field, a long notice with a summary).
+The key is kept with the project, so every later test of it is scored too: found, missed, false
+alarms (a match on a `Not a bug:` line) and finds that are not on the key, with a table of the last
+10 tests so a release that gets worse shows up.
+
+```text
+Contact form accepts a wrong email /contact
+Budget dropdown has no error message /services/software
+Not a bug: hidden honeypot field /contact
+```
 
 ## Not built yet (next steps from the plan)
 

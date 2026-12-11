@@ -66,7 +66,9 @@ describe("round 9, A: false alarms", () => {
     assert.equal(lookalikeRisk(l, ["1.2.3.4"], { opened: true }, false), null, "the client's own server");
     assert.equal(activeMail({ ...l, mx: ["mx.parkingcrew.net"] }, [], true), false);
     assert.equal(activeMail({ ...l, mx: ["mailstore1.secureserver.net"] }, [], true), false, "a registrar's default mail on a parked domain, with no sending record");
-    assert.equal(activeMail({ ...l, mx: ["mailstore1.secureserver.net"] }, ["v=spf1 include:secureserver.net -all"], true), true);
+    // Round 10 (Lucky, item 4): GoDaddy's default mail records on a parked domain do not prove that mail works.
+    assert.equal(activeMail({ ...l, mx: ["mailstore1.secureserver.net"] }, ["v=spf1 include:secureserver.net -all"], true), false);
+    assert.equal(activeMail({ ...l, mx: ["mail.lvinfotechsolutions.com"] }, ["v=spf1 ip4:203.0.113.7 -all"], false), true, "its own mail server and its own sending record");
     assert.equal(brandOf("GLV Infotech Solutions | Software Company"), "GLV Infotech Solutions");
     assert.equal(brandOf("Home"), "");
   });

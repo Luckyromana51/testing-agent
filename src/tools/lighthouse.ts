@@ -46,6 +46,16 @@ const plain = (md = "") => md.replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1 ($2)").rep
 const pct = (s: number | null | undefined) => (s === null || s === undefined ? "n/a" : String(Math.round(s * 100)));
 
 /** Turns one Lighthouse result into findings and a score line. */
+/**
+ * An audit's rows. Round 10 (Lucky: "Lighthouse: Not applicable since 8 Dec"): Lighthouse 13's
+ * checklist audits (document-latency-insight) keep their rows in an object, not a list, and reading
+ * it as a list stopped the whole Lighthouse check.
+ */
+function itemsOf(details: { items?: unknown } | undefined): { url?: string; name?: string; issueType?: string }[] {
+  const items = details?.items;
+  return Array.isArray(items) ? (items as { url?: string; name?: string; issueType?: string }[]) : [];
+}
+
 export function readLighthouse(lhr: Lhr, pageUrl: string, device: string): { findings: ToolFinding[]; summary: string } {
   const findings: ToolFinding[] = [];
   const where = `Lighthouse, ${device}`;
@@ -85,7 +95,7 @@ export function readLighthouse(lhr: Lhr, pageUrl: string, device: string): { fin
     .sort((x, y) => y.savings - x.savings)
     .slice(0, 8);
   for (const { a, savings } of tips) {
-    const urls = (a.details?.items ?? []).map((i) => i.url).filter((u): u is string => Boolean(u)).slice(0, 5);
+    const urls = itemsOf(a.details).map((i) => i.url).filter((u): u is string => Boolean(u)).slice(0, 5);
     findings.push({
       category: "performance",
       rule: `lighthouse:perf-${a.id}`,
@@ -100,7 +110,7 @@ export function readLighthouse(lhr: Lhr, pageUrl: string, device: string): { fin
   // Round 8 (Lucky: "ignore the __cf_bm cookie"): Cloudflare's own cookies (set by any file served
   // through Cloudflare, cdnjs included) are not the site's. Lighthouse's third-party cookie list and
   // the cookie lines of Chrome's Issues panel leave them out; nothing left, no finding.
-  const tp = lhr.audits["third-party-cookies"]?.details?.items ?? [];
+  const tp = itemsOf(lhr.audits["third-party-cookies"]?.details);
   const onlyInfra = tp.length > 0 && tp.every((i) => isInfraCookie(i.name ?? ""));
   for (const r of cats["best-practices"]?.auditRefs ?? []) {
     const a = lhr.audits[r.id];
@@ -108,12 +118,12 @@ export function readLighthouse(lhr: Lhr, pageUrl: string, device: string): { fin
     if (a.scoreDisplayMode !== "binary" && a.scoreDisplayMode !== "numeric") continue;
     let evidence = a.displayValue;
     if (a.id === "third-party-cookies") {
-      const real = (a.details?.items ?? []).filter((i) => !isInfraCookie(i.name ?? ""));
+      const real = itemsOf(a.details).filter((i) => !isInfraCookie(i.name ?? ""));
       if (!real.length) continue;
       evidence = real.slice(0, 8).map((i) => `${i.name ?? "cookie"}${i.url ? ` (from ${i.url})` : ""}`).join("\n");
     }
     if (a.id === "inspector-issues") {
-      const items = (a.details?.items ?? []).filter((i) => !(onlyInfra && /cookie|samesite/i.test(i.issueType ?? "")));
+      const items = itemsOf(a.details).filter((i) => !(onlyInfra && /cookie|samesite/i.test(i.issueType ?? "")));
       if (!items.length) continue;
       evidence = `Chrome's Issues panel lists: ${[...new Set(items.map((i) => i.issueType ?? "an issue"))].join(", ")}`;
     }

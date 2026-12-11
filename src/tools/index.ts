@@ -1,4 +1,5 @@
-import { onlyInfraCookies } from "../infra-noise.js";
+import { classifyReason } from "../outcomes.js";
+import { onlyDemoFiles, onlyInfraCookies } from "../infra-noise.js";
 import { aiTesterTool } from "./ai-tester.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { CONNECTION_TOOLS } from "../connections/tools.js";
@@ -536,7 +537,9 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
           if (out && notes.length) out = { ...out, summary: [...notes, ...(out.summary ?? [])] };
         } catch (err) {
           if (signal.aborted) throw signal.reason;
-          untested = (err as Error).message.split("\n")[0].slice(0, 400);
+          // Round 10 (Lucky: "If it crashes, show 'Could not test' with the reason").
+          const msg = (err as Error).message.split("\n")[0].slice(0, 400);
+          untested = /^(Not applicable|Could not test|Not run|Turn on)\b/i.test(msg) || classifyReason(msg) !== "could-not-test" ? msg : `Could not test: ${msg}`;
         }
       }
     }
@@ -547,7 +550,7 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
       let merged = 0;
       for (const f of out.findings) {
         // Round 8: cookie findings about Cloudflare's own cookies (__cf_bm...) are not the site's.
-        if (onlyInfraCookies(f)) {
+        if (onlyInfraCookies(f) || onlyDemoFiles(f, startUrl)) {
           merged++;
           continue;
         }

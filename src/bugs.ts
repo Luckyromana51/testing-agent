@@ -1,3 +1,4 @@
+import { CHECKS_VERSION } from "./corrections.js";
 import { fixFor } from "./fixes.js";
 import { groupFindings, issueKey, SEVERITY_ORDER, type IssueGroup } from "./group.js";
 import { bugId, compareHistory, FalseAlarmSet, rulesOfGroup, snapOf, templateOf, testedOf, type BugChange, type HistoryCompare, type SiteSnapshot } from "./history.js";
@@ -328,7 +329,16 @@ export interface Bug {
    * intended public' button"): an open host that the owner may have made public on purpose.
    */
   maybePublic?: boolean;
+  /**
+   * Round 10 (Lucky: "Keep outside-the-release risks (other people's domains) separate from release
+   * blockers, and do not let them alone cause a NO-GO"): a risk from something the client does not
+   * own, such as a look-alike domain someone else registered. Listed apart, never blocks a release.
+   */
+  outside?: boolean;
 }
+
+/** Rules about things the client does not own (another party's look-alike domain). */
+export const OUTSIDE_RULE = /^lookalike:/;
 
 export const CATEGORY_NAME: Record<Category, string> = {
   functional: "Functional",
@@ -528,7 +538,15 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
         : NUM_UNIT.exec(rep.title)?.[0];
   // One "Should be" per bug: the family's or the rule's, never one per part.
   const joined = fam && parts.length > 0;
+  // Round 10 (Lucky: "'Pages load slowly' has a CDN 'Should be'. Show the LCP element and the
+  // measured value"): a slow page's "Should be" names the main content element, never another part's rule.
+  const lcpEl = g.items.find((x) => x.lcpElement)?.lcpElement;
+  const slowExpected =
+    g.key === "family:slow-load" || (rep.rule === "perf:lcp" && speed)
+      ? `The main content${lcpEl ? ` (${lcpEl})` : ""} appears within 2.5 s${g.items.some((x) => /^perf:ttfb$/.test(x.rule)) ? ", and the server answers within 0.8 s" : ""}.`
+      : undefined;
   const expected =
+    slowExpected ??
     (joined ? undefined : rep.expected) ??
     expectedFor(fam && !parts.length ? "" : g.key, rep.rule, rep.title, rep.detail) ??
     (parts.length ? `Each line below passes: ${parts.filter((p) => p.expected).map((p) => `${p.name.replace(/\s*\(.*\)$/, "")} ${p.expected}`).slice(0, 3).join(", ")}.` : undefined) ??
@@ -551,7 +569,13 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
   const actualText = linkedFrom && !actual.includes("Linked from") ? `${actual} Linked from ${where(linkedFrom)}: fix or remove the link there.` : actual;
   // Round 8: a CSP block's own fix names the exact hash to add; it beats the general advice.
   const ownFix = rep.rule === "csp-violation" ? /\bFix: (.+)$/s.exec(rep.detail)?.[1] : undefined;
-  const fixText = FAMILY_FIX[g.key] ?? (ownFix ? plainText(ownFix) : fix.steps === rep.detail ? split.fix ?? split.about : plainText(fix.steps));
+  // Round 10 (Lucky: "The Fix text lists a grievance officer, which the notice already has"): the
+  // privacy notice's fix names only the items this test did not find.
+  const noticeFix =
+    g.key === "family:privacy-notice"
+      ? `Add a short, plain-language section to the privacy notice for each item that is missing: ${[...new Set(g.items.map((x) => /does not explain (.+?)\.?$/.exec(plainText(x.title))?.[1]).filter(Boolean))].join("; ")}. Keep what is already there.`
+      : undefined;
+  const fixText = noticeFix ?? FAMILY_FIX[g.key] ?? (ownFix ? plainText(ownFix) : fix.steps === rep.detail ? split.fix ?? split.about : plainText(fix.steps));
   return {
     id: bugId(g),
     key: g.key,
@@ -580,6 +604,7 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
     confidence: rep.confidence,
     ...(g.items.every(isEnvDependent) ? { envDependent: true } : {}),
     ...(/^surface:exposed-non-production$|demo-host|exposed-host|open-host/.test(rep.rule) ? { maybePublic: true } : {}),
+    ...(g.items.every((x) => OUTSIDE_RULE.test(x.rule)) ? { outside: true } : {}),
     ...(speed && !speed.alone && g.items.some((x) => x.underLoad) ? { underLoad: true } : {}),
     change: ch,
     ...(age && age > 1 ? { openRuns: age } : {}),
@@ -599,11 +624,11 @@ export function compareRuns(current: Pick<Run, "result">, earlier: (Pick<Run, "r
   const snaps: SiteSnapshot[] = earlier.map((e, i) => {
     if ("bugs" in e) return e;
     const t = e.result ? testedOf(e.result) : {};
-    return { runId: `earlier-${i}`, at: "", host: "", product: "", bugs: snapsOf(e), ...(t.pages ? { pages: [...t.pages] } : {}), ...(t.agents ? { agents: [...t.agents] } : {}) };
+    return { runId: `earlier-${i}`, at: "", host: "", product: "", bugs: snapsOf(e), ...(t.pages ? { pages: [...t.pages] } : {}), ...(t.agents ? { agents: [...t.agents] } : {}), checks: e.result?.checksVersion };
   });
   // What this test could not confirm ("Needs manual check") is not "Fixed".
   const unsure = new Set((current.result.manual ?? []).map((m) => `${m.rule}@${templateOf(m.pageUrl)}`));
-  return compareHistory(snapsOf(current), snaps, hidden, unsure, testedOf(current.result));
+  return compareHistory(snapsOf(current), snaps, hidden, unsure, testedOf(current.result), current.result.checksVersion ?? CHECKS_VERSION);
 }
 
 /** What a person marked as a false alarm in this project: by key, and by the rules and page templates it was marked on. */

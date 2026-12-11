@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { CHECKS_VERSION, correctionFor } from "./corrections.js";
 import { groupFindings, issueKey, type IssueGroup } from "./group.js";
 import type { Finding, Run, Severity } from "./types.js";
 
@@ -40,6 +41,8 @@ export interface SiteSnapshot {
   agents?: string[];
   /** false when the sign-in failed in that test (its signed-in pages were not tested). */
   signedIn?: boolean;
+  /** Round 10: the version of the tool's checks that ran (corrections.ts). Older snapshots have none. */
+  checks?: number;
 }
 
 /**
@@ -208,6 +211,7 @@ export function snapshotOf(run: Pick<Run, "id" | "url" | "createdAt" | "product"
     ...(t.pages ? { pages: [...t.pages].slice(0, 2000) } : {}),
     ...(t.agents ? { agents: [...t.agents] } : {}),
     ...(run.result.signIn ? { signedIn: run.result.signIn.ok } : {}),
+    checks: run.result.checksVersion ?? CHECKS_VERSION,
   };
 }
 
@@ -227,7 +231,12 @@ export interface HistoryCompare {
   notFound: { id: string; key: string; title: string }[];
   /** Round 7: this test did not open the bug's page or run its check (a failed sign-in, a smaller test): never "Fixed". */
   notRetested: { id: string; key: string; title: string }[];
-  counts: { new: number; still: number; cameBack: number; fixed: number; notFound: number; notRetested: number; falseAlarms: number; unsure: number };
+  /**
+   * Round 10: gone because the tool's check was corrected since that test (a false alarm of an
+   * older version, corrections.ts): "Removed (false alarm)", never "Fixed".
+   */
+  corrected: { id: string; key: string; title: string; what: string }[];
+  counts: { new: number; still: number; cameBack: number; fixed: number; notFound: number; notRetested: number; falseAlarms: number; unsure: number; corrected: number };
   /** How many earlier tests of the site were compared. */
   runs: number;
   /** By the bug's grouping key: how many tests in a row (this one included) the bug has been open. */
@@ -257,10 +266,10 @@ function matches(cur: BugSnap, curUnique: Set<string>, earlier: BugSnap[]): BugS
  * was fixed that way, judged only against tests that opened its page. `tested` is what this test
  * looked at.
  */
-export function compareHistory(current: BugSnap[], earlier: SiteSnapshot[], hidden: Set<string> = new Set(), unsure: Set<string> = new Set(), tested?: Tested): HistoryCompare | null {
+export function compareHistory(current: BugSnap[], earlier: SiteSnapshot[], hidden: Set<string> = new Set(), unsure: Set<string> = new Set(), tested?: Tested, checks: number = CHECKS_VERSION): HistoryCompare | null {
   if (!earlier.length) return null;
   const cur = current.filter((b) => !hiddenBy(hidden, b));
-  const snaps = earlier.map((s) => ({ bugs: s.bugs.filter((b) => !hiddenBy(hidden, b)), tested: testedOfSnap(s) }));
+  const snaps = earlier.map((s) => ({ bugs: s.bugs.filter((b) => !hiddenBy(hidden, b)), tested: testedOfSnap(s), checks: s.checks }));
   // rule@template keys that belong to only one current bug, so the fallback match is never a guess.
   const owners = new Map<string, number>();
   for (const b of cur) for (const r of b.rules) owners.set(r, (owners.get(r) ?? 0) + 1);
@@ -294,6 +303,7 @@ export function compareHistory(current: BugSnap[], earlier: SiteSnapshot[], hidd
   const notFound: BugSnap[] = [];
   const notRetested: BugSnap[] = [];
   const notSure: BugSnap[] = [];
+  const corrected: (BugSnap & { what: string })[] = [];
   const done = new Set<string>();
   snaps.forEach((e, k) => {
     for (const b of e.bugs) {
@@ -304,7 +314,14 @@ export function compareHistory(current: BugSnap[], earlier: SiteSnapshot[], hidd
       // Clean tests between its newest sighting and this one, that looked again.
       const cleanBefore = snaps.slice(0, k).filter((x) => lookedAgain(x.tested, b)).length;
       if (cleanBefore >= FIXED_AFTER) continue; // fixed in an earlier test already
-      if (b.rules.some((r) => unsure.has(bareRuleKey(r)))) notSure.push(b);
+      // Still in this test's "Needs manual check": not settled either way.
+      if (b.rules.some((r) => unsure.has(bareRuleKey(r)))) {
+        notSure.push(b);
+        continue;
+      }
+      // Round 10: its check was corrected since that test, so it was a false alarm, not fixed.
+      const fix = correctionFor(b.rules, e.checks, checks);
+      if (fix) corrected.push({ ...b, what: fix.what });
       else if (!lookedAgain(tested, b)) notRetested.push(b);
       else if (cleanBefore + 1 >= FIXED_AFTER) fixed.push(b);
       else notFound.push(b);
@@ -313,7 +330,7 @@ export function compareHistory(current: BugSnap[], earlier: SiteSnapshot[], hidd
   const marked = new Map<string, BugSnap>();
   for (const b of [...current, ...earlier[0].bugs]) if (hiddenBy(hidden, b) && !marked.has(b.id)) marked.set(b.id, b);
   const falseAlarm = [...marked.values()].map(brief);
-  const counts = { new: 0, still: 0, cameBack: 0, fixed: fixed.length, notFound: notFound.length, notRetested: notRetested.length, falseAlarms: falseAlarm.length, unsure: notSure.length };
+  const counts = { new: 0, still: 0, cameBack: 0, fixed: fixed.length, notFound: notFound.length, notRetested: notRetested.length, falseAlarms: falseAlarm.length, unsure: notSure.length, corrected: corrected.length };
   for (const c of change.values()) c === "new" ? counts.new++ : c === "still" ? counts.still++ : counts.cameBack++;
-  return { change, fixed: fixed.map(brief), falseAlarm, unsure: notSure.map(brief), notFound: notFound.map(brief), notRetested: notRetested.map(brief), counts, runs: earlier.length, age };
+  return { change, fixed: fixed.map(brief), falseAlarm, unsure: notSure.map(brief), notFound: notFound.map(brief), notRetested: notRetested.map(brief), corrected: corrected.map((b) => ({ ...brief(b), what: b.what })), counts, runs: earlier.length, age };
 }

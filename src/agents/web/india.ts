@@ -56,6 +56,11 @@ export const DPDP_ITEMS: { id: string; what: string; sign: RegExp; severity: Sev
 ];
 
 /** Pure: which notice items a privacy policy's text is missing. */
+/** Whether a long notice opens with a short summary (at a glance, key points, in short). Pure, for tests. */
+export function hasSummary(text: string): boolean {
+  return /\b(summary|at a glance|key points|in short|in brief|tl;?dr|highlights|quick overview|short version)\b/i.test(text.split(/\s+/).slice(0, 600).join(" "));
+}
+
 export function missingDpdpItems(text: string): typeof DPDP_ITEMS {
   return DPDP_ITEMS.filter((i) => !i.sign.test(text));
 }
@@ -151,7 +156,15 @@ async function dpdpFindings({ browser, origin, pages, log }: SiteContext): Promi
       if (/\bgdpr\b/i.test(text) && !/\b(dpdp|digital personal data protection)\b/i.test(text)) {
         add("dpdp:notice-gdpr-only", "low", "Privacy notice is written for GDPR only", "It names the EU's GDPR but not India's DPDP Act 2023. Indian users have their own rights (nomination, the Data Protection Board) that the notice should name.", privacyUrl);
       }
-      if (text.split(/\s+/).length > 6000) add("dpdp:notice-too-long", "low", "Privacy notice is very long", "Rule 3 asks for a notice that is clear and can be understood on its own. Put a one-screen summary at the top with the purposes, withdrawal and contact.", privacyUrl, `${text.split(/\s+/).length} words`);
+      // Round 10 (Lucky: "Treat 'too long' as a readability issue"): a long notice is a readability
+      // note, and only when it has no short summary near the top.
+      const words = text.split(/\s+/).length;
+      if (words > 6000 && !hasSummary(text))
+        add("dpdp:notice-readability", "low", `Privacy notice is hard to read: ${words.toLocaleString("en-IN")} words with no short summary at the top`, "Readability: DPDP Rule 3 asks for a notice that can be understood on its own. A visitor will not read thousands of words, so put a one-screen summary at the top (what is collected and why, how to withdraw consent, whom to contact).", privacyUrl, `${words} words; no "summary", "at a glance" or "key points" section in the first 600 words (looked in ${privacyUrl})`, {
+          steps: [`Open the privacy notice: ${privacyUrl}`, "Look at the top of the page for a short summary", `There is none, and the notice is ${words.toLocaleString("en-IN")} words long`],
+          expected: "A one-screen summary at the top of the privacy notice, with links to the full sections.",
+          actual: `${words.toLocaleString("en-IN")} words with no short summary at the top.`,
+        });
     }
   }
   if (!offersIndianLanguage(home.text)) {
