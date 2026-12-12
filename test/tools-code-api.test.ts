@@ -280,6 +280,36 @@ describe("one problem found by several tools is one finding", () => {
   });
   after(async () => rm(dir, { recursive: true, force: true }));
 
+  it("uses a low-confidence hit only to confirm another tool's finding, in either order", async () => {
+    const { TOOLS } = await import("../src/tools/index.js");
+    const sqli = (extra: object) => ({ category: "security", severity: "high", rule: "x", title: "SQL injection (q)", detail: "Breaks the query.", pageUrl: "http://api/v1/search", key: "sqli:http://api/v1/search:q", ...extra });
+    const make = (id: string, findings: object[]) => ({ ...trivyTool, id, name: id, products: ["api" as const], ready: async () => null, run: async () => ({ findings }) });
+    const zapLike = make("zap-like", [sqli({ rule: "zap:40018", confirmOnly: true }), sqli({ rule: "zap:40018", key: "sqli:http://api/v1/other:id", pageUrl: "http://api/v1/other", confirmOnly: true })]);
+    const probe = make("probe-like", [sqli({ rule: "probe:sql-injection" })]);
+    TOOLS.push(zapLike, probe);
+    try {
+      for (const order of [["zap-like", "probe-like"], ["probe-like", "zap-like"]]) {
+        const merged = await runTools(result([], ["http://api/v1/search"], { security: 100 }), {
+          product: "api",
+          target: { url: "http://api/v1" },
+          choices: order.map((id) => ({ id })),
+          secrets: [],
+          artifactsDir: dir,
+          uploadsDir: dir,
+          workDir: dir,
+          signal: new AbortController().signal,
+          log: () => {},
+        });
+        // One finding, from the probe, that says the other tool agreed; the unmatched hit is dropped.
+        assert.deepEqual(merged.findings.map((f) => f.rule), ["probe:sql-injection"], order.join(" then "));
+        assert.match(merged.findings[0].detail, /Also found by zap-like\./);
+        assert.deepEqual(merged.tools!.find((t) => t.id === "zap-like")!.findings, 0);
+      }
+    } finally {
+      TOOLS.splice(TOOLS.indexOf(zapLike), 2);
+    }
+  });
+
   it("folds packages into the platform's finding or the first tool's, and API failures by endpoint", async () => {
     const { TOOLS } = await import("../src/tools/index.js");
     const pkg = (name: string, version: string) => packageFinding("requirements.txt", name, version, [{ id: "CVE-1", cve: "CVE-1", severity: "high", fixed: [] }], "x");

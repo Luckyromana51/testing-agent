@@ -166,6 +166,12 @@ export type ToolFinding = Omit<Finding, "id" | "agent"> & {
    * run reported the same key, this copy is folded into that finding.
    */
   key?: string;
+  /**
+   * A low-confidence hit kept only as a second opinion: it is never a finding on its own, but when
+   * another tool in the same run reports the same key, that finding says "Also found by" this tool
+   * (practice run: ZAP rated Juice Shop's search SQL injection "Low" confidence, GLV probes proved it).
+   */
+  confirmOnly?: boolean;
 };
 
 /** A picture a tool took (Safari on an iPhone, an app screen), shown in the report. */

@@ -55,12 +55,23 @@ const CONTRAST_JS = `(sels) => {
 // @axe-core/playwright pins its own playwright-core types; the runtime Page is compatible.
 type AxePage = ConstructorParameters<typeof AxeBuilder>[0]["page"];
 
+/** axe rules outside the WCAG tags that find real screen-reader barriers (all "minor" in axe). */
+export const EXTRA_AXE_RULES = ["empty-heading", "empty-table-header", "image-redundant-alt"];
+
 /** Runs axe-core against WCAG 2.x A and AA rules and turns each violation into a finding. */
 export async function accessibilityFindings(page: Page, url: string): Promise<Finding[]> {
   const results = await new AxeBuilder({ page: page as unknown as AxePage })
-    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
-    // Tap target size is checked at phone width instead, where it matters (see tapTargetFindings).
-    .disableRules(["target-size"])
+    .options({
+      runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] },
+      rules: {
+        // Tap target size is checked at phone width instead, where it matters (see tapTargetFindings).
+        "target-size": { enabled: false },
+        // GOV.UK accessibility audit run (12 December 2026): three barriers axe files under "best
+        // practice", so the WCAG tags alone never ran them. A screen reader announces an empty
+        // heading or table header as a blank, and reads an image's alt twice when it repeats its link.
+        ...Object.fromEntries(EXTRA_AXE_RULES.map((id) => [id, { enabled: true }])),
+      },
+    })
     .analyze();
 
   const out = results.violations.map((v) =>

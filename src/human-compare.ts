@@ -126,6 +126,9 @@ function pathOf(p: string): string {
   return (path.replace(/\/+$/, "") || "/").toLowerCase();
 }
 
+/** A bug's text without the web addresses and paths it quotes. */
+const withoutAddresses = (s: string) => s.replace(/https?:\/\/\S+|(?<![\w.])\/[^\s,;)]*/g, " ");
+
 function bugText(b: Bug): string {
   // The grouping key holds the rule (axe:image-alt, ui:text-cut-off...): its words help the match.
   return `${b.title} ${b.key.split("|")[0].replace(/[:_\-]/g, " ")} ${b.category} ${b.actual ?? ""}`;
@@ -185,8 +188,8 @@ function partOf(h: HumanBug, b: Bug): number | undefined {
 const CONCEPTS: { id: string; human: RegExp; tool: RegExp }[] = [
   { id: "alt-missing", human: /\b(images? (have|has) alt( text)?|without (any )?alt|no alt|missing alt|alt (text )?missing|without (a |any )?(real )?(text alternative|alternative text)|no (real )?(text alternative|alternative text)|has no alt)\b/i, tool: /\b(image alt|alternative text|img alt|role img alt|input image alt|area alt|without alt|no alt)\b/i },
   { id: "alt-quality", human: /\balt\b.*\b(too long|out of date|does not (match|explain)|instead of empty|file ?name|wrong)\b|\btext alternative\b.*\b(wrong|incorrect|inadequate)\b|\balt text does not\b/i, tool: /\balt text\b.*\b(too long|file ?name|placeholder|redundant|suspicious|says only)\b|\bimage redundant alt\b/i },
-  { id: "link-name", human: /\blinks?\b.*\b(no (name|text)|without (a )?(name|text)|empty alt|has no name|holds only an image|icon)\b/i, tool: /\blink name\b|\blinks must have discernible/i },
-  { id: "button-name", human: /\bbuttons?\b.*\b(no (name|text)|without (a )?name|no text)\b/i, tool: /\bbutton name\b|\bbuttons must have discernible/i },
+  { id: "link-name", human: /\blinks?\b.*\b(no (name|text)|without (a )?(name|text)|empty alt|has no name|holds only an image|icon|no alt(ernative text)?)\b|\b(blank|empty) link( text)?\b/i, tool: /\blink name\b|\blinks must have discernible/i },
+  { id: "button-name", human: /\bbuttons?\b.*\b(no (name|text)|without (a )?name|no text)\b|\bempty buttons?\b/i, tool: /\bbutton name\b|\bbuttons must have discernible/i },
   { id: "lang", human: /\b(lang|page language|language of the page|no language)\b/i, tool: /\b(html has lang|html lang|lang attribute|valid lang|page language)\b/i },
   { id: "contrast", human: /\b(contrast|faint|light gr[ae]y)\b/i, tool: /\bcontrast\b/i },
   { id: "label", human: /\b(label(s|led)?|accessible name|caption)\b/i, tool: /\b(labels?|select name|accessible name|input field name)\b/i },
@@ -197,7 +200,14 @@ const CONCEPTS: { id: string; human: RegExp; tool: RegExp }[] = [
   { id: "server-error", human: /\b(500|server error)\b/i, tool: /\b(500|server error|http 5\d\d)\b/i },
   { id: "broken-image", human: /\b(broken images?|images? (do not|don't|fail(s|ed)? to|does not) load|pictures? (do not|don't) load)\b/i, tool: /\b(pictures? do not load|images? do not load|broken images?|returned an error status)\b/i },
   { id: "js-error", human: /\b(javascript error|js error|console error|uncaught|exception|script error)\b/i, tool: /\b(uncaught|javascript error|console error|js errors?|page error)\b/i },
-  { id: "heading-order", human: /\bheadings?\b.*\b(skips?|order|levels?)\b/i, tool: /\b(heading order|heading levels|skipping \d+ heading levels)\b/i },
+  { id: "heading-order", human: /\bheadings?\b.*\b(skips?|order|levels?|hierarch\w*)\b/i, tool: /\b(heading order|heading levels|skipping \d+ heading levels)\b/i },
+  { id: "duplicate-id", human: /\bduplicate ids?\b|\bsame id\b/i, tool: /\bduplicate[ -]ids?\b/i },
+  { id: "list-structure", human: /\b(li|dt|dd|list item)\b.*\b(parent|contained|outside)\b|\bimproperly nested lists?\b/i, tool: /\b(<li> elements|<dt> and <dd>|listitem|dlitem|list items?)\b|\bmust only directly contain\b/i },
+  { id: "tabindex", human: /\btabindex\b/i, tool: /\btabindex\b/i },
+  { id: "frame-title", human: /\b(i?frames?)\b.*\b(title|name)\b/i, tool: /\bframe[- ]title\b|\bframes must have\b/i },
+  { id: "target-size", human: /\b(clickable|tap|touch|click) targets?\b|\binadequately.sized\b|\btargets? (are |is )?too small\b/i, tool: /\b(tap|touch|click) targets?\b|\btoo small to tap\b|\btarget size\b/i },
+  { id: "media-alternative", human: /\b(audio|video|multimedia|sound)\b.*\b(text alternative|transcript|captions?|subtitles?)\b/i, tool: /\b(transcripts?|captions?|subtitles?|audio description)\b/i },
+  { id: "h1", human: /\b(missing h1|no h1|h1 (is )?missing|without (an? )?h1|no (main|level.one) heading)\b/i, tool: /\b(page has heading one|page-has-heading-one|no <h1>|h1 missing|no h1|level-one heading|main heading)\b/i },
   { id: "heading-markup", human: /\bnot marked up as (a )?headings?\b|\bheadings? not marked up\b/i, tool: /\b(h1 missing|no <h1>|page has heading one|empty heading)\b/i },
   { id: "aria-role", human: /\baria role|\brole ["“]|misspelled aria/i, tool: /\baria roles?\b|for attribute "role"/i },
   { id: "page-title", human: /\b(same title|page title|titles? (does|do) not|title tag|<title>|document title)\b/i, tool: /\b(page title|document title|title element|same title|duplicate title|title tag|<title>)\b/i },
@@ -248,7 +258,10 @@ export function similarity(h: HumanBug, b: Bug): number {
     if (!b.pages.some((p) => pathOf(p) === want) && !linkedFrom(b).includes(want) && !addressesIn(b).includes(want)) return 0;
   }
   const text = bugText(b);
-  const [hw, bw] = [wordsOf(h.text), wordsOf(text)];
+  // GOV.UK audit run (12 December 2026): the words of the page addresses a bug lists ("Linked from
+  // /tests/content-identified-by-location.html") paired a 404 with "Content identified by location".
+  // Addresses decide the page above; only the bug's own words count here.
+  const [hw, bw] = [wordsOf(h.text), wordsOf(withoutAddresses(text))];
   const sharedWords = [...hw].filter((w) => bw.has(w)).length;
   const ratio = hw.size ? sharedWords / Math.min(hw.size, bw.size || 1) : 0;
   const hc = conceptsOf(h.text, "human");
@@ -261,8 +274,9 @@ export function similarity(h: HumanBug, b: Bug): number {
   const [ht, bt] = [topicsOf(h.text), topicsOf(text)];
   // "link" and "error" alone are too common to make two bugs the same.
   const sharedTopics = [...ht].filter((t) => bt.has(t) && t !== "link" && t !== "error").length;
-  // One broad topic and one shared word ("image") is not the same bug.
-  if (!(sharedTopics && sharedWords >= 2) && ratio < 0.5) return 0;
+  // One broad topic and one shared word ("image") is not the same bug, and neither is one shared
+  // word on its own ("Missing H1" and "No viewport meta tag ... missing").
+  if (!(sharedTopics && sharedWords >= 2) && (ratio < 0.5 || sharedWords < 2)) return 0;
   return sharedTopics * 2 + sharedWords + (h.page ? 1 : 0) + ratio;
 }
 

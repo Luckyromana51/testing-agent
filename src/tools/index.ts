@@ -458,6 +458,8 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
   const own = result.findings;
   const added: Finding[] = [];
   const byKey = new Map<string, Finding>();
+  // Second opinions waiting for a finding with the same key from a later tool (key -> tool names).
+  const seconds = new Map<string, string[]>();
   const stats: AgentStat[] = [];
   const tools: ToolStat[] = [];
   const secrets = input.secrets.filter((s) => s.length >= 6);
@@ -558,12 +560,20 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
           merged++;
           continue;
         }
+        if (f.confirmOnly) {
+          // Only ever a second opinion: folded into the same problem from another tool, or kept
+          // until a later tool reports it. Never a finding of its own.
+          if (!(f.key && fold({ ...f, sameAs: undefined }, own, byKey, tool.name)) && f.key) seconds.set(f.key, [...(seconds.get(f.key) ?? []), tool.name]);
+          merged++;
+          continue;
+        }
         if (fold(f, own, byKey, tool.name)) {
           merged++;
           continue;
         }
-        const { sameAs: _s, sameScope: _sc, sameText: _t, key, ...rest } = f;
+        const { sameAs: _s, sameScope: _sc, sameText: _t, key, confirmOnly: _c, ...rest } = f;
         const made = finding({ ...rest, agent: `tool.${tool.id}` });
+        for (const name of (key && seconds.get(key)) || []) made.detail += ` Also found by ${name}.`;
         added.push(made);
         if (key) byKey.set(key, made);
       }

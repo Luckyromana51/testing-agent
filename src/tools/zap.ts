@@ -232,10 +232,14 @@ const POLICY = "glv-attack";
 export function readZapActive(alerts: ZapAlert[]): ToolFinding[] {
   const groups = new Map<string, ZapAlert>();
   for (const a of alerts) {
-    if (!RISK[a.risk] || a.confidence === "Low" || a.confidence === "False Positive") continue;
+    if (!RISK[a.risk] || a.confidence === "False Positive") continue;
+    // A low-confidence guess is never a finding of its own; one with a cross-tool key is kept as a
+    // second opinion for the same problem from another tool (confirmOnly).
+    if (a.confidence === "Low" && !(ZAP_KEYS[a.pluginId] && a.param)) continue;
     const page = a.url.split(/[?#]/)[0];
     const key = `${a.pluginId}|${page}|${a.param ?? ""}`;
-    if (!groups.has(key)) groups.set(key, a);
+    const had = groups.get(key);
+    if (!had || (had.confidence === "Low" && a.confidence !== "Low")) groups.set(key, a);
   }
   return [...groups.values()].map((a) => {
     const page = a.url.split(/[?#]/)[0];
@@ -255,6 +259,7 @@ export function readZapActive(alerts: ZapAlert[]): ToolFinding[] {
       pageUrl: page,
       evidence: [a.method && a.url ? `${a.method} ${a.url}` : a.url, a.param ? `parameter: ${a.param}` : "", a.evidence ? `seen: ${a.evidence}` : ""].filter(Boolean).join("\n").slice(0, 1000),
       ...(kind && a.param ? { key: `${kind}:${page}:${a.param}` } : {}),
+      ...(a.confidence === "Low" ? { confirmOnly: true } : {}),
     };
   });
 }
@@ -389,10 +394,13 @@ async function activeScan(ctx: ToolContext): Promise<ToolOutput> {
     const slim = alerts.map(({ pluginId, name, risk, confidence, url, param, evidence, cweid, method }) => ({ pluginId, name, risk, confidence, url, param, evidence, cweid, method }));
     await writeFile(path.join(ctx.outDir, "tool-zap-active.json"), JSON.stringify(slim, null, 2));
     const findings = readZapActive(alerts);
+    const own = findings.filter((f) => !f.confirmOnly).length;
+    const seconds = findings.length - own;
     return {
       findings,
       summary: [
-        `${findings.length} problem${findings.length === 1 ? "" : "s"} rated low or worse`,
+        `${own} problem${own === 1 ? "" : "s"} rated low or worse`,
+        ...(seconds ? [`${seconds} low-confidence hit${seconds === 1 ? "" : "s"} used only to confirm the same problem from another tool`] : []),
         `Attack strength ${strength.toLowerCase()}, ${ZAP_ACTIVE_OFF.length} rules that call outside servers or exhaust memory switched off`,
       ],
       reports: [{ file: "tool-zap-active.json", label: "ZAP active scan alerts (JSON)" }],

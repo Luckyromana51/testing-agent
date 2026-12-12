@@ -145,6 +145,12 @@ describe("practice sites: in a browser", () => {
         return res.end(JSON.stringify({ config: { server: { port: 3000 }, application: { name: "Shop", domain: "shop.test", privacyContactEmail: "x@shop.test", secretKey: "abc" } } }));
       }
       if (u.pathname === "/admin-page") return html('<p>Shop</p><script>fetch("/rest/admin/application-configuration")</script>');
+      if (u.pathname === "/blanks")
+        return html(
+          bad
+            ? `<main><h1>Shop</h1><h2></h2><table><tr><th></th><th>Price</th></tr><tr><td>Tea</td><td>5</td></tr></table><a href="/home"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="Home"> Home</a></main>`
+            : `<main><h1>Shop</h1><h2>Prices</h2><table><tr><th>Item</th><th>Price</th></tr><tr><td>Tea</td><td>5</td></tr></table><a href="/home"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt=""> Home</a></main>`,
+        );
       if (u.pathname === "/contrast") return html(`<div style="position:absolute;top:0;left:0;width:100%;height:100%"></div><p id="faint" style="color:${bad ? "#cccccc" : "#333333"}">This text is ${bad ? "hard" : "easy"} to read.</p>`);
       if (u.pathname === "/chat") return html('<ul role="log"></ul><form id="send"><label for="m">Message</label><input id="m" type="text"><button type="submit">Send</button></form>');
       if (u.pathname === "/contact") return html('<form><label>Name <input name="name"></label><label>Email <input type="email" name="email"></label><label>Message <textarea name="message"></textarea></label><button type="submit">Send message</button></form>');
@@ -226,6 +232,23 @@ describe("practice sites: in a browser", () => {
       assert.match(bad!.detail, /#cccccc on #ffffff/);
       await page.goto(`${base}/contrast`);
       assert.ok(!(await accessibilityFindings(page, `${base}/contrast`)).some((f) => f.rule === "axe:color-contrast"));
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  it("reports an empty heading, an empty table header and alt text that repeats its link (GOV.UK audit)", async () => {
+    const ctx = await browser.newContext();
+    try {
+      const page = await ctx.newPage();
+      await page.goto(`${base}/blanks?bad=1`);
+      const rules = (await accessibilityFindings(page, `${base}/blanks?bad=1`)).map((f) => f.rule);
+      for (const r of ["axe:empty-heading", "axe:empty-table-header", "axe:image-redundant-alt"]) assert.ok(rules.includes(r), `${r} in ${rules.join(", ")}`);
+      // Only those three extra rules: no other best-practice rule (landmarks, heading order) comes along.
+      assert.ok(!rules.some((r) => r === "axe:region" || r === "axe:heading-order" || r === "axe:landmark-one-main"), rules.join(", "));
+      await page.goto(`${base}/blanks`);
+      const good = (await accessibilityFindings(page, `${base}/blanks`)).map((f) => f.rule);
+      assert.deepEqual(good.filter((r) => /empty-heading|empty-table-header|redundant-alt/.test(r)), []);
     } finally {
       await ctx.close();
     }
@@ -334,6 +357,31 @@ describe("practice sites: second scoring pass", () => {
     const link = { page: "/before/home.html", text: "link that holds only an image with empty alt text, the link has no name (morearrow.gif)" };
     assert.equal(similarity(link, bug({ key: "axe:image-alt|x", title: "Images must have alternative text", pages: ["http://h.test/before/home.html"] })), 0);
     assert.ok(similarity(link, bug({ key: "axe:link-name|x", title: "Links must have discernible text", pages: ["http://h.test/before/home.html"] })) > 2);
+  });
+
+  it("does not match on the words of the page addresses a bug quotes, or on one shared word (GOV.UK audit)", () => {
+    // The test pages are named after their barrier, so a 404 linked from one shared all its words.
+    const loc = { page: "/tests/content-content-identified-by-location.html", text: "Content identified by location" };
+    const dead = bug({ key: "page-error-status|x", title: "Page returned HTTP 404", pages: ["http://h.test/a.html"], actual: "Linked from /tests/content-content-identified-by-location.html (to /a.html)." });
+    assert.equal(similarity(loc, dead), 0);
+    const h1 = { page: "/example-pages/missing.html", text: "Missing H1" };
+    const on = ["http://h.test/example-pages/missing.html"];
+    assert.equal(similarity(h1, bug({ key: "seo:viewport-missing|x", title: "No viewport meta tag", category: "seo", pages: on, actual: "The viewport tag is missing" })), 0);
+    assert.ok(similarity(h1, bug({ key: "seo:h1-missing|x", title: "No <h1> heading", category: "seo", pages: on })) > 2);
+    // The same barriers in other words still match.
+    const pairs: [string, string, string][] = [
+      ["Empty button", "axe:button-name|x", "Buttons must have discernible text"],
+      ["Duplicate id", "html:duplicate-id|x", "1 duplicate id(s)"],
+      ["LI element with no parent", "axe:listitem|x", "<li> elements must be contained in a <ul> or <ol>"],
+      ["Improperly nested lists", "axe:list|x", "<ul> and <ol> must only directly contain <li>, <script> or <template> elements"],
+      ["Embedded audio file is missing text alternative", "a11y:audio-transcript|x", "Audio with no transcript"],
+      ["Blank link text", "axe:link-name|x", "Links must have discernible text"],
+      ["Tabindex greater than 0", "a11y:positive-tabindex|x", "Tab order is forced with tabindex above 0"],
+      ["iframe is missing a title attribute", "axe:frame-title|x", "Frames must have an accessible name"],
+      ["Inadequately-sized clickable targets found", "ui:tap-targets|x", "Buttons and links are too small to tap"],
+      ["Headings not structured in a hierarchical manner", "a11y:heading-skip|x", "Heading levels are skipped"],
+    ];
+    for (const [text, key, title] of pairs) assert.ok(similarity({ page: "/t.html", text }, bug({ key, title, pages: ["http://h.test/t.html"] })) > 2, text);
   });
 
   it('reports "won,t", "unsuccesful" and "Read More..." links', async () => {

@@ -116,8 +116,10 @@ describe("ZAP active scan", () => {
     assert.ok(!paths.some((p) => p.includes("/spider/") || p.includes("/ajaxSpider/")));
     assert.deepEqual(find("/JSON/ascan/action/scan/"), { url: "http://shop.test/", recurse: "true", inScopeOnly: "false", scanPolicyName: "glv-attack", method: "GET" });
 
-    // Only this scan's alerts, without the low-confidence one.
-    assert.deepEqual(out.findings.map((f) => f.rule).sort(), ["zap:40012", "zap:40018", "zap:90020"]);
+    // Only this scan's alerts; the low-confidence one only as a second opinion for another tool.
+    assert.deepEqual(out.findings.filter((f) => !f.confirmOnly).map((f) => f.rule).sort(), ["zap:40012", "zap:40018", "zap:90020"]);
+    assert.deepEqual(out.findings.filter((f) => f.confirmOnly).map((f) => f.key), ["xss:http://shop.test/about:x"]);
+    assert.ok(out.summary?.some((s) => /1 low-confidence hit used only to confirm/.test(s)));
     const xss = out.findings.find((f) => f.rule === "zap:40012")!;
     assert.equal(xss.key, "xss:http://shop.test/search:q");
     assert.equal(xss.pageUrl, "http://shop.test/search");
@@ -159,6 +161,15 @@ describe("ZAP active scan", () => {
 
   it("runs only with the client's permission", async () => {
     await assert.rejects(zapActiveTool.run(ctx({ permit: undefined })), /only with the client's permission/);
+  });
+
+  it("keeps a low-confidence hit only when another tool can name the same problem", () => {
+    const low = { pluginId: "40018", name: "SQL Injection", risk: "High", confidence: "Low", url: "http://x/rest/search?q=%27%28", param: "q" };
+    const [f] = readZapActive([low, { ...low, pluginId: "40026", name: "DOM XSS" }]);
+    assert.equal(f.key, "sqli:http://x/rest/search:q");
+    assert.equal(f.confirmOnly, true);
+    // A medium-confidence copy of the same alert wins over the low one.
+    assert.equal(readZapActive([low, { ...low, confidence: "Medium" }])[0].confirmOnly, undefined);
   });
 
   it("keeps one finding per rule, page and parameter", () => {
