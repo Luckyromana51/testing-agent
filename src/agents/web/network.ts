@@ -207,6 +207,32 @@ export function networkLog(responses: NetResponse[]) {
   }));
 }
 
+/** Live connections and analytics beacons are not the site's API: never attacked. */
+const NOT_API = /\/socket\.io\/|\/sockjs|\/signalr|\/hub\b|\/(collect|beacon|track|analytics|events?|log|telemetry)\b|\/cdn-cgi\//i;
+
+/** The site's own API calls with parameters (fetch / XHR to the same site), one per path and set of names, at most 30. */
+export function apiCallsOf(responses: NetResponse[], host: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const r of responses) {
+    if (r.type !== "fetch" && r.type !== "xhr") continue;
+    if (!/^https?:/.test(r.url) || !sameSite(r.url, host) || NOT_API.test(r.url)) continue;
+    let u: URL;
+    try {
+      u = new URL(r.url);
+    } catch {
+      continue;
+    }
+    if (![...u.searchParams.keys()].length) continue;
+    const key = `${u.origin}${u.pathname}?${[...u.searchParams.keys()].sort().join("&")}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(r.url);
+    if (out.length >= 30) break;
+  }
+  return out;
+}
+
 export const networkAgent: PageAgent = {
   id: "perf.network",
   name: "Network inspector",

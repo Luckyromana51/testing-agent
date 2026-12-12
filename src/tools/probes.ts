@@ -224,19 +224,27 @@ async function probeSql(t: ProbeTarget, http: ProbeHttp): Promise<Found | undefi
   const where = `${t.from === "form" ? "form field" : "parameter"} "${t.param}"`;
   const base = await http.get(withParam(t, t.value));
   const baseError = sqlError(base.body);
-  for (const q of ["'", '"']) {
+  // A quote alone, and a quote with a closing bracket: a value inside brackets, as in
+  // "WHERE (name LIKE '%x%')", can swallow a lone quote and stay valid SQL (practice run: Juice Shop's
+  // product search). The escaped form doubles the quote, which is a plain character again.
+  const breakers: [string, string, string][] = [
+    ["'", "''", "single quote"],
+    ['"', '""', "double quote"],
+    ["')", "'')", "quote and a closing bracket"],
+  ];
+  for (const [q, safeQ, what] of breakers) {
     const broken = await http.get(withParam(t, `${t.value}${q}`));
     const db = sqlError(broken.body);
     if (!db || baseError) continue;
     // The same quote, escaped: if the error goes away, the quote reached the query.
-    const escaped = await http.get(withParam(t, `${t.value}${q}${q}`));
+    const escaped = await http.get(withParam(t, `${t.value}${safeQ}`));
     if (sqlError(escaped.body)) continue;
     const line = broken.body.match(SQL_ERRORS.find(([n]) => n === db)![1])?.[0] ?? "";
     return {
       rule: "probe:sql-injection",
       severity: "high",
       title: `SQL injection: the ${where} breaks the database query`,
-      detail: `A ${q === "'" ? "single" : "double"} quote in the ${where} makes the ${db} database fail with a syntax error, and the same quote escaped does not: the value is pasted into the SQL query. An attacker can read or change the whole database (OWASP A03 Injection, CWE-89). Use parameterised queries (prepared statements) for every value, and do not show database errors to visitors.`,
+      detail: `A ${what} in the ${where} makes the ${db} database fail with a syntax error, and the same quote escaped does not: the value is pasted into the SQL query. An attacker can read or change the whole database (OWASP A03 Injection, CWE-89). Use parameterised queries (prepared statements) for every value, and do not show database errors to visitors.`,
       target: t,
       evidence: `${withParam(t, `${t.value}${q}`)} shows: ${line.slice(0, 160)}`,
       key: `sqli:${pathOf(t.url)}:${t.param}`,
@@ -380,6 +388,8 @@ export const probesTool: Tool = {
     // What to probe: parameters in the addresses, and the fields of GET forms on the pages.
     const all: ProbeTarget[] = [];
     for (const page of pages) all.push(...addressParams(page));
+    // A one-page app's parameters are in its own API calls (/rest/products/search?q=), not its pages.
+    for (const call of (ctx.apiUrls ?? []).filter((u) => /^https?:/.test(u) && safe(u))) all.push(...addressParams(call));
     for (const page of pages.slice(0, 30)) {
       try {
         const res = await http.get(page);

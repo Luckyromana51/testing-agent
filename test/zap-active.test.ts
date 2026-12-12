@@ -14,7 +14,8 @@ import { readZapActive, ZAP_ACTIVE_OFF, ZAP_EXCLUDE, zapActiveTool } from "../sr
 async function fakeZap() {
   const calls: { path: string; params: Record<string, string> }[] = [];
   let polls = 0;
-  const state = { refuseDisable: false };
+  // The rules this ZAP has (the beta rules 40046 and 40031 are not in every ZAP).
+  const state = { refuseDisable: false, rules: [...ZAP_ACTIVE_OFF, "40018", "40012"] };
   const alerts: Record<string, unknown> = {
     "11": { pluginId: "40018", name: "SQL Injection", risk: "High", confidence: "Medium", url: "http://shop.test/product?id=1+AND+1%3D1", param: "id", evidence: "", method: "GET", cweid: "89" },
     "12": { pluginId: "40012", name: "Cross Site Scripting (Reflected)", risk: "High", confidence: "Medium", url: "http://shop.test/search?q=%3Cscript%3E", param: "q", evidence: "<script>alert(1);</script>", method: "GET", cweid: "79" },
@@ -33,7 +34,10 @@ async function fakeZap() {
     switch (u.pathname) {
       case "/JSON/core/view/version/":
         return json({ version: "2.17.0" });
+      case "/JSON/ascan/view/scanners/":
+        return json({ scanners: state.rules.map((id) => ({ id, enabled: "true" })) });
       case "/JSON/ascan/action/disableScanners/":
+        if (params.ids.split(",").some((id) => !state.rules.includes(id))) return json({ code: "does_not_exist", message: "Does Not Exist" }, 400);
         return state.refuseDisable ? json({ code: "does_not_exist", message: "No scanner" }, 400) : json({ Result: "OK" });
       case "/JSON/ascan/action/scan/":
         return json({ scan: "7" });
@@ -120,6 +124,21 @@ describe("ZAP active scan", () => {
     assert.equal(out.findings.find((f) => f.rule === "zap:90020")!.key, undefined);
     const saved = JSON.parse(await readFile(path.join(dir, "tool-zap-active.json"), "utf8")) as unknown[];
     assert.equal(saved.length, 4);
+  });
+
+  it("switches off only the rules this ZAP has (practice run: ZAP 2.17 without the beta rules)", async () => {
+    zap.calls.length = 0;
+    const all = zap.state.rules;
+    zap.state.rules = all.filter((id) => id !== "40046" && id !== "40031");
+    try {
+      await zapActiveTool.run(ctx({ apiUrls: ["http://shop.test/api/items?q=a"] }));
+      assert.equal(zap.calls.find((c) => c.path === "/JSON/ascan/action/disableScanners/")?.params.ids, "40043,40044");
+      assert.ok(zap.calls.some((c) => c.path === "/JSON/ascan/action/scan/"), "the scan started");
+      // The site's own API call with a parameter is opened too, so ZAP attacks it.
+      assert.ok(zap.calls.some((c) => c.path === "/JSON/core/action/accessUrl/" && c.params.url === "http://shop.test/api/items?q=a"));
+    } finally {
+      zap.state.rules = all;
+    }
   });
 
   it("does not scan when ZAP will not switch the dangerous rules off", async () => {

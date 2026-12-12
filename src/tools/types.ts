@@ -100,6 +100,8 @@ export interface ToolContext {
   startUrl: string;
   /** The pages the platform's crawl opened (web), or the API's endpoint addresses. */
   urls: string[];
+  /** Web: the site's own API calls with parameters that those pages made (fetch / XHR, GET), within the permission for attack tools. */
+  apiUrls?: string[];
   /** Cookie header of the signed-in session, for tools that test signed-in pages. */
   cookie?: string;
   /** Round 7: the signed-in browser state (Playwright storageState), proven in this run. */

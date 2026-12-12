@@ -314,7 +314,8 @@ async function activeScan(ctx: ToolContext): Promise<ToolOutput> {
   signal.throwIfAborted();
   const minutes = Math.min(Number(ctx.options.minutes) || 20, ctx.permit!.maxMinutes);
   const strength = ["LOW", "MEDIUM", "HIGH"].includes(ctx.options.strength) ? ctx.options.strength : "MEDIUM";
-  const urls = [...new Set([ctx.startUrl, ...ctx.urls])].filter((u) => /^https?:/.test(u) && !new RegExp(ZAP_EXCLUDE, "i").test(u)).slice(0, MAX_URLS);
+  // The pages, then the site's own API calls with parameters (a one-page app keeps them there).
+  const urls = [...new Set([ctx.startUrl, ...ctx.urls, ...(ctx.apiUrls ?? [])])].filter((u) => /^https?:/.test(u) && !new RegExp(ZAP_EXCLUDE, "i").test(u)).slice(0, MAX_URLS);
   const origins = [...new Set(urls.map((u) => new URL(u).origin))];
   const rule = `glv-session-${Date.now()}`;
   await call("/JSON/core/action/newSession/", { overwrite: "true" }, signal);
@@ -330,8 +331,12 @@ async function activeScan(ctx: ToolContext): Promise<ToolOutput> {
     // GLV's scan policy: the chosen strength, medium alert threshold, and the outside-callback and memory rules off.
     await call("/JSON/ascan/action/removeScanPolicy/", { scanPolicyName: POLICY }).catch(() => {});
     await call("/JSON/ascan/action/addScanPolicy/", { scanPolicyName: POLICY, alertThreshold: "MEDIUM", attackStrength: strength }, signal);
-    // No catch: if ZAP will not switch these rules off, the scan must not start with them on.
-    await call("/JSON/ascan/action/disableScanners/", { ids: ZAP_ACTIVE_OFF.join(","), scanPolicyName: POLICY }, signal);
+    // No catch: if ZAP will not switch these rules off, the scan must not start with them on. A rule
+    // this ZAP does not have is off already: ZAP refuses the whole list ("Does Not Exist") if one is
+    // missing (practice run: ZAP 2.17 without the beta rules has no 40046 or 40031).
+    const { scanners } = await call<{ scanners?: { id: string }[] }>("/JSON/ascan/view/scanners/", { scanPolicyName: POLICY }, signal);
+    const off = Array.isArray(scanners) ? ZAP_ACTIVE_OFF.filter((id) => scanners.some((s) => s.id === id)) : ZAP_ACTIVE_OFF;
+    if (off.length) await call("/JSON/ascan/action/disableScanners/", { ids: off.join(","), scanPolicyName: POLICY }, signal);
     // Polite and bounded: two threads per host, a short pause between requests, and a time limit.
     await call("/JSON/ascan/action/setOptionThreadPerHost/", { Integer: "2" }, signal);
     await call("/JSON/ascan/action/setOptionDelayInMs/", { Integer: "100" }, signal);

@@ -10,6 +10,7 @@ import { keyboardAgent, screenReaderAgent } from "../src/agents/web/a11y.js";
 import { corsAgent } from "../src/agents/web/audit.js";
 import { spellingAgent } from "../src/agents/web/handbook-web.js";
 import { CONFIDENTIAL_RE, exposedFilesAgent, LISTING_RE, listingFiles, PRIVATE_FILE, robotsFolders } from "../src/agents/web/site.js";
+import { apiCallsOf } from "../src/agents/web/network.js";
 import { CHECKS_VERSION, correctionFor } from "../src/corrections.js";
 import { compareWithHuman, parseHumanList, similarity } from "../src/human-compare.js";
 import { isLocalCopy, localCopyNote } from "../src/infra-noise.js";
@@ -458,5 +459,45 @@ describe("practice sites: Juice Shop's sign-in, cookie banner and keyboard journ
       server.close();
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("practice sites: a one-page app's own API calls", () => {
+  it("keeps the site's own fetch and XHR calls with parameters, once per path and names", () => {
+    const r = (url: string, type = "fetch") => ({ url, type, status: 200, headers: {}, bytes: 10, redirected: false });
+    const calls = apiCallsOf(
+      [
+        r("http://127.0.0.1:3000/rest/products/search?q="),
+        r("http://127.0.0.1:3000/rest/products/search?q=apple"),
+        r("http://127.0.0.1:3000/api/Challenges/?name=Score%20Board", "xhr"),
+        r("http://127.0.0.1:3000/socket.io/?EIO=4&transport=polling", "xhr"),
+        r("http://127.0.0.1:3000/rest/languages"),
+        r("http://127.0.0.1:3000/main.js?v=2", "script"),
+        r("https://www.google-analytics.com/collect?v=1"),
+      ],
+      "127.0.0.1",
+    );
+    assert.deepEqual(calls, ["http://127.0.0.1:3000/rest/products/search?q=", "http://127.0.0.1:3000/api/Challenges/?name=Score%20Board"]);
+  });
+});
+
+describe("practice sites: the server lab script", () => {
+  const script = path.resolve("scripts/server-lab.sh");
+  it("parses, and refuses to run on any machine but the testing server", async () => {
+    const { spawnSync } = await import("node:child_process");
+    assert.equal(spawnSync("bash", ["-n", script]).status, 0);
+    const r = spawnSync("bash", [script, "juice"], { encoding: "utf8", env: { ...process.env, FORCE_HOST: "" } });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /not the testing server srv2189698/);
+  });
+  it("keeps its shared JavaScript free of single quotes, which would end the shell string", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const text = await readFile(script, "utf8");
+    const lib = text.split("JS_LIB='")[1]?.split("\n'\n")[0];
+    assert.ok(lib && lib.includes("async function score"));
+    assert.ok(!lib.includes("'"), "a single quote inside JS_LIB breaks the script");
+    // Juice Shop never gets a published port, and the unlock goes through the proof file.
+    assert.ok(!/docker run[^\n]*juice[^\n]*\s-p\s/.test(text));
+    assert.match(text, /\.well-known\/glv-testing\.txt/);
   });
 });

@@ -5,6 +5,7 @@ import path from "node:path";
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page, type Response } from "playwright";
 import { agentsFor, WEB_AGENTS } from "../agents/registry.js";
 import type { PageAgent, PageContext, SiteAgent, SiteState, WebAgent } from "../agents/types.js";
+import { apiCallsOf } from "../agents/web/network.js";
 import { listen } from "../agents/web/signals.js";
 import type { LiveSink } from "../live.js";
 import type { AgentStat, Box, CookieInfo, Finding, JourneyResult, PageResult, ScanOptions, ScanResult } from "../types.js";
@@ -519,6 +520,9 @@ async function scanPage(
     result.title = (await page.title()).slice(0, 200);
     const text = String(await page.evaluate("document.body ? document.body.innerText : ''").catch(() => ""));
     result.textKey = createHash("sha1").update(text.replace(/\s+/g, " ").trim().slice(0, 20_000)).digest("hex").slice(0, 16);
+    // The site's own API calls with parameters, for the attack tools (a one-page app keeps them there).
+    const calls = apiCallsOf(signals.responses, new URL(url).hostname);
+    if (calls.length) result.apiCalls = calls;
   } catch (err) {
     result.error = (err as Error).message.split("\n")[0];
     const blocked = /Download is starting/i.test(result.error) ? null : await blockedBy(page.context(), url);

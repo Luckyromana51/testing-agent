@@ -454,6 +454,7 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
     input.product === "api" && !input.target.url && apiBase && /^https?:\/\//.test(apiBase) ? { ...input.target, url: apiBase } : input.target;
   const startUrl = startOf(result, input.product, target);
   const urls = result.pages.map((p) => p.url).filter((u) => /^https?:/.test(u));
+  const apiUrls = [...new Set(result.pages.flatMap((p) => p.apiCalls ?? []))].filter((u) => /^https?:/.test(u));
   const own = result.findings;
   const added: Finding[] = [];
   const byKey = new Map<string, Finding>();
@@ -481,13 +482,15 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
     else {
       const options = Object.fromEntries((tool.options ?? []).map((o) => [o.id, choice.options?.[o.id] ?? o.default]));
       const notes: string[] = [];
-      let place = { startUrl, urls };
+      let place = { startUrl, urls, apiUrls };
       let permit: Awaited<ReturnType<typeof permitForTool>> | undefined;
       if (tool.safety === "permission") {
         permit = await permitForTool(tool, startUrl, urls, input);
         if (typeof permit === "string") untested = permit;
         else {
-          place = { startUrl: permit.startUrl, urls: permit.urls };
+          // The API calls go only to hosts the permission covers, like the pages.
+          const hosts = permit.ctx.hosts;
+          place = { startUrl: permit.startUrl, urls: permit.urls, apiUrls: apiUrls.filter((u) => hosts.includes(new URL(u).host.toLowerCase())) };
           stat.permit = permit.stat;
           // A permission narrowed since the tool was chosen: run within it, and say so.
           for (const [id, max, unit] of [[tool.limits?.users, permit.ctx.maxUsers, "users"], [tool.limits?.minutes, permit.ctx.maxMinutes, "minutes"]] as const) {
@@ -507,6 +510,7 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
             target,
             startUrl: place.startUrl,
             urls: place.urls,
+            ...(place.apiUrls.length ? { apiUrls: place.apiUrls } : {}),
             ...(input.cookie && tool.signedIn === "uses-login" ? { cookie: input.cookie } : {}),
             ...(input.storageState && tool.signedIn === "uses-login" ? { storageState: input.storageState } : {}),
             ...(input.login && tool.signedIn === "uses-login" ? { login: input.login } : {}),

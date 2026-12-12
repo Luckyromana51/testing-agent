@@ -137,6 +137,12 @@ export interface PageResult {
   tabletScreenshot?: string;
   /** More files about the page that agents saved (the screen reader view, the network log...). */
   files?: { label: string; file: string }[];
+  /**
+   * Practice run (Juice Shop): the site's own API calls with parameters that the page made while
+   * it loaded (fetch / XHR, GET, same site), such as /rest/products/search?q=. A one-page app keeps
+   * its parameters there, not in its page addresses, so the attack tools test these too.
+   */
+  apiCalls?: string[];
   /** The inspect screen's recording (page-N-inspect.json), with the page's HTML and HAR. */
   inspect?: { file: string; dom?: string; har: string };
   /** Compared with the project's approved pictures. */
