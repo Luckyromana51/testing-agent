@@ -29,7 +29,7 @@ body{font-family:system-ui,sans-serif;max-width:760px;margin:0 auto;padding:16px
 <main><h1>${title}</h1>${body}</main><script>${script}</script></body></html>`;
 
 const SAVE = `function save(r, name) {
-  if (!r.ok) return r.text().then(function () { throw new Error("Something went wrong on our server while making your file. Please try again."); });
+  if (!r.ok) return r.text().then(function (t) { var why = ""; try { why = JSON.parse(t).error || ""; } catch (e) {} throw new Error(why || "Something went wrong on our server while making your file. Please try again."); });
   return r.blob().then(function (b) {
     var dl = document.getElementById("dl");
     dl.href = URL.createObjectURL(b);
@@ -38,17 +38,27 @@ const SAVE = `function save(r, name) {
   });
 }`;
 
+/*
+ * Round 11 (B13): the good copies' drop zone takes the keyboard (Tab to it, Enter or Space opens the
+ * picker), as a real accessible tool does. The broken copy keeps the pattern the keyboard-only task
+ * found on the good copies at first: a hidden picker inside a label nobody can Tab to (planted bug).
+ */
+const KEYS = `document.querySelectorAll(".drop[tabindex]").forEach(function (d) { d.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); d.querySelector("input[type=file]").click(); } }); });`;
+const DROP = (input: string, keys: boolean) =>
+  `<label class="drop"${keys ? ' tabindex="0" role="button" aria-label="Select PDF files"' : ""}>Select PDF files or drop PDFs here<br><small>PDF · up to 25 MB each</small>${input}</label>`;
+
 const MERGE = (endpoint: string) =>
   PAGE(
     endpoint.includes("broken") ? "Merge PDF files" : "Merge PDF",
     `<p>Add 2–10 PDFs, up to 200 pages combined. Processing happens on our server.</p>
 <p><b>1 Choose your PDF</b> · <b>2 Set your options</b></p>
-<label class="drop">Select PDF files or drop PDFs here<br><small>PDF · up to 25 MB each</small><input id="files" type="file" accept="application/pdf" multiple hidden></label>
+${DROP('<input id="files" type="file" accept="application/pdf" multiple hidden>', !endpoint.includes("broken"))}
 <ul id="list"></ul>
 <p id="status" role="status" aria-live="polite">Add at least 2 PDFs to merge.</p>
 <button id="go" class="btn" disabled>Merge PDF</button>
 <div id="result" hidden><p>Your merged PDF is ready.</p><a id="dl" class="btn" href="#">Download</a></div>`,
     `${SAVE}
+${KEYS}
 var input = document.getElementById("files"), list = document.getElementById("list"), go = document.getElementById("go"), msg = document.getElementById("status");
 var files = [], busy = 0;
 function update() {
@@ -83,7 +93,7 @@ const REMOVE = PAGE(
   "Remove pages",
   `<p>Choose one file up to 25 MB. Your original stays unchanged.</p>
 <p><b>1 Choose your PDF</b> · <b>2 Set your options</b></p>
-<label class="drop">Select PDF files or drop PDFs here<br><small>PDF · up to 25 MB each</small><input id="file" type="file" accept="application/pdf" hidden></label>
+${DROP('<input id="file" type="file" accept="application/pdf" hidden>', true)}
 <div id="pages" class="thumbs"></div>
 <p><label>Or type page numbers to remove <input id="nums" placeholder="e.g. 2, 4-5"></label></p>
 <p id="hint" class="hint">Select at least one page</p>
@@ -92,6 +102,7 @@ const REMOVE = PAGE(
 <p id="status" role="status" aria-live="polite"></p>
 <div id="result" hidden><p>Your new PDF is ready.</p><a id="dl" class="btn" href="#">Download</a></div>`,
   `${SAVE}
+${KEYS}
 var input = document.getElementById("file"), box = document.getElementById("pages"), nums = document.getElementById("nums"), hint = document.getElementById("hint"), kept = document.getElementById("kept"), go = document.getElementById("go"), msg = document.getElementById("status");
 var file = null, count = 0, picked = {};
 function chosen() { return Object.keys(picked).filter(function (k) { return picked[k]; }).map(Number).sort(function (a, b) { return a - b; }); }
@@ -188,12 +199,15 @@ export function toolApi(path: string, req: IncomingMessage, res: ServerResponse)
   let size = 0;
   req.on("data", (c: Buffer) => {
     size += c.length;
-    if (size < 20_000_000) chunks.push(c);
+    if (size < 80_000_000) chunks.push(c);
   });
   req.on("end", () => {
     const got = parts(Buffer.concat(chunks), req.headers["content-type"] ?? "");
+    const fail = (why: string, code = 422) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify({ error: why }));
+    // Round 11 (B10): the page says "up to 25 MB each", and the server keeps to it.
+    const big = got.find((p) => p.filename !== undefined && p.data.length > 25_000_000);
+    if (size >= 80_000_000 || big) return fail(`${big?.filename ?? "A file"} is larger than 25 MB. Please choose a smaller file.`, 413);
     const pdfs = got.filter((p) => p.filename && p.data.subarray(0, 5).toString("latin1") === "%PDF-");
-    const fail = (why: string) => res.writeHead(422, { "content-type": "application/json" }).end(JSON.stringify({ error: why }));
     let pages: [number, number, number][];
     if (path.endsWith("/remove-pages")) {
       if (pdfs.length !== 1) return fail("Choose one PDF.");

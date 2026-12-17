@@ -1691,7 +1691,7 @@ async function download(page: Page, context: BrowserContext, target: string, exp
     }
     if (!got.download && !got.url && !got.bytes && !state.pressed) {
       // Round 8: like a person, wait until the files are read and do what the page asks first.
-      const ready = state.uploaded ? await getReady(page, { maxMs: 45_000, sub: state.sub, after: `${state.uploaded} file(s) were added` }) : await mainButton(page).then((m) => (m ? (m.disabled ? Promise.reject(new Error(`The "${m.text}" button is disabled (not enabled until a file is chosen)`)) : { kind: "button" as const, text: m.text }) : { kind: "auto" as const }));
+      const ready = state.uploaded ? await getReady(page, { maxMs: 45_000, sub: state.sub, after: `${state.uploaded} file(s) were added`, stopOnError: tc.kind === "upload-edge" || tc.kind === "upload-wrong-type" }) : await mainButton(page).then((m) => (m ? (m.disabled ? Promise.reject(new Error(`The "${m.text}" button is disabled (not enabled until a file is chosen)`)) : { kind: "button" as const, text: m.text }) : { kind: "auto" as const }));
       if (ready.kind === "button") {
         state.pressed = ready.text;
         // The press is its own step, so the steps read in order: press, wait for the result, save it.

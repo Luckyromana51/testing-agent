@@ -66,6 +66,8 @@ export const PLANTED: Planted[] = [
   { page: "/csp-inline", name: "Inline script blocked by the site's own Content-Security-Policy", expect: /^csp-violation$/ },
   // Round 8 (Lucky: "Upload → Operation → Download → Check output"): a merge tool that drops a file.
   { page: "/tools/broken-merge", name: "Merge tool leaves out one of the 3 files (4 pages instead of 6)", expect: /^ai-tester:upload-convert$/ },
+  // Round 11 (B13): a hidden file picker inside a label that Tab never reaches.
+  { page: "/tools/broken-merge", name: "File picker cannot be reached with the keyboard", expect: /^ai-tester:tool-keyboard$/ },
   // Round 8 (Lucky: business-logic tests for shops): a cart that takes any coupon code.
   { page: "/shop/widget", name: "Cart accepts a made-up coupon code and takes 10% off", expect: /^ai-tester:cart-coupon$/ },
   // Round 9 (Lucky): values that look like code output (a whole price that says "₹NaN").

@@ -679,6 +679,24 @@ describe("round 11 B9, B12, B13: verdicts", () => {
     assert.equal(refused.severity, "medium");
   });
 
+  it("reads the page's words, not our file names: \"glv-damaged.pdf: 1 pages\" is not a refusal", async () => {
+    const { saysFailed } = await import("../src/tester/tool-steps.js");
+    assert.equal(saysFailed("glv-damaged.pdf: 1 pages. Click the pages to remove."), false);
+    assert.equal(saysFailed("Reading glv-password-protected.pdf…"), false);
+    assert.equal(saysFailed("This PDF is damaged and cannot be opened."), true);
+    assert.equal(saysFailed("big.pdf is larger than 25 MB. Please choose a smaller file."), true);
+    const v = edgeVerdict(edgeCase("damaged", "refuse"), w4data({ messages: ["glv-damaged.pdf: 1 pages. Click the pages to remove."] }), failed('The "Remove pages" button stayed disabled for 45 s'), [], []);
+    assert.equal(v.status, "blocked");
+  });
+
+  it("a merge tool that drops the wrong file and asks for more did refuse it", () => {
+    const tc: TestCase = { id: "w", kind: "upload-wrong-type", title: "t", why: "", url: "https://t.test/", steps: [], expected: "", severity: "medium", by: "rules" };
+    const ran = [{ n: 1, text: "Upload", ok: true, ms: 1 }, { n: 2, text: "Press Merge PDF", ok: true, ms: 1 }];
+    assert.equal(w4judge(tc, w4data({ steps: ran, messages: ["Add at least 2 PDFs to merge."] })).status, "passed");
+    assert.equal(w4judge(tc, w4data({ steps: ran, messages: ["The step at least worked"] })).status, "failed");
+    assert.equal(w4judge(tc, w4data({ steps: [{ n: 1, text: "Press", ok: false, ms: 1, error: 'The page said: "This file could not be read as a PDF."' }] })).status, "passed");
+  });
+
   it("a greyed-out button with no message after a damaged file is for a person, never a bug", () => {
     const v = edgeVerdict(edgeCase("damaged", "refuse"), w4data(), failed('The "Compress" button stayed disabled for 45 s'), [], []);
     assert.equal(v.status, "blocked");

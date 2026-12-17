@@ -131,7 +131,19 @@ const BUSY_JS = `(function () {
 })()`;
 
 /** Words a page uses when the job failed. */
-export const FAILED_WORDS = /went wrong|error|failed|could not|couldn't|unable|try again|problem|not supported|invalid|too (large|big)|exceed|timed? ?out|not (a )?valid|\bonly\b.{0,30}\b(are |is )?(allowed|accepted|supported)\b|(file|it) is empty|empty file|damaged|corrupt|password[- ]protected|is encrypted|too many files/i;
+export const FAILED_WORDS = /went wrong|error|failed|could not|couldn't|unable|try again|problem|not supported|invalid|too (large|big)|exceed|timed? ?out|not (a )?valid|\bonly\b.{0,30}\b(are |is )?(allowed|accepted|supported)\b|(file|it) is empty|empty file|damaged|corrupt|password[- ]protected|is encrypted|too many files|larger than|smaller file/i;
+/** File names in a message ("glv-damaged.pdf: 1 pages") are not the page's words about the file. */
+const FILE_NAMES = /[^\s"'“”(]+\.(pdf|png|jpe?g|webp|gif|heic|svg|docx?|xlsx?|pptx?|odt|rtf|zip|txt|csv)\b/gi;
+export const withoutFileNames = (m: string) => m.replace(FILE_NAMES, "a file");
+/** Round 11: a message that says the work failed, read without the file names in it. */
+export const saysFailed = (m: string) => FAILED_WORDS.test(withoutFileNames(m));
+/**
+ * Round 11: the page's own alert boxes (role="alert", aria-live="assertive"). A new alert after the
+ * press that is not a "ready" or "done" line is the page's answer, whatever its words ("Add at least
+ * 2 PDFs to merge"), so the wait does not run on for 90 s.
+ */
+const ALERTS_JS = `Array.from(document.querySelectorAll("[role=alert], [aria-live=assertive]")).filter(function (e) { var r = e.getBoundingClientRect(); return r.width > 1 && r.height > 1; }).map(function (e) { return (e.innerText || "").replace(/\\s+/g, " ").trim(); }).filter(function (t) { return t && t.length < 300; })`;
+const GOOD_NEWS = /ready|done|success|complete|download|saved|converted|merged|finished|thank/i;
 /** Hints that ask for a page to be chosen ("Select at least one page", "Click the pages to remove"). */
 export const PICK_HINT = /\b(select|choose|pick|click|tap|mark)\b[^.\n]{0,30}\bpages?\b|\bpages? to (remove|delete|extract|keep|rotate)\b/i;
 /** Hints that ask for more files ("Add at least 2 PDFs"). */
@@ -217,8 +229,12 @@ export type Ready = { kind: "button"; text: string } | { kind: "auto" };
  * did as its own step, with a picture. Throws "Could not test" with what the page said when the
  * button stays greyed out: that is the test's limit, not the site's bug.
  */
-export async function getReady(page: Page, o: { maxMs: number; sub?: (text: string) => Promise<void>; after: string }): Promise<Ready> {
+export async function getReady(page: Page, o: { maxMs: number; sub?: (text: string) => Promise<void>; after: string; stopOnError?: boolean }): Promise<Ready> {
   const t0 = Date.now();
+  // Round 11: with an awkward or wrong file, the page's own error line ("This file could not be read
+  // as a PDF") is its answer; once it has stayed for a moment, the wait ends instead of running 45 s.
+  let errorSeen = "";
+  let errorAt = 0;
   let picked = false;
   let ticked = false;
   let said: string[] = [];
@@ -255,6 +271,15 @@ export async function getReady(page: Page, o: { maxMs: number; sub?: (text: stri
         ticked = true;
         await b.check({ timeout: 5000, force: true }).catch(() => {});
         await o.sub?.(`Tick "${label.slice(0, 80)}" (the page asks for it before the button turns on)`);
+      }
+    }
+    if (o.stopOnError && last?.disabled) {
+      const err = (await messagesNow(page)).find(saysFailed) ?? "";
+      if (err && err === errorSeen) {
+        if (Date.now() - errorAt > 1400) throw new Error(`The page said: "${err.slice(0, 200)}"`);
+      } else {
+        errorSeen = err;
+        errorAt = Date.now();
       }
     }
     if (Date.now() - t0 > o.maxMs) break;
@@ -312,6 +337,7 @@ export async function pressAndWait(
   };
   await page.evaluate(PRE_JS).catch(() => {});
   const before = new Set(await messagesNow(page));
+  const alertsBefore = new Set((await page.evaluate(ALERTS_JS).catch(() => [])) as string[]);
   // Round 11: a crash (a page error, or the site's own server failing with 5xx) after the press, and
   // then nothing for 15 s, ends the wait: the tool has broken, and 90 s more shows nothing new.
   let brokeAt = 0;
@@ -371,7 +397,8 @@ export async function pressAndWait(
         void dlEvent;
         return again.got ?? box.got ?? {};
       }
-      const err = now.find((m) => FAILED_WORDS.test(m));
+      const alerts = ((await page.evaluate(ALERTS_JS).catch(() => [])) as string[]).filter((t) => !alertsBefore.has(t) && !GOOD_NEWS.test(t));
+      const err = now.find(saysFailed) ?? alerts[0];
       if (err) {
         errorAt ||= Date.now();
         if (Date.now() - errorAt > 1500) throw new Error(`The page said: "${err.slice(0, 200)}"`);

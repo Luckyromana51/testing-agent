@@ -5,7 +5,7 @@ import { TEST_COLOURS, type FileSet } from "./testfiles.js";
 import { acceptVerdict, messageOf, sendGate, validationVerdict, type FormState } from "./forms.js";
 import type { Action, CaseKind, Component, OutputExpectation, PageInfo, SiteMap, StepRecord, TestCase } from "./types.js";
 import { timingLine, TOO_SLOW_TOOL_MS } from "./tool-coverage.js";
-import { FAILED_WORDS } from "./tool-steps.js";
+import { saysFailed, withoutFileNames } from "./tool-steps.js";
 
 /*
  * Plan (rules): the test cases a human tester would write from what the explorer found. A page
@@ -736,7 +736,9 @@ export function edgeVerdict(tc: TestCase, d: RunData, failedStep: StepRecord | u
   const want = tc.edge?.want ?? "either";
   const what = tc.edge?.label ?? "The awkward file";
   const err = failedStep?.error ?? "";
-  const pageSaid = /The page said: "([^"]+)"/.exec(err)?.[1] ?? d.messages.find((m) => FAILED_WORDS.test(m) || REFUSE.test(m));
+  // The page's own refusal: the wait's "The page said" (an error line or alert after the press), or a
+  // message that reads as one once our file names are taken out ("glv-damaged.pdf: 1 pages" is not).
+  const pageSaid = /The page said: "([^"]+)"/.exec(err)?.[1] ?? d.messages.find((m) => saysFailed(m) || REFUSE.test(withoutFileNames(m)));
   const server = d.failedRequests.find((r) => /^5\d\d/.test(r) && !/\.(js|css|png|jpe?g|gif|svg|woff2?)(\?|$)/i.test(r));
   const took = d.timing ? ` ${timingLine(d.timing.ms, d.timing.inBytes, d.timing.outBytes)}` : "";
   if (!d.outputs.length && d.pageErrors.length && !pageSaid) return { status: "failed", actual: `${what}: the page broke with a JavaScript error instead of a message: ${d.pageErrors[0]}`, severity: "medium" };
@@ -1005,6 +1007,13 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       if (crashed) return { status: "failed", actual: `The page broke with a JavaScript error instead of a message: ${d.pageErrors[0]}`, severity: "medium" };
       if (has(d.messages, REFUSE)) return { status: "passed", actual: `The tool refused it: "${d.messages.find((m) => REFUSE.test(m))}".` };
       if (failedStep && /not find "@action"/.test(failedStep.error ?? "")) return { status: "passed", actual: "The tool did not offer to convert the wrong file." };
+      // Round 11: the wait ended on the page's own error line or alert ("Add at least 2 PDFs to merge").
+      const refusedWith = /The page said: "([^"]+)"/.exec(failedStep?.error ?? "")?.[1];
+      if (refusedWith) return { status: "passed", actual: `The tool refused it: "${refusedWith}".` };
+      // A multi-file tool that drops the wrong file and then asks for more ("Add at least 2 PDFs to
+      // merge") did not take it: it counted only the good file.
+      const askedMore = d.messages.find((m) => /\b(add|choose|select|upload)\b.{0,12}\bat least\b/i.test(withoutFileNames(m)));
+      if (askedMore) return { status: "passed", actual: `The tool did not take the wrong file and said: "${askedMore}".` };
       // Round 8: the button stayed off after the wrong file, but no message said why.
       if (failedStep && /stayed disabled/i.test(failedStep.error ?? "")) return { status: "blocked", actual: `Needs manual check: after the wrong file was added, the tool's button stayed greyed out (so nothing broken came back), but no message told the visitor the file is wrong.${failedStep.error?.includes("the page said") ? ` ${failedStep.error.slice(failedStep.error.indexOf("the page said")).replace(/^./, (c) => c.toUpperCase())}.` : ""}` };
       return { status: "failed", actual: "Nothing happened and no message explained why: a real user would be stuck.", severity: "low" };
