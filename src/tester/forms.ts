@@ -1,4 +1,5 @@
 import type { Locator, Page } from "playwright";
+import { TRAP_JS } from "../agents/web/traps.js";
 
 /*
  * Round 10 (Lucky: "Form tests are still invalid. The tool never chooses the required Budget
@@ -89,10 +90,13 @@ export interface FillReport {
   changed: { label: string; kind: FormFieldKind; said: string }[];
   /** Practice-site run (Sauce Demo checkout): typing in one field changed another. One line each. */
   crosstalk?: string[];
+  /** Round 11 (C3): fields that lost what was typed, and were typed again key by key. One line each. */
+  retyped?: string[];
 }
 
 /** Reads the form (and marks it data-glv-form, its fields data-glv-f). Argument: a selector for the form or something in it. */
 export const FORM_JS = `(function (sel) {
+  var isTrap = ${TRAP_JS};
   function shown(el) { if (!el) return false; var r = el.getBoundingClientRect(); var s = getComputedStyle(el); return r.width > 1 && r.height > 1 && s.visibility !== "hidden" && s.display !== "none" && Number(s.opacity) > 0.05; }
   function clean(t) { return String(t || "").replace(/\\s+/g, " ").trim(); }
   function errorish(el) { return /error|invalid|danger|warning|alert/i.test((el.className && el.className.baseVal !== undefined ? el.className.baseVal : el.className) || "") || el.getAttribute("role") === "alert"; }
@@ -132,6 +136,9 @@ export const FORM_JS = `(function (sel) {
     var box = el.getBoundingClientRect();
     var trapWords = [el.name, el.id, el.className, el.getAttribute("aria-label"), el.getAttribute("placeholder"), label].join(" ");
     if (!el.required && (box.right + scrollX <= 0 || box.bottom + scrollY <= 0 || /(^|[\s_-])(hp|honeypot|honey)([\s_-]|$)|leave (this )?(field )?(empty|blank)|do not fill|don.t fill|bot[\s_-]?(field|trap|check)/i.test(trapWords))) vis = false;
+    // Round 11 (Lucky C2): aria-hidden on the field or its box, a honeypot class on its label or
+    // wrapper, off-screen, display:none, tabindex="-1".
+    if (isTrap(el)) vis = false;
     // The site's own words: the message the field points to, or the red text next to it.
     var own = [];
     var ids = ((el.getAttribute("aria-errormessage") || "") + " " + (el.getAttribute("aria-describedby") || "")).split(/\\s+/).filter(Boolean);
@@ -427,6 +434,12 @@ export async function fillForm(page: Page, scope: string | undefined, o: { email
   await page.keyboard.press("Tab").catch(() => {});
   await page.waitForTimeout(300);
   state = (await page.evaluate(`${FORM_JS}(${JSON.stringify(scope ?? "")})`).catch(() => undefined)) as FormState | undefined;
+  // Round 11 (Lucky C3: send tests stopped at "Please fill out this field"): read each value back,
+  // type again key by key where it did not stay, fill the list behind a custom dropdown, and open
+  // custom dropdowns that still show "Select…". Then the form is read once more.
+  if (state && (await finishFields(page, form, state, typed, report))) {
+    state = (await page.evaluate(`${FORM_JS}(${JSON.stringify(scope ?? "")})`).catch(() => undefined)) as FormState | undefined;
+  }
   for (const f of state?.fields ?? []) {
     if (!f.shown || f.disabled || targetOf(f) !== undefined) continue;
     const kind = fieldKind(f);
@@ -450,6 +463,88 @@ export async function fillForm(page: Page, scope: string | undefined, o: { email
   return { form, report };
 }
 
+/** Words a custom dropdown shows before anything is chosen. */
+const PLACEHOLDER_CHOICE = /^\s*(-+|choose|select|pick|please|none selected|nothing selected)\b/i;
+
+/**
+ * Round 11 (Lucky C3): after the first fill, the fields a person would still have to fix by hand.
+ *  1. Read-back: a text field that no longer holds what was typed (a site that only listens to real
+ *     key presses) is typed again, key by key.
+ *  2. A required list hidden behind a custom dropdown (select2, Choices.js, a theme's own) gets its
+ *     first real choice, as picking it in the dropdown would.
+ *  3. A custom dropdown (role=combobox, aria-haspopup=listbox) that still shows "Select…" or is
+ *     marked required is opened and its first real option is picked.
+ * True when anything was changed (the caller reads the form again).
+ */
+async function finishFields(page: Page, form: Locator, state: FormState, typed: Map<number, { label: string; value: string }>, report: FillReport): Promise<boolean> {
+  let changed = false;
+  for (const f of state.fields) {
+    const mine = typed.get(f.i);
+    if (!mine?.value || f.value || !f.shown || f.disabled) continue;
+    const loc = form.locator(`[data-glv-f="${f.i}"]`).first();
+    // A search box inside a custom dropdown empties itself on purpose: not a field that lost its value.
+    if ((await loc.getAttribute("role").catch(() => null)) === "combobox") continue;
+    await loc.click({ timeout: 3000 }).catch(() => {});
+    await loc.fill("", { timeout: 3000 }).catch(() => {});
+    await loc.pressSequentially(mine.value, { delay: 12, timeout: 20_000 }).catch(() => {});
+    const now = await loc.inputValue({ timeout: 2000 }).catch(() => "");
+    (report.retyped ??= []).push(`${mine.label}: ${now ? "typed again key by key (the first fill did not stay)" : "stays empty even when typed key by key"}`);
+    changed = true;
+  }
+  for (const f of state.fields) {
+    if (f.shown || f.disabled || !f.required || fieldKind(f) !== "select" || (f.value && f.valid)) continue;
+    const pick = firstChoice(f.options);
+    if (!pick) continue;
+    const ok = await form
+      .locator(`[data-glv-f="${f.i}"]`)
+      .first()
+      .evaluate((el, v) => {
+        const s = el as HTMLSelectElement;
+        s.value = v;
+        s.dispatchEvent(new Event("input", { bubbles: true }));
+        s.dispatchEvent(new Event("change", { bubbles: true }));
+        const jq = (window as unknown as { jQuery?: (e: Element) => { trigger(n: string): void } }).jQuery;
+        if (jq) jq(s).trigger("change");
+        return s.value === v;
+      }, pick.value)
+      .catch(() => false);
+    if (ok) {
+      report.filled.push({ label: f.label, kind: "select", said: `"${pick.label}" chosen (the list behind the custom dropdown)` });
+      changed = true;
+    }
+  }
+  const combos = form.locator('[role=combobox]:not(select), [aria-haspopup=listbox]:not(select)').filter({ visible: true });
+  const n = Math.min(await combos.count().catch(() => 0), 6);
+  for (let k = 0; k < n; k++) {
+    const c = combos.nth(k);
+    const text = ((await c.innerText({ timeout: 1000 }).catch(() => "")) || (await c.inputValue({ timeout: 500 }).catch(() => "")) || (await c.getAttribute("placeholder").catch(() => "")) || "").trim();
+    const required = (await c.getAttribute("aria-required").catch(() => null)) === "true";
+    if (!(required && !text) && !PLACEHOLDER_CHOICE.test(text)) continue;
+    // A search-as-you-type box (an address finder) is not a list to pick from.
+    if ((await c.getAttribute("aria-autocomplete").catch(() => null)) === "both") continue;
+    await c.click({ timeout: 3000 }).catch(() => {});
+    await page.waitForTimeout(300);
+    const options = page.locator("[role=option]:not([aria-disabled=true])").filter({ visible: true });
+    const count = Math.min(await options.count().catch(() => 0), 30);
+    let chose = "";
+    for (let i = 0; i < count; i++) {
+      const o = options.nth(i);
+      const label = (await o.innerText({ timeout: 1000 }).catch(() => "")).trim();
+      if (!label || PLACEHOLDER_CHOICE.test(label)) continue;
+      await o.click({ timeout: 3000 }).catch(() => {});
+      chose = label;
+      break;
+    }
+    if (!chose) await page.keyboard.press("Escape").catch(() => {});
+    else {
+      const name = (await c.getAttribute("aria-label").catch(() => null)) ?? (text || "dropdown");
+      report.filled.push({ label: name, kind: "select", said: `"${chose.slice(0, 40)}" chosen (custom dropdown)` });
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 /** One line for the step: what was filled. Pure. */
 export function fillNote(r: FillReport): string {
   const parts = r.filled.map((x) => (x.kind === "checkbox" || x.kind === "select" ? `${x.label} (${x.said})` : `${KIND_WORDS[x.kind] === "text" ? x.label : KIND_WORDS[x.kind]} ${x.said}`));
@@ -457,6 +552,7 @@ export function fillNote(r: FillReport): string {
   return [
     parts.length ? `filled ${parts.length} field${parts.length === 1 ? "" : "s"} with valid test data (${parts.join(", ")})` : "",
     changed.length ? `changed on purpose: ${changed.join(", ")}` : "",
+    r.retyped?.length ? `read back: ${r.retyped.join(", ")}` : "",
     r.unfilled.length ? `could not fill: ${r.unfilled.map((u) => `${u.label} (${u.why})`).join(", ")}` : "",
   ]
     .filter(Boolean)

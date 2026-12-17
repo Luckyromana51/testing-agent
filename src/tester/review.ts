@@ -49,6 +49,7 @@ const FACTS_JS = `(function () {
     h1: h1 ? (h1.innerText || "").trim().slice(0, 120) : "",
     internalLinks: internal,
     sideScroll: document.documentElement.scrollWidth > window.innerWidth + 4,
+    password: Boolean(document.querySelector("input[type=password]")),
   };
 })()`;
 
@@ -58,6 +59,8 @@ interface Facts {
   reviews: boolean;
   policies: boolean;
   brokenImages: number;
+  /** Round 11: the page has a password box (a sign-in screen). */
+  password?: boolean;
   h1: string;
   internalLinks: number;
   sideScroll: boolean;
@@ -106,7 +109,10 @@ export async function reviewPages(browser: Browser, brain: Brain, pages: PageInf
         if (phoneFacts.sideScroll) rules.issues.push({ title: "On a phone the page scrolls sideways", severity: "medium", why: "Phone visitors see a cut-off page.", fix: "Find the element wider than the screen (often a table, image or long word) and limit its width." });
         if (!facts.h1) rules.issues.push({ title: "No main heading saying what the page is", severity: "low", why: "Visitors and search engines cannot tell the page's purpose at a glance.", fix: "Add one clear H1 that says what the page offers." });
         if (!cta && ["home", "tool", "product", "pricing"].includes(p.kind)) rules.issues.push({ title: "No clear main button", severity: "low", why: "Visitors are not told what to do next.", fix: "Add one prominent button for the main action, high on the page." });
-        if (facts.internalLinks === 0) rules.issues.push({ title: "Dead end: no links to the rest of the site", severity: "medium", why: "Visitors who land here cannot go anywhere else.", fix: "Add the site menu and a link back to the home page." });
+        // Round 11 (Lucky A12: "'Dead end: no links' on a login screen is not a bug"): sign-in, sign-up
+        // and password screens have no menu on purpose.
+        const authScreen = ["login", "signup", "forgot-password", "account"].includes(p.kind) || facts.password;
+        if (facts.internalLinks === 0 && !authScreen) rules.issues.push({ title: "Dead end: no links to the rest of the site", severity: "medium", why: "Visitors who land here cannot go anywhere else.", fix: "Add the site menu and a link back to the home page." });
         const ai = await tryAsk(
           brain,
           Review,
@@ -127,7 +133,7 @@ export async function reviewPages(browser: Browser, brain: Brain, pages: PageInf
             navClear: ai.navClear,
             firstImpression: ai.firstImpression,
             // The rules' measured problems stay; the AI adds what only an eye sees.
-            issues: [...rules.issues, ...ai.issues.slice(0, 5).filter((x) => !rules.issues.some((r) => r.title.toLowerCase() === x.title.toLowerCase()))],
+            issues: [...rules.issues, ...ai.issues.slice(0, 5).filter((x) => !rules.issues.some((r) => r.title.toLowerCase() === x.title.toLowerCase()) && !(authScreen && /dead end|no (other )?links|nowhere (else )?to go/i.test(x.title)))],
           });
         } else out.push(rules);
         log(`Reviewed ${p.url} like a first-time visitor`);

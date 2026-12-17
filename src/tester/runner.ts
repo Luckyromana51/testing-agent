@@ -1,4 +1,6 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { downloadInfo, downloadLine } from "../agents/web/download-info.js";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { carriesFile } from "./tool-coverage.js";
 import { isInfraUrl, isOwnBlock, passChallenge } from "../infra-noise.js";
 import { TOAST_WATCH } from "../runner/verify-login.js";
 import path from "node:path";
@@ -7,9 +9,11 @@ import { healLocator } from "../runner/heal.js";
 import { COMPONENTS_JS } from "./discover.js";
 import { checkOutput } from "./outputs.js";
 import { registrableDomain } from "../agents/web/domain.js";
-import { BEACON, guard, isFormBody, NEVER_CLICK, type WriteMode } from "./safety.js";
+import { guard, isAdCall, isFormBody, NEVER_CLICK, type WriteMode } from "./safety.js";
 import type { Action, OutputCheck, OutputExpectation, StepRecord, TestCase } from "./types.js";
 import { getReady, mainButton, MESSAGES_JS, pressAndWait, type Got } from "./tool-steps.js";
+import { FILE_SEND_JS, fileSendKind, keyboardTool, tryControls, type KeyboardToolReport } from "./tool-controls.js";
+import { pickerFiles } from "./testfiles.js";
 import { newEmail } from "./features.js";
 import { CLOSE_DIALOG_JS, closePopup, fillForm, fillNote, FORM_JS, keyboardForm, TEST_PERSON, type FillReport, type FormState, type KeyboardReport } from "./forms.js";
 
@@ -29,6 +33,26 @@ export interface RunData {
   failedRequests: string[];
   /** Practice-site run: what the product-list check saw when every product worked. */
   catalogue?: string;
+  /** Round 11: after the sort control was used, whether the list (or the address) changed. */
+  sortChanged?: boolean;
+  /** Round 11 (A7): after a search with no matches, the list or table that emptied ("12 rows → 0"). */
+  emptyList?: string;
+  /** Round 11 (A6): what the store journey's Remove did in the cart. */
+  cartRemoved?: "removed" | "unchanged" | "no-button";
+  /** Round 11 (B11): the tool's controls, and which were pressed or changed (and one that broke the page). */
+  toolControls?: { total: number; tried: string[]; broke?: string };
+  /** Round 11 (B12): sends that carried the uploaded file's own bytes (a "works in your browser" tool must have none). */
+  fileSentTo?: string[];
+  /** Round 11 (B12): file-sized data (a Blob or raw bytes, not the same size as the file added) a page sent. */
+  dataSentTo?: string[];
+  /** Round 11 (B12): sends that went over plain HTTP. */
+  insecureSends?: string[];
+  /** Round 11 (B14): how long the tool took from the press to the file, and the sizes in and out. */
+  timing?: { ms: number; inBytes: number; outBytes?: number };
+  /** Round 11 (B13): the browser engine the case needed could not be started (not installed here). */
+  engineMissing?: string;
+  /** Round 11 (B13): the keyboard-only run of a tool. */
+  keyboardTool?: KeyboardToolReport;
   /** Round 10: what the keyboard-only journey through a form saw. */
   keyboard?: KeyboardReport;
   /** Requests safe mode stopped. */
@@ -135,7 +159,7 @@ export function trackingEvent(url: string): string | null {
 
 
 /** Cases whose result is a message: the test waits up to 5 s for one, toasts included (Round 7, Lucky). */
-const WAITS_FOR_MESSAGE = new Set(["login-wrong-password", "signup-validation", "contact-validation", "forgot-password", "newsletter", "upload-wrong-type", "upload-nothing", "form-combos", "form-offline", "form-server-error", "retry-after-error", "cart-coupon", "cart-quantity"]);
+const WAITS_FOR_MESSAGE = new Set(["login-wrong-password", "signup-validation", "contact-validation", "forgot-password", "newsletter", "upload-wrong-type", "upload-nothing", "upload-edge", "form-combos", "form-offline", "form-server-error", "retry-after-error", "cart-coupon", "cart-quantity"]);
 
 const ACCEPT_WORDS = /accept|agree|allow|got it|^ok|okay|i understand|continue/i;
 export const BANNER = "[id*=cookie i], [class*=cookie i], [id*=consent i], [class*=consent i], [aria-label*=cookie i], #onetrust-banner-sdk, #CybotCookiebotDialog, .cky-consent-container";
@@ -269,7 +293,7 @@ function describeStep(a: Action, files: Record<string, string>): string {
       return `Fill every field of the form with valid test data${changed.length ? `, except ${changed.join(" and ")}` : ""}`;
     }
     case "select":
-      return `Choose "${a.value}" in "${a.target}"`;
+      return a.value === "@next" ? "Choose another sort order" : `Choose "${a.value}" in ${/data-glv-/.test(a.target) ? "the list" : `"${a.target}"`}`;
     case "check":
       return `Tick "${a.target}"`;
     case "hidden":
@@ -293,6 +317,8 @@ function describeStep(a: Action, files: Record<string, string>): string {
       return a.target === "@action" ? "Press the tool's main button and save the file it gives back" : a.target === "@retry" ? "Try again (the Try again button, or the main button) and save the file it gives back" : a.target ? `Click "${a.target}" and save the file` : "Save the file the site gives";
     case "screenshot":
       return `Take a picture${a.label ? `: ${a.label}` : ""}`;
+    case "list-size":
+      return a.phase === "before" ? "Count the rows or items in the page's list" : "Count them again";
     case "page-ok":
       return "Check the page opened without an error";
     case "phone":
@@ -311,6 +337,12 @@ function describeStep(a: Action, files: Record<string, string>): string {
       return `In the cart, type the made-up coupon code "${a.code}" and apply it`;
     case "open-cart":
       return "Open the cart (its link or icon)";
+    case "cart-remove":
+      return "In the cart, remove one product (its Remove, Delete or × button)";
+    case "controls":
+      return "Press or change each of the tool's own buttons, lists, switches and sliders once (move, rotate, remove, options...), watching for errors";
+    case "keyboard-tool":
+      return `With the keyboard only (no mouse): Tab to the file picker and open it with Enter, add ${a.files.map((f) => path.basename(files[f] ?? f)).join(", ")}, Tab to the main button and press Enter, and listen for the result being announced`;
     case "fill-checkout":
       return "Fill in the checkout details with test data (never card or payment fields), and check each field kept what was typed. Nothing is sent";
     case "keyboard-form":
@@ -333,6 +365,8 @@ function describeStep(a: Action, files: Record<string, string>): string {
       return "Press the browser's Back button";
     case "expire-session":
       return "End the session (clear the cookies and saved sign-in data, as after a timeout)";
+    case "other-tab-signout":
+      return "Open the same page in a second tab, and sign out there (the first tab stays open)";
     case "app-link":
       return "Click a link in the app's menu (the next thing a user does)";
     case "watch-busy":
@@ -418,6 +452,32 @@ export async function runCase(tc: TestCase, opts: RunOptions): Promise<RunData> 
   const files = opts.files ?? {};
   const pause = opts.pause ?? 400;
   const state: StepState = {};
+  // Round 11 (Lucky B12): a send that carries a file the test added, and a send over plain HTTP.
+  context.on("request", (r) => {
+    if (["GET", "HEAD", "OPTIONS"].includes(r.method())) return;
+    if (r.url().startsWith("http:") && !/^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(r.url()) && (data.insecureSends ??= []).length < 10) data.insecureSends.push(`${r.method()} ${r.url().replace(/[?#].*$/, "")}`);
+    if (!state.uploadedBufs?.length || isAdCall(r.url())) return;
+    let body: Buffer | null = null;
+    try {
+      body = r.postDataBuffer();
+    } catch {
+      body = null;
+    }
+    if (body && state.uploadedBufs.some((b) => carriesFile(body as Buffer, b)) && (data.fileSentTo ??= []).length < 10) data.fileSentTo.push(`${r.method()} ${r.url().replace(/[?#].*$/, "")}`);
+  });
+  // The network log has no bytes for a File or Blob body (an upload), so the page's own sends are watched too.
+  if (tc.steps.some((s) => s.do === "upload" || s.do === "keyboard-tool")) {
+    await context
+      .exposeBinding("__glvFileSent", (_src, info: { url: string; how: string; size: number; name: string }) => {
+        if (isAdCall(info.url)) return;
+        const kind = fileSendKind(info.size, state.uploadedSizes ?? []);
+        const line = `${info.how} ${String(info.url).replace(/[?#].*$/, "")} (${info.name ? `"${info.name}", ` : ""}${Math.max(1, Math.round(info.size / 1000))} KB)`;
+        if (kind === "file" && (data.fileSentTo ??= []).length < 10 && !data.fileSentTo.includes(line)) data.fileSentTo.push(line);
+        if (kind === "data" && (data.dataSentTo ??= []).length < 10 && !data.dataSentTo.includes(line)) data.dataSentTo.push(line);
+      })
+      .catch(() => {});
+    await context.addInitScript(FILE_SEND_JS).catch(() => {});
+  }
   const shoot = async (n: number) => {
     const name = `tool-ai-tester-${tc.id}-s${n}.jpg`;
     await page.screenshot({ path: path.join(caseDir, name), type: "jpeg", quality: 60 }).catch(() => {});
@@ -425,7 +485,13 @@ export async function runCase(tc: TestCase, opts: RunOptions): Promise<RunData> 
   };
 
   try {
-    await page.goto(tc.url, { waitUntil: "domcontentloaded", timeout: 45_000 });
+    // Round 11 (Lucky A5): a page that does not open in time is opened once more before the task
+    // says "Could not test" (ad-heavy pages often stall once, then open).
+    await page.goto(tc.url, { waitUntil: "domcontentloaded", timeout: 45_000 }).catch(async (e: Error) => {
+      if (!/timeout|ERR_TIMED_OUT|ERR_CONNECTION_(RESET|CLOSED)|ERR_NETWORK_CHANGED|ERR_EMPTY_RESPONSE/i.test(e.message)) throw e;
+      await page.waitForTimeout(2000);
+      await page.goto(tc.url, { waitUntil: "domcontentloaded", timeout: 60_000 });
+    });
     // Round 7: Cloudflare's bot check finishes by itself in a real browser; wait for it.
     if (!(await passChallenge(page))) throw new Error("Could not test: Cloudflare's bot check (\"Just a moment...\") did not let the test browser in. Allow GLV's server address in Cloudflare.");
     await page.waitForLoadState("networkidle", { timeout: 6000 }).catch(() => {});
@@ -556,14 +622,37 @@ interface StepState {
   submitted?: boolean;
   formScope?: string;
   formUrl?: string;
+  /** Round 11 (A7): rows or items in the page's list before the search. */
+  listBefore?: number;
+  /** Round 11 (B12, B14): the bytes of the files added (to spot them in a send) and their total size. */
+  uploadedBufs?: Buffer[];
+  uploadedBytes?: number;
+  uploadedSizes?: number[];
 }
+
+/** Round 11 (A7): rows of a table, items of a results list, or cards, whichever the page shows most of. */
+const LIST_SIZE_JS = `(function () {
+  function shown(el) { var r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }
+  var sets = ["table tbody tr", "[role=row]", "[role=listitem]", "main li, #content li, .results li, [class*=result] li", "[class*=result-item], [class*=search-result], .product, .card, .item, article"];
+  var best = 0;
+  sets.forEach(function (s) { try { var n = Array.prototype.filter.call(document.querySelectorAll(s), shown).length; if (n > best) best = n; } catch (e) {} });
+  return best;
+})()`;
 
 async function doStep(page: Page, context: BrowserContext, a: Action, files: Record<string, string>, data: RunData, tc: TestCase, opts: RunOptions, state: StepState = {}): Promise<void> {
   const timeout = 15_000;
   switch (a.do) {
-    case "open":
-      await page.goto(new URL(a.url, page.url()).href, { waitUntil: "domcontentloaded", timeout: 45_000 });
+    case "open": {
+      const to = new URL(a.url, page.url()).href;
+      try {
+        await page.goto(to, { waitUntil: "domcontentloaded", timeout: 45_000 });
+      } catch (e) {
+        // Round 11 (Lucky A2): a link that downloads a file is a download, not a page that failed.
+        if (!/Download is starting/i.test((e as Error).message)) throw e;
+        state.note = `the address downloads a file: ${downloadLine(await downloadInfo(context.request, to))}`;
+      }
       return;
+    }
     case "click": {
       if (NEVER_CLICK.test(a.target)) throw new Error(`Not clicked in safe mode: "${a.target}" would place an order, pay or delete`);
       if (a.target === "@menu") return openMenu(page);
@@ -592,6 +681,27 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
       return applyCoupon(page, a.code);
     case "open-cart":
       return openCart(page);
+    case "cart-remove": {
+      // Round 11 (Lucky A6: the store journey): a cart with no Remove button is noted, not a failure.
+      const rm = page
+        .locator("button, a, [role=button], input[type=submit], input[type=button]")
+        .filter({ hasText: /^\s*(remove|delete|×|✕|✖|x|remove item|remove from cart)\s*$/i })
+        .or(page.locator('[aria-label*="remove" i], [title*="remove" i], [aria-label*="delete" i], a[href*="remove_item"], a[href*="remove-item"], .remove, .cart-remove'))
+        .filter({ visible: true });
+      if (!(await rm.count().catch(() => 0))) {
+        state.note = "the cart has no Remove button, so removing was not tried";
+        data.cartRemoved = "no-button";
+        return;
+      }
+      const before = String(await page.evaluate(() => document.body.innerText).catch(() => ""));
+      await rm.first().click({ timeout });
+      await page.waitForTimeout(2000);
+      const after = String(await page.evaluate(() => document.body.innerText).catch(() => ""));
+      data.cartRemoved = after !== before ? "removed" : "unchanged";
+      if (after === before) throw new Error("Pressing Remove changed nothing in the cart");
+      state.note = "one product was removed from the cart";
+      return;
+    }
     case "fill-checkout": {
       const found = (await page
         .evaluate(`(function () {
@@ -666,11 +776,34 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
     case "select": {
       const { locator } = await locate(page, a.target, "field");
       if (a.value === "@next") {
-        const values = (await locator.evaluate("(s) => Array.from(s.options || []).map((o) => o.value)").catch(() => [])) as string[];
-        const now = await locator.inputValue().catch(() => "");
-        const next = values.find((v) => v && v !== now);
-        if (!next) throw new Error("The sort control has only one choice");
-        await locator.selectOption(next, { timeout });
+        // Round 11 (Lucky C1: "Cannot read properties of undefined (reading 'find')" was our own
+        // crash, shown as a Medium bug): a string function in locator.evaluate returns undefined, and
+        // a sort control is not always a <select>. A real function, a button or a custom list.
+        const listText = async () => String(await page.evaluate(() => (document.body ? document.body.innerText.slice(0, 20_000) : "")).catch(() => ""));
+        const before = await listText();
+        const urlBefore = page.url();
+        const tag = String(await locator.evaluate((el) => el.tagName).catch(() => ""));
+        if (tag === "SELECT") {
+          const values = (await locator.evaluate((s) => Array.from((s as HTMLSelectElement).options).map((o) => o.value)).catch(() => [])) ?? [];
+          const now = await locator.inputValue().catch(() => "");
+          const next = values.find((v) => v && v !== now);
+          if (!next) throw new Error("Skip: the sort control has only one choice");
+          await locator.selectOption(next, { timeout });
+        } else {
+          if (await locator.isDisabled().catch(() => false)) throw new Error("Skip: the sort control is greyed out (there is nothing in the list to sort yet)");
+          await locator.click({ timeout });
+          const options = page.locator("[role=option], [role=menuitemradio], [role=menuitem]").filter({ visible: true });
+          const count = await options.count().catch(() => 0);
+          for (let i = 0; i < count; i++) {
+            const o = options.nth(i);
+            if ((await o.getAttribute("aria-selected").catch(() => null)) === "true" || (await o.getAttribute("aria-checked").catch(() => null)) === "true") continue;
+            await o.click({ timeout }).catch(() => {});
+            break;
+          }
+        }
+        await page.waitForTimeout(1500);
+        data.sortChanged = (await listText()) !== before || page.url() !== urlBefore;
+        state.note = data.sortChanged ? "the list changed" : "nothing on the page changed";
         return;
       }
       await locator.selectOption({ label: a.value }, { timeout }).catch(() => locator.selectOption(a.value, { timeout }));
@@ -691,6 +824,13 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
       return;
     case "upload": {
       const paths = a.files.map((f) => files[f] ?? f);
+      // Round 11 (B12, B14): what was added, to spot its bytes in a send and to time the tool by size.
+      for (const p of paths) {
+        const size = await stat(p).then((s) => s.size).catch(() => 0);
+        state.uploadedBytes = (state.uploadedBytes ?? 0) + size;
+        (state.uploadedSizes ??= []).push(size);
+        if (size > 0 && size < 60_000_000) (state.uploadedBufs ??= []).push(await readFile(p));
+      }
       // A file input (even a hidden one behind a drop zone) takes the files directly.
       const pick = () => {
         const own = isSelector(a.target) ? page.locator(a.target).first() : page.locator("input[type=file]").first();
@@ -700,13 +840,13 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
       if (!(await input.count().catch(() => 0)) && isSelector(a.target)) input = page.locator("input[type=file]").first();
       if ((await input.count()) > 0 && ((await input.getAttribute("type").catch(() => "")) ?? "") === "file") {
         const multiple = Boolean(await input.evaluate((el: HTMLInputElement) => el.multiple).catch(() => true));
-        if (multiple || paths.length < 2) await input.setInputFiles(paths, { timeout });
+        if (multiple || paths.length < 2) await input.setInputFiles(await pickerFiles(paths), { timeout });
         else {
           // Round 8: a picker that takes one file at a time gets the files one by one, as a person adds them.
           for (const one of paths) {
             let again = pick();
             if (!(await again.count().catch(() => 0))) again = page.locator("input[type=file]").first();
-            await again.setInputFiles(one, { timeout });
+            await again.setInputFiles(await pickerFiles(one), { timeout });
             await page.waitForTimeout(1200);
           }
           await state.sub?.(`Added the ${paths.length} files one at a time (the file picker takes one file at a time)`);
@@ -719,7 +859,7 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
       const chooser = page.waitForEvent("filechooser", { timeout });
       chooser.catch(() => {});
       await locator.click({ timeout });
-      await (await chooser).setFiles(paths);
+      await (await chooser).setFiles(await pickerFiles(paths));
       state.uploaded = (state.uploaded ?? 0) + paths.length;
       return;
     }
@@ -746,6 +886,26 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
       return;
     case "screenshot":
       return;
+    case "controls": {
+      const rep = await tryControls(page, data.pageErrors);
+      data.toolControls = { total: rep.total, tried: rep.tried, broke: rep.broke };
+      state.note = `${rep.tried.length} of ${rep.total} controls pressed or changed${rep.tried.length ? `: ${rep.tried.slice(0, 8).join(", ")}${rep.tried.length > 8 ? "..." : ""}` : ""}${rep.notes.length ? `. ${rep.notes.slice(0, 3).join("; ")}` : ""}`;
+      return;
+    }
+    case "keyboard-tool": {
+      const paths = a.files.map((f) => files[f] ?? f);
+      data.keyboardTool = await keyboardTool(page, paths);
+      const k = data.keyboardTool;
+      state.note = `${k.tabs} Tab presses; file picker ${k.reachedPicker ? "opened" : "not reached"}; main button ${k.reachedButton ? "reached" : "not reached"}${k.announced ? `; announced: "${k.announced.slice(0, 80)}"` : ""}${k.resultShown ? "; a result was given" : ""}`;
+      return;
+    }
+    case "list-size": {
+      const n = ((await page.evaluate(LIST_SIZE_JS).catch(() => 0)) as number) ?? 0;
+      if (a.phase === "before") state.listBefore = n;
+      else if ((state.listBefore ?? 0) >= 2 && n === 0) data.emptyList = `${state.listBefore} rows or items before, none after`;
+      state.note = `${n} row${n === 1 ? "" : "s"} or item${n === 1 ? "" : "s"}`;
+      return;
+    }
     case "download":
       await download(page, context, a.target, a.expect ?? {}, data, tc, opts, state, a.twice);
       return;
@@ -756,6 +916,7 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
       const marks = formMarks(tc);
       page.on("requestfailed", (r) => {
         if (["GET", "HEAD", "OPTIONS"].includes(r.method()) && r.resourceType() !== "document") return;
+        if (isAdCall(r.url())) return;
         if (marks.length && r.resourceType() !== "document" && !isFormBody(r.postData(), marks)) return;
         data.tried ??= [];
         if (data.tried.length < 10) data.tried.push(`${r.method()} ${r.url().replace(/[?#].*$/, "").slice(0, 160)} (${r.failure()?.errorText ?? "failed"})`);
@@ -768,7 +929,7 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
     case "slow-server":
       await context.route("**/*", async (route) => {
         const req = route.request();
-        if (["GET", "HEAD", "OPTIONS"].includes(req.method()) || isInfraUrl(req.url()) || BEACON.test(req.url()) || state.verifying) return route.fallback();
+        if (["GET", "HEAD", "OPTIONS"].includes(req.method()) || isInfraUrl(req.url()) || isAdCall(req.url()) || state.verifying) return route.fallback();
         // Round 10: in a form's case only the form's own send counts (not a status check the page makes).
         const marks = formMarks(tc);
         if (marks.length && !isFormBody(req.postData(), marks)) return route.fallback();
@@ -816,7 +977,7 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
     case "fake-success":
       await context.route("**/*", async (route) => {
         const req = route.request();
-        if (["GET", "HEAD", "OPTIONS"].includes(req.method()) || isInfraUrl(req.url()) || BEACON.test(req.url()) || state.verifying) return route.fallback();
+        if (["GET", "HEAD", "OPTIONS"].includes(req.method()) || isInfraUrl(req.url()) || isAdCall(req.url()) || state.verifying) return route.fallback();
         if (!ownSite(req.url(), tc.url)) return route.fallback();
         const marks = formMarks(tc);
         if (marks.length && !isFormBody(req.postData(), marks)) return route.fallback();
@@ -838,7 +999,7 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
       const marks = formMarks(tc);
       const on = (r: import("playwright").Request) => {
         // A page loaded again by the browser re-sends the form's body; the page's own status checks do not count.
-        if (!["GET", "HEAD", "OPTIONS"].includes(r.method()) && !isInfraUrl(r.url()) && !BEACON.test(r.url()) && (!marks.length || r.resourceType() === "document" || isFormBody(r.postData(), marks))) sent.push(`${r.method()} ${r.url().replace(/[?#].*$/, "")}`);
+        if (!["GET", "HEAD", "OPTIONS"].includes(r.method()) && !isInfraUrl(r.url()) && !isAdCall(r.url()) && (!marks.length || r.resourceType() === "document" || isFormBody(r.postData(), marks))) sent.push(`${r.method()} ${r.url().replace(/[?#].*$/, "")}`);
       };
       page.on("request", on);
       let error: string | undefined;
@@ -855,6 +1016,33 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
       const status = (await page.evaluate("(performance.getEntriesByType('navigation')[0] || {}).responseStatus || 0").catch(() => 0)) as number;
       const text = ((await page.evaluate("document.body ? document.body.innerText : ''").catch(() => "")) as string).replace(/\s+/g, " ").slice(0, 800);
       data.afterNav = { url: page.url(), status, text, ...(error ? { error } : {}) };
+      return;
+    }
+    case "other-tab-signout": {
+      // Round 11 (Lucky C-B3): a person signs out in another tab and comes back to this one.
+      const second = await context.newPage();
+      try {
+        await second.goto(page.url(), { waitUntil: "domcontentloaded", timeout: 45_000 });
+        await second.waitForTimeout(1500);
+        const out = /^\s*(log ?out|sign ?out|logout|signout)\s*$/i;
+        let btn = second.getByRole("link", { name: out }).or(second.getByRole("button", { name: out })).or(second.getByRole("menuitem", { name: out })).filter({ visible: true }).first();
+        if (!(await btn.isVisible().catch(() => false))) {
+          // Often behind the account menu (the avatar or the user's name).
+          const menu = second.locator('[aria-haspopup="menu"], [aria-haspopup="true"], [class*=avatar i], [class*=user-menu i], [class*=account i] button, [data-toggle=dropdown], [data-bs-toggle=dropdown]').filter({ visible: true }).first();
+          if (await menu.isVisible().catch(() => false)) {
+            await menu.click({ timeout: 5000 }).catch(() => {});
+            await second.waitForTimeout(800);
+          }
+          btn = second.getByRole("link", { name: out }).or(second.getByRole("button", { name: out })).or(second.getByRole("menuitem", { name: out })).or(second.locator("a[href*=logout i], a[href*=signout i], a[href*=sign-out i], a[href*=log-out i]")).filter({ visible: true }).first();
+        }
+        if (!(await btn.isVisible().catch(() => false))) throw new Error("Could not find a Sign out button or link in the second tab");
+        await btn.click({ timeout: 10_000 });
+        await second.waitForTimeout(2500);
+        state.note = `signed out in the second tab (it now shows ${second.url()})`;
+      } finally {
+        await second.close().catch(() => {});
+      }
+      await page.bringToFront().catch(() => {});
       return;
     }
     case "expire-session":
@@ -1485,9 +1673,10 @@ function ownSite(url: string, site: string): boolean {
 
 async function download(page: Page, context: BrowserContext, target: string, expect: OutputExpectation, data: RunData, tc: TestCase, opts: RunOptions, state: StepState = {}, twice = false): Promise<void> {
   const timeout = 90_000;
+  const t0 = Date.now();
   data.during ??= [];
   data.busy ??= [];
-  const waitOpts = { timeout, during: data.during, busy: data.busy, onDownloadButton: (t: string) => state.sub?.(`Wait for the result: a "${t}" button appeared`) ?? Promise.resolve() };
+  const waitOpts: Parameters<typeof pressAndWait>[3] = { timeout, during: data.during, busy: data.busy, onDownloadButton: (t: string) => state.sub?.(`Wait for the result: a "${t}" button appeared`) ?? Promise.resolve() };
   let got: Got = {};
   if (target === "@action" || target === "@retry") {
     // Round 8: a "Try again" button after an error, else the main button again.
@@ -1559,10 +1748,14 @@ async function download(page: Page, context: BrowserContext, target: string, exp
   }
   if (!saved) {
     const said = data.during.length ? ` While it waited the page showed: "${data.during.slice(-3).join(" | ").slice(0, 200)}".` : " The page showed no message.";
+    if (waitOpts.gaveUp) throw new Error(`No file came back: after ${state.pressed ? `pressing "${state.pressed}"` : "the files were added"}, ${waitOpts.gaveUp}.${said}`);
     throw new Error(`No file came back: nothing downloaded and no Download button appeared within ${Math.round(timeout / 1000)} s after ${state.pressed ? `pressing "${state.pressed}"` : "the files were added"}.${said}`);
   }
   data.downloads++;
+  // Round 11 (Lucky B14): how long from the press to the file, for the size that went in.
+  const took = Date.now() - t0;
   const check = await checkOutput(saved, expect, opts.artifactsDir, prefix);
   check.name = name;
   data.outputs.push(check);
+  data.timing = { ms: took, inBytes: state.uploadedBytes ?? 0, outBytes: check.bytes };
 }

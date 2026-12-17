@@ -1,3 +1,5 @@
+import { downloadInfo, downloadLine, sizeText } from "../agents/web/download-info.js";
+import { consoleLine } from "../agents/web/console-clean.js";
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { isInfraCookie, localCopyNote, onlyDemoFiles } from "../infra-noise.js";
@@ -462,14 +464,14 @@ async function scanPage(
     // Pages load one at a time even when several are checked at once, so the site's speed is
     // measured as one visitor would see it; the agents' checks, which take longer, overlap.
     let started = 0;
-    const open = () =>
+    const open = (waitUntil: "load" | "domcontentloaded" | "networkidle" | "commit" = control.waitUntil ?? "load") =>
       loading(async () => {
         show("Opening the page");
         started = Date.now();
         codeFeed.step(`Open ${url}`, { code: stepCode.open(url) });
         const at = inspector?.now() ?? 0;
         try {
-          const answer = await page.goto(url, { waitUntil: control.waitUntil ?? "load", timeout: (control.pageTimeout ?? 30) * 1000 });
+          const answer = await page.goto(url, { waitUntil, timeout: (control.pageTimeout ?? 30) * 1000 });
           result.loadMs = Date.now() - started;
           inspector?.step(`Open ${url}`, { at, ms: inspector.now() - at, ok: true, detail: answer ? `HTTP ${answer.status()}` : undefined });
           codeFeed.step("Page opened", { ms: result.loadMs ?? undefined, ok: (answer?.status() ?? 200) < 400, detail: answer ? `HTTP ${answer.status()}` : undefined });
@@ -485,7 +487,11 @@ async function scanPage(
       show(`${url} did not open (${(e as Error).message.split("\n")[0]}): trying once more`);
       await sleep(2000);
       for (const list of Object.values(signals)) list.length = 0;
-      return open();
+      // Round 11 (Lucky A5: ad-heavy pages timed out): when the page's full load (every ad and
+      // picture) did not finish in time, the second try waits only for the page itself.
+      const slow = /Timeout .*exceeded/i.test((e as Error).message) && (control.waitUntil ?? "load") === "load";
+      if (slow) result.loadNote = `${url}: the page's full load (with every ad and picture) did not finish in ${control.pageTimeout ?? 30} s, so it was checked once its own content had loaded.`;
+      return open(slow ? "domcontentloaded" : undefined);
     });
     for (let attempt = 0; attempt < (control.retries ?? 1) && res && RETRY_STATUSES.includes(res.status()); attempt++) {
       // Usually rate limiting or a brief hiccup, not a broken page: wait, then look again.
@@ -530,14 +536,21 @@ async function scanPage(
     else if (/Download is starting/i.test(result.error)) {
       // Practice-site run (the-internet's /download/sample.json was a Critical "Page failed to load"):
       // a link that downloads a file is not a page that failed. The file itself is not tested here.
+      // Round 11 (Lucky A2): what the file is, from the server's headers (the file is not downloaded).
+      const info = await downloadInfo(page.context().request, url);
+      const broken = info && info.status >= 400;
       findings.push(
         finding({
           category: "functional",
-          rule: "link-downloads-file",
-          severity: "info",
-          title: "Link downloads a file",
-          detail: "Opening this address starts a file download instead of showing a page, as a download link should.",
+          rule: broken ? "broken-download" : "link-downloads-file",
+          severity: broken ? "medium" : "info",
+          title: broken ? `Download link answers with an error (HTTP ${info!.status})` : `Link downloads a file: ${downloadLine(info)}`,
+          detail: broken
+            ? `Opening this address starts a download, but the server answers HTTP ${info!.status}, so visitors get an error instead of the file.`
+            : `Opening this address starts a file download instead of showing a page, as a download link should. The file is ${downloadLine(info)}.`,
           pageUrl: url,
+          ...(broken ? { expected: "The download link gives the file (HTTP 200)." } : {}),
+          evidence: info ? `Content-Type: ${info.type || "not given"}\nSize: ${sizeText(info.bytes)}${info.name ? `\nFile name: ${info.name}` : ""}\nHTTP ${info.status}` : "The server's headers could not be read.",
         }),
       );
     } else {
@@ -1146,6 +1159,8 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
     }
     if (hashTwins.length) notes.push(`${hashTwins.length} link${hashTwins.length === 1 ? "" : "s"} with a # showed the same page as one already tested, so ${hashTwins.length === 1 ? "it was" : "they were"} counted once: ${hashTwins.slice(0, 4).join("; ")}.`);
     if (outOfScope) notes.push(`${outOfScope} linked page${outOfScope === 1 ? " was" : "s were"} left out by master control's depth limit or address lists.`);
+    const slowLoads = done.map((d) => d.result.loadNote).filter((n): n is string => !!n);
+    if (slowLoads.length) notes.push(slowLoads.length === 1 ? slowLoads[0] : `${slowLoads.length} pages did not finish their full load (with every ad and picture) in time, so they were checked once their own content had loaded: ${slowLoads.slice(0, 4).map((n) => n.split(": ")[0]).join(", ")}.`);
     const skippedPages = done.filter((d) => d.result.skipped).length;
     if (skippedPages) notes.push(`The tester skipped ${skippedPages} page${skippedPages === 1 ? "" : "s"} from master control before every check ran on ${skippedPages === 1 ? "it" : "them"}.`);
     notes.push(...testerNotes);
@@ -1232,6 +1247,9 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
     // Round 9 (Lucky: "Check that our own helpers do not add errors"): the start page's console errors
     // against a clean load of it without the test's helpers.
     if (site.cleanConsole) {
+      // Round 11 (Lucky C7: "Console and CSP result missing"): the clean-Chrome result is always said,
+      // errors or none, and when it was read (after accepting the cookie banner or as a new visitor).
+      notes.push(consoleLine(site.cleanConsole));
       const { moved, added } = reconcileConsole(findings, site.cleanConsole, (f, why, steps) => toManual(f, "needs-confirmation", why, steps));
       for (const f of added) findings.push({ ...f, agent: "web.console-clean" });
       if (moved || added.length) log(`Console errors: ${moved} seen only with the test's own helpers (to check by hand), ${added.length ? `${added.length} CSP block${added.length === 1 ? "" : "s"} seen only on the clean load added` : "nothing added"}`);

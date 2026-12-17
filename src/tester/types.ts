@@ -120,6 +120,8 @@ export type Action =
   | { do: "hidden"; target: string }
   | { do: "download"; target: string; expect?: OutputExpectation; twice?: boolean }
   | { do: "screenshot"; label?: string }
+  /** Round 11 (A7): counts the rows or items of the page's list, before and after a search. */
+  | { do: "list-size"; phase: "before" | "after" }
   /** The page that is open now answered without an error and is not a "page not found" screen. */
   | { do: "page-ok" }
   /** Switch to a phone-sized screen (390 x 844) and load the page again. */
@@ -140,6 +142,12 @@ export type Action =
   | { do: "coupon"; code: string }
   /** Practice-site run: open the cart by its link or icon (a shop's cart is not always at /cart). */
   | { do: "open-cart" }
+  /** Round 11 (Lucky B11): press or change each control of the tool once (move, rotate, remove, options...). */
+  | { do: "controls" }
+  /** Round 11 (Lucky B13): with the keyboard only, reach the file picker, add the files, reach the main button and press it. */
+  | { do: "keyboard-tool"; files: string[] }
+  /** Round 11 (Lucky A6): in the cart, remove one product (its Remove, Delete or × button), if the cart has one. */
+  | { do: "cart-remove" }
   /** Practice-site run: fill the checkout's details form (never a card or payment field) and read it back. Nothing is sent. */
   | { do: "fill-checkout" }
   /** Practice-site run (Sauce Demo): checks every product of the list on the page (at most 8). */
@@ -167,6 +175,8 @@ export type Action =
   | { do: "back" }
   /** Round 9: the session ends (cookies and saved sign-in data cleared), as after a timeout. */
   | { do: "expire-session" }
+  /** Round 11 (Lucky C-B3: "multiple tabs"): open the same page in a second tab and sign out there. */
+  | { do: "other-tab-signout" }
   /** Round 9: click a link inside the app (its menu), as the next thing a user does. */
   | { do: "app-link" }
   /** Round 9: watch the page for this long for signs it is sending (a greyed-out button, "Sending…", a spinner). */
@@ -196,6 +206,13 @@ export interface OutputExpectation {
   pagesWhy?: string;
   /** Round 8: what the page order should follow ("the order the files were uploaded"). */
   coloursWhy?: string;
+  /** Round 11 (B8): a rotate tool: page 1 must be turned. */
+  rotated?: boolean;
+  /** Round 11 (B8): an unlock tool: the result must open without a password. */
+  unlocked?: boolean;
+  /** Round 11 (B8): a resize tool: the picture must be exactly this size. */
+  width?: number;
+  height?: number;
 }
 
 export type CaseKind =
@@ -217,6 +234,12 @@ export type CaseKind =
   | "filters-sort"
   | "pagination"
   | "cart-checkout"
+  | "store-journey"
+  | "upload-edge"
+  | "tool-claim"
+  | "tool-controls"
+  | "tool-keyboard"
+  | "tool-browser"
   | "cookie-banner"
   | "chat-widget"
   | "modal"
@@ -253,6 +276,7 @@ export type CaseKind =
   | "refresh-after-submit"
   | "back-after-submit"
   | "session-timeout"
+  | "two-tabs"
   /** Round 9 (Lucky: "a CRM suite, in test copy mode with clean-up"). */
   | "crm-duplicates"
   | "crm-search"
@@ -287,6 +311,12 @@ export interface TestCase {
   sends?: boolean;
   /** Round 7: runs in the signed-in browser (the sign-in proven in this test). */
   signedIn?: boolean;
+  /** Round 11 (B9): an awkward-file case: what the file is, and what a careful tool does with it. */
+  edge?: { kind: string; want: "result" | "refuse" | "either"; label: string };
+  /** Round 11 (Lucky B13): run in this browser engine instead of Chromium. */
+  engine?: "firefox" | "webkit";
+  /** Round 11 (B12): the page's promises this case checks. */
+  claims?: { kind: string; said: string; how: string }[];
   /** Round 7: a requirement's result comes from these cases (search, sign-in, upload...). */
   linked?: CaseKind[];
   /**
@@ -335,6 +365,8 @@ export interface OutputCheck {
 export type CaseStatus = "passed" | "failed" | "blocked" | "skipped";
 
 export interface CaseResult {
+  /** Round 11 (B11): how many of the tool's controls were pressed or changed. */
+  controls?: { total: number; tried: number };
   id: string;
   kind: CaseKind;
   title: string;

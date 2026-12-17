@@ -8,7 +8,7 @@ import { aiEnabled, reusableSummary, summariseWithClaude, summaryKey } from "./a
 import { syncIssues } from "./issues.js";
 import { runEngine } from "./engines/index.js";
 import { LiveHub, liveFeed } from "./live.js";
-import { defaultChoices, fitChoices, runTools, toolById } from "./tools/index.js";
+import { defaultChoices, fitChoices, runTools, toolById, unlockedTools } from "./tools/index.js";
 import { secretsOf } from "./vault.js";
 import { connectionSecrets } from "./connections/store.js";
 import { openTunnel, sshSession, type SshSession, type Tunnel } from "./connections/ssh.js";
@@ -341,6 +341,15 @@ export class ScanQueue {
         const fit = fitChoices(project.type, control.tools ?? project.tools ?? (await defaultChoices(project.type, connections.map((c) => c.kind))), connections);
         let choices = fit.choices;
         if (fit.dropped.length) log(`Left out (they do not fit this project, or need a connection it does not have): ${fit.dropped.join(", ")}`);
+        // Round 11 (Lucky C-B2): once a permission is recorded, the tests it unlocks run in every test
+        // started by hand (master control's own list for one test is kept as it is).
+        if ((run.trigger ?? "manual") === "manual" && !control.tools) {
+          const more = unlockedTools(project.type, project.permissions, choices);
+          if (more.length) {
+            choices = [...choices, ...more];
+            log(`Unlocked by the project's permission, added to this test (started by hand): ${more.map((c) => toolById(c.id)?.name ?? c.id).join(", ")}`);
+          }
+        }
         // Load and attack tests run only when someone starts the test, never on the schedule.
         if (run.trigger === "schedule" && choices.some((c) => toolById(c.id)?.safety === "permission")) {
           choices = choices.filter((c) => toolById(c.id)?.safety !== "permission");

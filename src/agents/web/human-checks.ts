@@ -4,7 +4,9 @@ import { PUBLIC_WEB_PRODUCTS, WEB_PRODUCTS } from "../../products.js";
 import type { Finding } from "../../types.js";
 import { SECRET_PATTERNS } from "../code/secrets.js";
 import type { PageAgent, SiteAgent } from "../types.js";
-import { isPrivateHost, registrableDomain } from "./domain.js";
+import { NotTestedError } from "../../runner/coverage.js";
+import { TRAP_JS } from "./traps.js";
+import { isPrivateHost, platformNote, platformOf, registrableDomain } from "./domain.js";
 
 /*
  * The checks a human tester does that the scanner did not have yet (December 2026, "test like a
@@ -28,10 +30,27 @@ const sameSite = (a: string, b: string) => {
 // Analytics and tracking: do the tags the site installed actually send their events after consent?
 
 /** The analytics tags a page loads, and the events they sent. Pure, for tests. */
-export function analyticsSeen(requests: string[]): { loaded: string[]; events: string[]; ga4Ids: string[]; pageViews: number; consentMode: boolean } {
+export function analyticsSeen(
+  requests: string[],
+  pageIds: string[] = [],
+): { loaded: string[]; events: string[]; ga4Ids: string[]; uaIds: string[]; types: TagType[]; pageViews: number; consentMode: boolean } {
   const loaded = new Set<string>();
   const events: string[] = [];
   const ids = new Set<string>();
+  const ua = new Set<string>();
+  const types = new Set<TagType>();
+  // Round 11 (Lucky): the real tag type, from the IDs the page itself set up (google_tag_manager keys)
+  // and from what it requested. GA4 IDs start with G-, Universal Analytics with UA-, GTM with GTM-.
+  for (const id of pageIds) {
+    if (/^G-/.test(id)) {
+      types.add("GA4");
+      loaded.add(`GA4 tag ${id}`);
+    } else if (/^UA-/.test(id)) {
+      types.add("Universal Analytics");
+      ua.add(id);
+    } else if (/^GTM-/.test(id)) types.add("Google Tag Manager");
+    else if (/^AW-/.test(id)) types.add("Google Ads");
+  }
   let pageViews = 0;
   let consentMode = false;
   for (const r of requests) {
@@ -41,24 +60,54 @@ export function analyticsSeen(requests: string[]): { loaded: string[]; events: s
     } catch {
       continue;
     }
-    if (/googletagmanager\.com$/.test(u.host) && u.pathname === "/gtm.js") loaded.add(`Google Tag Manager ${u.searchParams.get("id") ?? ""}`.trim());
+    if (/googletagmanager\.com$/.test(u.host) && u.pathname === "/gtm.js") {
+      loaded.add(`Google Tag Manager ${u.searchParams.get("id") ?? ""}`.trim());
+      types.add("Google Tag Manager");
+    }
     if (/googletagmanager\.com$/.test(u.host) && u.pathname === "/gtag/js") {
       const id = u.searchParams.get("id") ?? "";
-      loaded.add(id.startsWith("G-") ? `GA4 tag ${id}` : id.startsWith("AW-") ? `Google Ads tag ${id}` : `Google tag ${id}`);
+      if (id.startsWith("G-")) types.add("GA4");
+      else if (id.startsWith("UA-")) {
+        types.add("Universal Analytics");
+        ua.add(id);
+      } else if (id.startsWith("AW-")) types.add("Google Ads");
+      loaded.add(id.startsWith("G-") ? `GA4 tag ${id}` : id.startsWith("UA-") ? `Universal Analytics tag ${id}` : id.startsWith("AW-") ? `Google Ads tag ${id}` : `Google tag ${id}`);
+    }
+    if (/google-analytics\.com$/.test(u.host) && /^\/(analytics|ga|urchin)\.js$/.test(u.pathname)) {
+      types.add("Universal Analytics");
+      loaded.add(`Universal Analytics script (${u.pathname.slice(1)})`);
+    }
+    // Universal Analytics hits: /collect, /r/collect, /j/collect with v=1 and a UA- property.
+    if (/google-analytics\.com$/.test(u.host) && /^\/(r\/|j\/)?collect$/.test(u.pathname) && u.searchParams.get("v") === "1") {
+      const tid = u.searchParams.get("tid") ?? "";
+      if (tid) ua.add(tid);
+      types.add("Universal Analytics");
+      events.push(`Universal Analytics ${u.searchParams.get("t") ?? "hit"}${tid ? ` (${tid})` : ""}`);
     }
     if (/connect\.facebook\.net$/.test(u.host) && /fbevents\.js/.test(u.pathname)) loaded.add("Meta Pixel");
     if (/(google-analytics\.com|analytics\.google\.com)$/.test(u.host) && /\/g\/collect$/.test(u.pathname)) {
       const en = u.searchParams.get("en") ?? "event";
       const tid = u.searchParams.get("tid") ?? "";
       if (tid) ids.add(tid);
+      types.add("GA4");
       if (en === "page_view") pageViews++;
       if (u.searchParams.has("gcs") || u.searchParams.has("gcd")) consentMode = true;
       events.push(`GA4 ${en}${tid ? ` (${tid})` : ""}`);
     }
     if (/facebook\.com$/.test(u.host) && u.pathname.startsWith("/tr")) events.push(`Meta Pixel ${u.searchParams.get("ev") ?? "event"}`);
   }
-  return { loaded: [...loaded], events, ga4Ids: [...ids], pageViews, consentMode };
+  return { loaded: [...loaded], events, ga4Ids: [...ids], uaIds: [...ua], types: [...types], pageViews, consentMode };
 }
+
+export type TagType = "GA4" | "Universal Analytics" | "Google Tag Manager" | "Google Ads";
+
+/** The tag IDs the page set up itself (Google's tag keeps one entry per ID it loaded). */
+const TAG_IDS_JS = `(function () {
+  var out = [];
+  try { Object.keys(window.google_tag_manager || {}).forEach(function (k) { if (/^(G|UA|GTM|AW)-/.test(k)) out.push(k); }); } catch (e) {}
+  try { if (window.ga && window.ga.getAll) window.ga.getAll().forEach(function (t) { var id = t.get("trackingId"); if (id) out.push(id); }); } catch (e) {}
+  return out;
+})()`;
 
 const ACCEPT_JS = `(function () {
   var b = Array.from(document.querySelectorAll("button, a, [role=button], input[type=button], input[type=submit]")).find(function (x) {
@@ -93,11 +142,28 @@ export const analyticsAgent: SiteAgent = {
       if (accepted) await page.waitForTimeout(3500);
       await page.waitForLoadState("networkidle", { timeout: 6000 }).catch(() => {});
       await page.waitForTimeout(1500);
-      const seen = analyticsSeen(requests);
-      if (!seen.loaded.length) return [];
-      const ga4Tag = seen.loaded.some((l) => l.startsWith("GA4 tag")) || seen.loaded.some((l) => l.startsWith("Google Tag Manager"));
-      const evidence = `Tags loaded: ${seen.loaded.join(", ")}\nEvents sent: ${seen.events.length ? [...new Set(seen.events)].join(", ") : "none"}${accepted ? `\nCookie banner accepted with "${accepted}"` : ""}`;
-      if (ga4Tag && seen.loaded.some((l) => l.startsWith("GA4 tag")) && seen.pageViews === 0 && !seen.events.some((e) => e.startsWith("GA4"))) {
+      const pageIds = ((await page.evaluate(TAG_IDS_JS).catch(() => [])) as string[]) ?? [];
+      const seen = analyticsSeen(requests, pageIds);
+      if (!seen.loaded.length && !seen.types.length) return [];
+      const evidence = `Tag types found: ${seen.types.length ? seen.types.join(", ") : "none"}\nTags loaded: ${seen.loaded.join(", ") || "none"}\nEvents sent: ${seen.events.length ? [...new Set(seen.events)].join(", ") : "none"}${accepted ? `\nCookie banner accepted with "${accepted}"` : ""}`;
+      const isGa4 = seen.types.includes("GA4");
+      const isUa = seen.types.includes("Universal Analytics");
+      // Universal Analytics is its own rule: GA4 checks are never run on a UA-only site.
+      if (isUa && !isGa4) {
+        out.push(
+          finding({
+            category: "functional",
+            rule: "track:universal-analytics",
+            severity: "medium",
+            title: "The site still uses Universal Analytics, which Google switched off",
+            detail: `The page loads Universal Analytics${seen.uaIds.length ? ` (${seen.uaIds.join(", ")})` : ""} and no GA4 tag. Google stopped processing Universal Analytics data on 1 July 2023, so visits are not being counted anywhere. Create a GA4 property and install its tag (or turn the GA4 tag on in Tag Manager).`,
+            pageUrl: startUrl,
+            evidence,
+            expected: "The site sends its visits to a GA4 property (a G- measurement ID).",
+          }),
+        );
+      }
+      if (isGa4 && seen.loaded.some((l) => l.startsWith("GA4 tag")) && seen.pageViews === 0 && !seen.events.some((e) => e.startsWith("GA4"))) {
         out.push(
           finding({
             category: "functional",
@@ -437,11 +503,12 @@ export const formFormatsAgent: PageAgent = {
   async run({ page, url }) {
     const r = (await page.evaluate(`(function () {
       var out = [];
+      var isTrap = ${TRAP_JS};
       var fields = Array.from(document.querySelectorAll("form input, form textarea")).slice(0, 60);
       function label(el) { var l = el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.name || el.id || el.type; if (el.id) { var f = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (f) l = f.innerText; } return (l || "").replace(/\\s+/g, " ").trim().slice(0, 40); }
       for (var i = 0; i < fields.length; i++) {
         var el = fields[i];
-        var r = el.getBoundingClientRect(); if (r.width < 2 || r.height < 2 || el.disabled || el.readOnly) continue;
+        var r = el.getBoundingClientRect(); if (r.width < 2 || r.height < 2 || el.disabled || el.readOnly || isTrap(el)) continue;
         var t = (el.type || "text").toLowerCase(); var hint = ((el.name || "") + " " + (el.id || "") + " " + label(el)).toLowerCase();
         var bad = null, what = "";
         if (t === "email" || (t === "text" && /e-?mail/.test(hint))) { bad = "name@"; what = "email"; }
@@ -728,6 +795,8 @@ export const domainExpiryAgent: SiteAgent = {
   async run({ startUrl }) {
     const host = new URL(startUrl).hostname;
     if (isPrivateHost(host) || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return [];
+    const platform = platformOf(host);
+    if (platform) throw new NotTestedError(platformNote(host, platform, "the domain name and its renewal"));
     const domain = registrableDomain(host);
     const info = await domainExpiry(domain).catch(() => null);
     if (!info) return [];

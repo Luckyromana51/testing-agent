@@ -7,6 +7,7 @@ import type { Severity } from "../types.js";
 import { lastLine, runProcess } from "./process.js";
 import type { Tool, ToolContext, ToolFinding, ToolOutput } from "./types.js";
 import { isInfraCookie } from "../infra-noise.js";
+import { adBlockPatterns } from "../ad-hosts.js";
 
 const require = createRequire(import.meta.url);
 
@@ -153,6 +154,15 @@ export function medianRun(lhrs: Lhr[]): Lhr {
 }
 
 /** Reads several runs of the same page as one: the middle run, keeping only findings most runs share. */
+/**
+ * Round 11 (Lucky A5): Lighthouse errors that a second try with the ads blocked can get past: the page
+ * never painted (NO_FCP, NO_LCP), hung, or did not finish loading in time. A page that answered
+ * with an error, or a name that does not resolve, will not open on a second try either.
+ */
+export function secondTryHelps(why: string): boolean {
+  return /NO_FCP|NO_LCP|NO_SPEEDLINE_FRAMES|SPEEDINDEX_OF_ZERO|PAGE_HUNG|NO_TRACING_STARTED|TIMEOUT|timed? ?out|did not paint|PROTOCOL_TIMEOUT|stopped with code/i.test(why) && !/ERRORED_DOCUMENT_REQUEST|DNS_FAILURE|FAILED_DOCUMENT_REQUEST|NOT_HTML|INSECURE_DOCUMENT/i.test(why);
+}
+
 export function readLighthouseRuns(lhrs: Lhr[], pageUrl: string, device: string): { findings: ToolFinding[]; summary: string } {
   const mid = medianRun(lhrs);
   const read = readLighthouse(mid, pageUrl, device);
@@ -230,7 +240,9 @@ export const lighthouseTool: Tool = {
     // The session cookie goes in a file, never on the command line where other processes can see it.
     if (ctx.cookie) await writeFile(headersFile, JSON.stringify({ Cookie: ctx.cookie }), { mode: 0o600 });
     const proxy = process.env.HTTPS_PROXY || process.env.https_proxy;
-    const chromeFlags = ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage", ...(proxy ? [`--proxy-server=${proxy}`] : [])];
+    // Round 11 (Lucky A5: "NO_FCP"): headless Chrome with a real window size, so the page paints as
+    // it would on a screen (a zero-size or background window can make Lighthouse see no paint).
+    const chromeFlags = ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage", device === "desktop" ? "--window-size=1366,900" : "--window-size=412,915", ...(proxy ? [`--proxy-server=${proxy}`] : [])];
     const out: ToolOutput = { findings: [], summary: [], reports: [] };
     const failed: string[] = [];
     const checked: string[] = [];
@@ -240,9 +252,10 @@ export const lighthouseTool: Tool = {
       const lhrs: Lhr[] = [];
       const bases = new Map<Lhr, string>();
       let why = "";
-      for (let n = 1; n <= runs; n++) {
+      let adsBlocked = false;
+      const runOnce = async (n: number, blockAds: boolean): Promise<void> => {
         ctx.signal.throwIfAborted();
-        ctx.log(`Lighthouse (${device})${runs > 1 ? `, run ${n} of ${runs}` : ""}: ${url}`);
+        ctx.log(`Lighthouse (${device})${blockAds ? ", second try with ad-only hosts blocked" : runs > 1 ? `, run ${n} of ${runs}` : ""}: ${url}`);
         // Written to scratch space first: Lighthouse copies the request headers (the session cookie)
         // into its report, so only the HTML report is kept, and the runner hides the secrets in it.
         const base = path.join(ctx.workDir, `lighthouse-${i + 1}-${n}`);
@@ -258,6 +271,7 @@ export const lighthouseTool: Tool = {
           "--max-wait-for-load=45000",
           ...(device === "desktop" ? ["--preset=desktop"] : []),
           ...(ctx.cookie ? [`--extra-headers=${headersFile}`] : []),
+          ...(blockAds ? adBlockPatterns().map((p) => `--blocked-url-patterns=${p}`) : []),
         ];
         const env = { ...process.env, CHROME_PATH: process.env.CHROME_PATH || chromium.executablePath() };
         const res = await runProcess(process.execPath, args, { signal: ctx.signal, timeoutMs: 180_000, env });
@@ -266,14 +280,21 @@ export const lighthouseTool: Tool = {
           lhr = JSON.parse(await readFile(`${base}.report.json`, "utf8")) as Lhr;
         } catch {
           why = lastLine(res.stderr) || `Lighthouse stopped with code ${res.code}`;
-          continue;
+          return;
         }
         if (lhr.runtimeError) {
           why = lhr.runtimeError.message || lhr.runtimeError.code;
-          continue;
+          return;
         }
         lhrs.push(lhr);
         bases.set(lhr, base);
+      };
+      for (let n = 1; n <= runs; n++) await runOnce(n, false);
+      // Round 11 (Lucky A5): every run failed (no paint, a hung page): one more try with the hosts that
+      // serve only ads blocked, before the page is "Not tested". The summary says the ads were left out.
+      if (!lhrs.length && secondTryHelps(why)) {
+        await runOnce(runs + 1, true);
+        adsBlocked = lhrs.length > 0;
       }
       if (!lhrs.length) {
         failed.push(`${url}: ${why}`);
@@ -283,7 +304,7 @@ export const lighthouseTool: Tool = {
       await copyFile(`${bases.get(medianRun(lhrs))}.report.html`, path.join(ctx.outDir, `tool-lighthouse-${i + 1}.html`));
       const read = readLighthouseRuns(lhrs, url, device);
       out.findings.push(...read.findings);
-      out.summary!.push(`${pages.length > 1 ? `${new URL(url).pathname}: ` : ""}${read.summary}${lhrs.length > 1 ? ` (middle of ${lhrs.length} runs)` : ""}`);
+      out.summary!.push(`${pages.length > 1 ? `${new URL(url).pathname}: ` : ""}${read.summary}${lhrs.length > 1 ? ` (middle of ${lhrs.length} runs)` : ""}${adsBlocked ? ` (measured with ad-only hosts blocked: with its ads the page did not finish: ${why})` : ""}`);
       out.reports!.push({ file: `tool-lighthouse-${i + 1}.html`, label: `Lighthouse report${pages.length > 1 ? ` ${i + 1}` : ""}` });
       checked.push(url);
     }

@@ -273,7 +273,9 @@ describe("round 6: the known-good cases of the benchmark", () => {
 
   it("the AI tester passes the phone menu, the booking panel, the late form and the spam filter", { timeout: 900_000 }, async () => {
     const statuses: Record<string, string> = {};
-    for (const [i, group] of TESTER_PAGES.entries()) {
+    // Only the groups with the pages checked below (the tool pages are the benchmark's, and take long).
+    const groups = TESTER_PAGES.filter((g) => g.some((p) => ["/phone-menu", "/book", "/late-form", "/spam-form"].includes(p)));
+    for (const [i, group] of groups.entries()) {
       const urls = group.map((p) => new URL(p, site.url).href);
       const { report } = await runAiTester({ startUrl: urls[0], urls, brain: rulesBrain, artifactsDir: `/tmp/glv-r6-${process.pid}-${i}`, workDir: `/tmp/glv-r6-${process.pid}-${i}-w`, log: () => {}, maxPages: urls.length, sendForms: true, aiPlan: false, review: false, browser });
       for (const c of report.cases) statuses[`${new URL(c.url).pathname} ${c.kind}`] = `${c.status}: ${c.actual}`;

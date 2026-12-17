@@ -104,6 +104,10 @@ const FIXES: Record<string, Fix> = {
     steps: "Check the widget's settings or update its embed code. Remove widgets you no longer use.",
     effort: "minutes",
   },
+  "server-error-response": {
+    steps: "Open the server's error log (Hostinger: Websites > Advanced > Error logs, or the app's own log) at the time of the test, find the request that failed, and fix the code or the database query behind it.",
+    effort: "hours",
+  },
   "broken-resource": {
     steps: "Fix the file paths in the theme or template, or upload the missing files. Check case: Linux servers treat Logo.png and logo.png as different files.",
     effort: "minutes",
@@ -416,6 +420,10 @@ const FIXES: Record<string, Fix> = {
     effort: "hours",
   },
   "slow-page": { steps: "Lazy-load images and videos below the first screen and defer third-party scripts until after load.", effort: "hours" },
+  "perf:dom-size": {
+    steps: "Split long lists and tables into pages (or load more as the visitor scrolls), remove hidden duplicate menus, and simplify deeply nested page-builder sections.",
+    effort: "hours",
+  },
   "heavy-page": {
     steps: "Convert images to WebP or AVIF at the size they are shown, lazy-load videos, and remove unused scripts and fonts.",
     code: [{ label: "HTML", snippet: '<img src="photo.webp" loading="lazy" width="800" height="600" alt="...">' }],
@@ -867,7 +875,7 @@ export function fixFor(f: Pick<Finding, "rule" | "detail">): Fix {
   if (f.rule.startsWith("axe:")) {
     const link = f.detail.match(/https:\/\/dequeuniversity\.com\S+/)?.[0];
     return {
-      steps: `Follow the step-by-step guide for this accessibility rule${link ? ` at ${link}` : ""}. It shows passing and failing code examples.`,
+      steps: `Follow Deque's step-by-step guide for this accessibility rule${link ? ` (${link})` : ""}: it shows passing and failing code examples.`,
       effort: "minutes",
     };
   }

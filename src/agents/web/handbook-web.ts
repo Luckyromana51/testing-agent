@@ -7,6 +7,7 @@ import { WEB_PRODUCTS } from "../../products.js";
 import type { Finding, PageResult } from "../../types.js";
 import type { PageAgent, SiteAgent } from "../types.js";
 import { readOnly } from "./guard.js";
+import { findTypos } from "./typos.js";
 
 /**
  * Website checks for the testing types of the testing handbook that the other agents did not
@@ -665,7 +666,7 @@ export const spellingAgent: PageAgent = {
   id: "content.spelling",
   name: "Spelling and content accuracy",
   description:
-    "Reads the text visitors see for common English misspellings (\"recieve\", \"seperate\", \"buisness\" and 130 more), doubled words (\"the the\"), broken characters from a wrong text encoding (â€™ instead of ’), and template contact details nobody replaced (123 Main Street, (123) 456-7890, your@email.com).",
+    "Reads the text visitors see for common English misspellings (\"recieve\", \"seperate\", \"buisness\" and 130 more) and, with the free US and British English dictionaries, other typos one or two letters from a real word (\"servies\" → services), doubled words (\"the the\"), broken characters from a wrong text encoding (â€™ instead of ’), and template contact details nobody replaced (123 Main Street, (123) 456-7890, your@email.com).",
   category: "functional",
   engine: "web",
   products: WEB_PRODUCTS,
@@ -685,6 +686,20 @@ export const spellingAgent: PageAgent = {
     for (const w of words) {
       const right = MISSPELT[w.toLowerCase()];
       if (right) wrong.set(`"${w}" → ${right}`, (wrong.get(`"${w}" → ${right}`) ?? 0) + 1);
+    }
+    // Round 11 (Lucky A11: "random typos were missed"): any word neither dictionary knows that is one
+    // or two letters from a real word ("servies" → services), on top of the common misspellings above.
+    const lang = String(await page.evaluate("document.documentElement.lang || ''").catch(() => ""));
+    const listed = [...wrong.keys()].map((k) => /^"([^"]+)"/.exec(k)?.[1] ?? "");
+    let host: string[] = [];
+    try {
+      host = new URL(url).hostname.split(/[.-]/);
+    } catch {
+      /* no host */
+    }
+    for (const [w, right] of await findTypos(text, { lang, skip: [...listed, ...host] }).catch(() => [] as [string, string][])) {
+      const k = `"${w}" → ${right}`;
+      wrong.set(k, (wrong.get(k) ?? 0) + (text.match(new RegExp(`\\b${w}\\b`, "g"))?.length ?? 1));
     }
     // Practice-site run (the-internet /typos): "won,t" is a comma typed for an apostrophe.
     for (const m of text.matchAll(/\b(won|don|can|isn|aren|wasn|weren|doesn|didn|hasn|haven|hadn|wouldn|couldn|shouldn|mustn)[,;]t\b/gi)) {

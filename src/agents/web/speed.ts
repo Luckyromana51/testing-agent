@@ -2,7 +2,7 @@ import type { Page } from "playwright";
 import { finding } from "../../runner/finding.js";
 import { WEB_PRODUCTS } from "../../products.js";
 import type { Finding, PageResult } from "../../types.js";
-import type { PageAgent } from "../types.js";
+import type { PageAgent, PageSignals } from "../types.js";
 import { MARK_JS } from "./shot.js";
 import { toManual } from "../../manual-checks.js";
 
@@ -369,8 +369,13 @@ async function crossCheckPageSpeed(findings: Finding[], log: (m: string) => void
  * Speed numbers from the browser's own timing data, judged against Google's Core Web Vitals
  * thresholds (LCP good under 2.5 s, poor over 4 s; CLS good under 0.1, poor over 0.25; TTFB good under 0.8 s).
  */
-export async function speedFindings(page: Page, url: string, result: PageResult): Promise<Finding[]> {
+export async function speedFindings(page: Page, url: string, result: PageResult, signals?: PageSignals): Promise<Finding[]> {
   const m = await measure(page);
+  // Round 11 (Lucky A11: "a huge page was missed"): the browser's timing data counts 0 bytes for
+  // files from other sites that do not allow it (most CDNs), so the network's own sizes count too.
+  const netBytes = (signals?.responses ?? []).reduce((sum, r) => sum + (r.bytes > 0 ? r.bytes : 0), 0);
+  if (netBytes > m.weight) m.weight = netBytes;
+  const elements = Number(await page.evaluate("document.getElementsByTagName('*').length").catch(() => 0)) || 0;
 
   result.metrics = {
     ttfbMs: Math.round(m.ttfb),
@@ -447,8 +452,30 @@ export async function speedFindings(page: Page, url: string, result: PageResult)
       `Page downloads ${(m.weight / 1_000_000).toFixed(1)} MB`,
       "Heavy pages are slow on mobile data. Compress images (WebP or AVIF), lazy-load videos, and remove unused scripts.",
     );
+    out[out.length - 1].evidence = `Downloaded while loading: ${(m.weight / 1_000_000).toFixed(1)} MB in ${signals?.responses.length ?? "?"} files${heaviest(signals)}`;
+  }
+  // Round 11 (Lucky A11): a page with a very large number of elements is slow to draw and to scroll on
+  // phones, even when it downloads little.
+  if (elements > DOM_LIMIT) {
+    add(
+      "perf:dom-size",
+      elements > DOM_LIMIT * 3 ? "medium" : "low",
+      `Page has ${elements.toLocaleString("en-US")} elements (very large)`,
+      `Pages over about ${DOM_LIMIT.toLocaleString("en-US")} elements are slow to draw, scroll and update on phones. Show long lists in pages or load them as the visitor scrolls, and remove hidden copies of menus and content.`,
+    );
+    out[out.length - 1].evidence = `Elements on the page: ${elements.toLocaleString("en-US")} (limit used: ${DOM_LIMIT.toLocaleString("en-US")})`;
   }
   return out;
+}
+
+/** Round 11: elements on one page above which drawing and scrolling slow down on phones. */
+export const DOM_LIMIT = 3000;
+
+/** The three biggest files a page downloaded, for the heavy-page evidence. */
+function heaviest(signals?: PageSignals): string {
+  const big = [...(signals?.responses ?? [])].sort((a, b) => b.bytes - a.bytes).slice(0, 3).filter((r) => r.bytes > 200_000);
+  if (!big.length) return "";
+  return `. Biggest: ${big.map((r) => `${r.url.replace(/[?#].*$/, "").split("/").pop() || r.url} (${(r.bytes / 1_000_000).toFixed(1)} MB)`).join(", ")}`;
 }
 
 export const speedAgent: PageAgent = {
@@ -461,5 +488,5 @@ export const speedAgent: PageAgent = {
   products: WEB_PRODUCTS,
   stage: "page",
   skipErrorPages: true,
-  run: ({ page, url, result }) => speedFindings(page, url, result),
+  run: ({ page, url, result, signals }) => speedFindings(page, url, result, signals),
 };

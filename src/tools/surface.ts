@@ -1,7 +1,8 @@
 import net from "node:net";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { isPrivateHost, registrableDomain, systemDns, type DnsLookup } from "../agents/web/domain.js";
+import { isPrivateHost, platformNote, platformOf, registrableDomain, systemDns, type DnsLookup } from "../agents/web/domain.js";
+import { PROOF_DNS, PROOF_PATH } from "../permission.js";
 import { WEB_PRODUCTS } from "../products.js";
 import type { Severity } from "../types.js";
 import { runProcess, which } from "./process.js";
@@ -276,8 +277,17 @@ export const surfaceTool: Tool = {
     if (isPrivateHost(host)) {
       return { findings: [], summary: ["The site is on a private address: it has no public subdomains to check"], tested: "Nothing: private address" };
     }
+    const platform = platformOf(host);
+    if (platform) throw new Error(platformNote(host, platform, "the names around it"));
     const domain = registrableDomain(host);
-    ctx.log(`Attack surface: finding subdomains of ${domain}`);
+    // The subdomain search looks up and opens names across the whole domain: only for a domain the
+    // client has shown they own, never someone else's.
+    if (!(ctx.ownedDomains ?? []).includes(domain)) {
+      throw new Error(
+        `Not connected: the subdomains of ${domain} are searched only once the client proves they own it. Add a permission (or the owner unlock) on the project page, then put its line in ${PROOF_PATH} on ${domain} or in a DNS TXT record at ${PROOF_DNS}.${domain}, and press "Check proof". Until then only ${host} itself is tested.`,
+      );
+    }
+    ctx.log(`Attack surface: finding subdomains of ${domain} (ownership proven)`);
     const { facts, sources, names } = await discover(domain, ctx, systemDns(), { certLogs: ctx.options.certLogs !== "off", limit: Number(ctx.options.limit) || 500 });
     const findings: ToolFinding[] = [];
     for (const s of facts) {

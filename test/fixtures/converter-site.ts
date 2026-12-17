@@ -17,6 +17,8 @@ export interface ConverterSite {
 
 /** The colour of the first pixel of one of our own PNGs (one IDAT, RGB, filter 0). */
 function firstPixel(png: Buffer): [number, number, number] | null {
+  // Round 11: a JPG photo is taken too (as a grey page), as the page promises.
+  if (png[0] === 0xff && png[1] === 0xd8 && png.length > 100) return [128, 128, 128];
   if (png.subarray(1, 4).toString("latin1") !== "PNG") return null;
   let i = 8;
   const idat: Buffer[] = [];
@@ -28,6 +30,15 @@ function firstPixel(png: Buffer): [number, number, number] | null {
   }
   const raw = inflateSync(Buffer.concat(idat));
   return [raw[1], raw[2], raw[3]];
+}
+
+/** A damaged picture is "not a picture", never a crash of the test server. */
+function pixelOrNull(png: Buffer): [number, number, number] | null {
+  try {
+    return firstPixel(png);
+  } catch {
+    return null;
+  }
 }
 
 const PAGE = (title: string, body: string) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>
@@ -51,7 +62,7 @@ export async function startConverterSite(kind: "good" | "buggy"): Promise<Conver
         200,
         "Free JPG and PNG to PDF converter",
         `<h1>Convert JPG and PNG images to PDF</h1><p>Upload your pictures, we keep them in the order you choose. Free, no sign-up.</p>
-<div class="drop">Drop images here or <label for="f">choose files</label><input id="f" type="file" accept="image/png,image/jpeg" multiple style="display:none"></div>
+<div class="drop">Drop images here or <label for="f">choose files</label><input id="f" type="file" accept="image/png,image/jpeg" multiple ${buggy ? 'style="display:none"' : 'style="position:absolute;width:1px;height:1px;opacity:0"'}></div>
 <p id="count"></p><button class="btn" id="go">Convert to PDF</button><p id="msg" role="status"></p><a id="dl" style="display:none" download="converted.pdf">Download PDF</a>
 <script>
 var f = document.getElementById("f"), msg = document.getElementById("msg");
@@ -76,7 +87,7 @@ document.getElementById("go").addEventListener("click", async function () {
       const colours: [number, number, number][] = [];
       for (const v of form.getAll("images")) {
         if (typeof v === "string") continue;
-        const c = firstPixel(Buffer.from(await v.arrayBuffer()));
+        const c = pixelOrNull(Buffer.from(await v.arrayBuffer()));
         if (!c) {
           res.writeHead(buggy ? 500 : 400, { "content-type": "text/plain" });
           return res.end(buggy ? "Internal Server Error" : "Only JPG and PNG images are supported.");

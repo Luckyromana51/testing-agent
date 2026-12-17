@@ -1,4 +1,5 @@
 import type { ToolTask, TypeProof } from "../tools/types.js";
+import { TOOL_ERROR_TEXT } from "./flows.js";
 import type { CaseKind, CaseResult, TesterReport } from "./types.js";
 
 /*
@@ -23,6 +24,11 @@ const FLOW_KINDS: CaseKind[] = [
   "filters-sort",
   "pagination",
   "cart-checkout",
+  "store-journey",
+  "tool-claim",
+  "tool-controls",
+  "tool-keyboard",
+  "tool-browser",
   "cookie-banner",
   "chat-widget",
   "modal",
@@ -51,6 +57,7 @@ const FLOW_KINDS: CaseKind[] = [
   "refresh-after-submit",
   "back-after-submit",
   "session-timeout",
+  "two-tabs",
   "crm-duplicates",
   "crm-search",
   "crm-export",
@@ -79,9 +86,13 @@ const list = (cs: CaseResult[], n = 5) => {
 
 /** One row's result from its cases: failed, passed with its log, could not test, or not applicable. */
 function rowOf(type: string, cs: CaseResult[], none: { status: TypeProof["status"]; why: string }): TypeProof {
-  const ran = cs.filter((c) => c.status !== "skipped");
+  // Round 11 (Lucky C1: our crash "moved Regression to needs a person"): a task stopped by our own
+  // program error says nothing about the site, so it does not change a type's result.
+  const ran = cs.filter((c) => c.status !== "skipped" && !c.actual.startsWith(TOOL_ERROR_TEXT));
   if (!ran.length) {
     const skipped = cs.find((c) => c.status === "skipped");
+    // Round 11 (A3): a task whose feature the site does not have is "Not applicable", not "Not run".
+    if (skipped && cs.every((c) => c.status === "skipped" && /^Not applicable/i.test(c.actual))) return { type, status: "not-applicable", proof: skipped.actual };
     return { type, status: skipped ? "not-run" : none.status, proof: skipped ? skipped.actual : none.why };
   }
   const failed = count(ran, "failed");
@@ -103,13 +114,13 @@ function rowOf(type: string, cs: CaseResult[], none: { status: TypeProof["status
  * tester really did, sorted into the testing types of the handbook, so each type's row shows its own
  * log. A type with no task in this test gets no row here (its other checks decide its result).
  */
-const POSITIVE: CaseKind[] = ["upload-convert", "upload-several", "login", "logout", "contact-submit", "newsletter", "search", "filters-sort", "pagination", "cart-checkout", "cookie-banner", "chat-widget", "modal", "book-meeting", "main-menu", "open-record", "create-edit-delete", "forgot-password", "email-arrives"];
-const NEGATIVE: CaseKind[] = ["upload-wrong-type", "upload-nothing", "login-wrong-password", "signup-validation", "contact-validation", "contact-spam", "search-nothing", "form-formats", "form-combos", "signed-out-blocked", "role-access", "forgot-password-link", "cart-quantity", "cart-coupon"];
+const POSITIVE: CaseKind[] = ["upload-convert", "upload-several", "login", "logout", "contact-submit", "newsletter", "search", "filters-sort", "pagination", "cart-checkout", "store-journey", "cookie-banner", "chat-widget", "modal", "book-meeting", "main-menu", "open-record", "create-edit-delete", "forgot-password", "email-arrives"];
+const NEGATIVE: CaseKind[] = ["upload-wrong-type", "upload-nothing", "upload-edge", "login-wrong-password", "signup-validation", "contact-validation", "contact-spam", "search-nothing", "form-formats", "form-combos", "signed-out-blocked", "role-access", "forgot-password-link", "cart-quantity", "cart-coupon"];
 /** The critical paths: the site's main task of each kind, the first thing to check after a release. */
 export const SMOKE: CaseKind[] = ["main-menu", "upload-convert", "login", "cart-checkout", "contact-submit", "search", "open-record"];
 const ERRORS: CaseKind[] = ["form-offline", "form-server-error", "slow-server", "retry-after-error", "form-timeout"];
 /** Round 9 (Lucky: "refresh or back after submit, session timeout"): what happens to state after a send. */
-const STATE: CaseKind[] = ["refresh-after-submit", "back-after-submit", "session-timeout", "double-submit"];
+const STATE: CaseKind[] = ["refresh-after-submit", "back-after-submit", "session-timeout", "two-tabs", "double-submit"];
 const CRM: CaseKind[] = ["crm-duplicates", "crm-search", "crm-export", "crm-import", "crm-pipeline", "crm-bulk", "crm-notes", "crm-notify", "crm-field-rules", "crm-dashboard", "crm-privacy"];
 
 /** A pairwise form task: two or more wrong fields at once, one of them a wrong value typed in (not only empty fields). Pure, for tests. */
@@ -135,7 +146,12 @@ function typeRows(cs: CaseResult[], report: TesterReport): TypeProof[] {
     // combinations with two wrong fields at once (one of them a wrong value typed in), that ran.
     ["Race conditions", cs.filter((c) => c.kind === "double-submit" && c.pressedTwice)],
     ["Business logic (stores)", of(["cart-quantity", "cart-coupon", "shop-catalogue"])],
-    ["Keyboard-only journeys (accessibility)", of(["keyboard-form"])],
+    ["Keyboard-only journeys (accessibility)", of(["keyboard-form", "tool-keyboard"])],
+    // Round 11 (Lucky B9 to B12): each tool's awkward files, own controls and promises.
+    ["Edge-case files (password, damaged, empty, long, odd names, limits)", of(["upload-edge"])],
+    ["Control coverage (each button and option of a tool)", of(["tool-controls"])],
+    ["Claim testing (what the page promises)", of(["tool-claim"])],
+    ["Cross-browser tasks (Firefox and WebKit)", of(["tool-browser"])],
     ["State tests (refresh, Back, session timeout, double send)", of(STATE).filter((c) => c.kind !== "double-submit" || c.pressedTwice)],
     ["CRM suite (test copy, cleaned up)", of(CRM)],
     ["Test data per field type", cs.filter((c) => c.kind === "form-formats" || (c.kind === "form-combos" && isRealPairwise(c)))],

@@ -1,3 +1,4 @@
+import { TRAP_JS } from "./traps.js";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import type { BrowserContext, Page } from "playwright";
@@ -57,7 +58,8 @@ const FIELD_CASES_JS = `(function () {
     else if (el.id) { var l = document.querySelector('label[for="' + el.id + '"]'); if (l) t = l.innerText; }
     return (t || "").replace(/\\s+/g, " ").trim();
   };
-  var visible = function (el) { var r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  var isTrap = ${TRAP_JS};
+  var visible = function (el) { var r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !isTrap(el); };
   var fields = document.querySelectorAll("input, textarea, select");
   for (var i = 0; i < fields.length && i < 300; i++) {
     var el = fields[i];

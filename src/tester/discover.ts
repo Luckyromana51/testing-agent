@@ -112,7 +112,7 @@ export const COMPONENTS_JS = `(function () {
 
   // Sort, filters, pages.
   var sort = document.querySelector("select[name*=sort i], select[name*=order i], select[id*=sort i], [aria-label*=sort i]");
-  if (sort && shown(sort)) add("sort", sort, "Sort control");
+  if (sort && shown(sort) && !sort.disabled && sort.getAttribute("aria-disabled") !== "true") add("sort", sort, "Sort control");
   var facet = document.querySelector("[class*=filter i] input[type=checkbox], [class*=facet i] input[type=checkbox], [id*=filter i] input[type=checkbox], [class*=filter i] select");
   if (facet) add("filters", facet, "Filters");
   var next = document.querySelector("a[rel=next], .pagination a, nav[aria-label*=pagination i] a, a.next, [class*=pagination i] a");

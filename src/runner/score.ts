@@ -47,6 +47,11 @@ export function verifiedCriticals(findings: Finding[]): Finding[] {
   return findings.filter((f) => f.severity === "critical" && (f.confidence ?? "high") === "high" && (!f.reproduced || f.reproduced.failed >= 2));
 }
 
+/** The total of an area's penalties, worst first, each further one weighing a little less. Pure, for tests. */
+export function diminished(penalties: number[]): number {
+  return [...penalties].sort((a, b) => b - a).reduce((sum, p, i) => sum + p / (1 + 0.25 * i), 0);
+}
+
 export function scoreFindings(
   findings: Finding[],
   pageCount: number,
@@ -64,11 +69,17 @@ export function scoreFindings(
   const pages = Math.max(1, pageCount);
   const penalty = Object.fromEntries(tested.map((c) => [c, 0])) as Record<Category, number>;
   // Results that depend on the test machine (frame rate on a server with no graphics card) are shown, never scored.
+  // Round 11 (Lucky A10: "Use diminishing returns so a score does not fall to 0 because of the
+  // number of rules"): in each area the worst issue takes its full points, and each further one a
+  // little less (the 5th takes half, the 13th a quarter). Many small issues lower a score; they
+  // cannot wipe it out the way one blocking bug can.
+  const each = Object.fromEntries(tested.map((c) => [c, [] as number[]])) as Record<Category, number[]>;
   for (const g of groupFindings(findings.filter((f) => !isEnvDependent(f)))) {
     if (!(g.first.category in penalty)) continue;
     const spread = Math.min(1, g.pages.length / pages);
-    penalty[g.first.category] += PENALTY[g.severity] * (0.5 + 0.5 * spread);
+    each[g.first.category].push(PENALTY[g.severity] * (0.5 + 0.5 * spread));
   }
+  for (const cat of tested) penalty[cat] = diminished(each[cat]);
   const scores: Partial<Record<Category, number>> = {};
   for (const cat of tested) scores[cat] = Math.max(0, Math.round(100 - penalty[cat]));
   let overallScore = tested.length ? Math.round(tested.reduce((s, c) => s + (scores[c] ?? 100), 0) / tested.length) : 0;

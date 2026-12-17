@@ -138,6 +138,13 @@ const kb = (n: number) => (n < 1024 ? `${n} bytes` : n < 1048576 ? `${(n / 1024)
  * Checks one output file against what it should be. `previewDir` gets small pictures of the
  * pages (named with `prefix`), for the report.
  */
+/** Round 11: a picture so small for its size that it can only be one flat colour. Pure, for tests. */
+export function looksBlank(type: string, bytes: number, pixels: number): boolean {
+  if (pixels < 40_000) return false;
+  const perPixel = bytes / pixels;
+  return type === "png" ? perPixel < 0.004 && bytes < 4_000 : type === "jpg" ? perPixel < 0.006 && bytes < 6_000 : false;
+}
+
 export async function checkOutput(file: string, expect: OutputExpectation, previewDir: string, prefix: string): Promise<OutputCheck> {
   const buf = await readFile(file);
   const type = sniff(buf);
@@ -159,10 +166,25 @@ export async function checkOutput(file: string, expect: OutputExpectation, previ
     const colours: ({ rgb: [number, number, number] | null; blank: boolean })[] = [];
     if (await has("pdftoppm")) {
       try {
-        const info = await run("pdfinfo", ["-f", "1", "-l", "50", file], { timeout: 30_000 });
+        const info = await run("pdfinfo", ["-f", "1", "-l", "50", file], { timeout: 30_000 }).catch((e: Error & { stderr?: string }) => {
+          // Round 11 (B8): a PDF that still asks for a password is not "damaged": say so.
+          if (/password/i.test(`${e.message} ${e.stderr ?? ""}`)) {
+            ok(!expect.unlocked, expect.unlocked ? "The PDF is still locked with a password" : "The PDF asks for a password to open");
+            return { stdout: "" };
+          }
+          throw e;
+        });
         const m = /Pages:\s+(\d+)/.exec(info.stdout);
         if (m) pages = Number(m[1]);
         for (const s of info.stdout.matchAll(/Page\s+\d+\s+size:\s+([\d.]+) x ([\d.]+) pts(?: \(([^)]+)\))?/g)) sizes.push(s[3] ? s[3] : `${Math.round(Number(s[1]))} x ${Math.round(Number(s[2]))} pt`);
+        // Round 11 (Lucky B8): a rotate tool turns the pages; an unlock tool gives a file with no password.
+        if (expect.rotated) {
+          // Turned by a rotation flag, or drawn landscape (the test files are upright A4).
+          const size1 = /Page\s+1\s+size:\s+([\d.]+) x ([\d.]+)/.exec(info.stdout);
+          const turned = /Page\s+1\s+rot:\s+(90|180|270)\b/.test(info.stdout) || (size1 ? Number(size1[1]) > Number(size1[2]) : false);
+          ok(turned, turned ? "The pages are turned (rotated)" : "The pages are not turned: the file looks the same way up as the original");
+        }
+        if (expect.unlocked) ok(!/Encrypted:\s+yes/.test(info.stdout), /Encrypted:\s+yes/.test(info.stdout) ? "The PDF is still locked with a password" : "The PDF opens without a password");
       } catch {
         /* pdfinfo missing or the file is damaged: the page count above stays */
       }
@@ -203,13 +225,44 @@ export async function checkOutput(file: string, expect: OutputExpectation, previ
   } else if (["png", "jpg", "gif", "webp"].includes(type)) {
     const size = imageSize(buf);
     if (size) ok(size.w > 1 && size.h > 1, `Picture ${size.w} x ${size.h} pixels`);
+    // Round 11 (Lucky B8: "JPG and PNG: size right, not blank"): a picture of one flat colour packs into
+    // almost nothing; a real picture of this size cannot. Only a near-certain case is called blank.
+    if (size && looksBlank(type, buf.length, size.w * size.h)) ok(false, `The picture looks blank (one flat colour: ${kb(buf.length)} for ${size.w} x ${size.h} pixels)`);
+    if (size && expect.width && expect.height) {
+      const same = size.w === expect.width && size.h === expect.height;
+      ok(same, same ? `The picture is ${size.w} x ${size.h}, the size asked for` : `The picture is ${size.w} x ${size.h}, but ${expect.width} x ${expect.height} was asked for`);
+    }
   } else if (["zip", "docx", "xlsx", "pptx"].includes(type)) {
     try {
-      const entries = Object.keys(unzipSync(new Uint8Array(buf)));
+      const files = unzipSync(new Uint8Array(buf));
+      const entries = Object.keys(files);
       ok(entries.length > 0, `The ${type.toUpperCase()} opens and holds ${entries.length} file(s)`);
+      // Round 11 (Lucky B8): what is inside, not only that it opens.
+      if (type === "zip") {
+        const shown = entries.filter((e) => !e.endsWith("/")).slice(0, 8);
+        if (shown.length) ok(true, `Inside: ${shown.join(", ")}${entries.length > 8 ? ` and ${entries.length - 8} more` : ""}`);
+      }
+      if (type === "docx") {
+        const xml = Buffer.from(files["word/document.xml"] ?? new Uint8Array()).toString("utf8");
+        const words = (xml.match(/<w:t[^>]*>[^<]+<\/w:t>/g) ?? []).length;
+        const tables = (xml.match(/<w:tbl>/g) ?? []).length;
+        ok(words > 0, words > 0 ? `The Word file has text${tables ? ` and ${tables} table${tables === 1 ? "" : "s"}` : ""}` : "The Word file opens but has no text in it");
+      }
+      if (type === "xlsx") {
+        const sheets = entries.filter((e) => /^xl\/worksheets\/sheet\d+\.xml$/.test(e));
+        const cells = sheets.reduce((n, e) => n + (Buffer.from(files[e]).toString("utf8").match(/<c [^>]*>(?:<f>[^<]*<\/f>)?<v>/g) ?? []).length, 0);
+        ok(cells > 0, cells > 0 ? `The spreadsheet has ${sheets.length} sheet${sheets.length === 1 ? "" : "s"} and ${cells} filled cell${cells === 1 ? "" : "s"}` : "The spreadsheet opens but every cell is empty");
+      }
     } catch {
       ok(false, `The ${type.toUpperCase()} file is damaged and does not open`);
     }
+  }
+  // Round 11 (Lucky B8: "the download name and extension"): the name says what the file is.
+  const ext = path.extname(out.name).slice(1).toLowerCase();
+  const sameKind = (e: string) => e === type || (e === "jpeg" && type === "jpg") || (e === "jpg" && type === "jpeg");
+  if (out.name && !/^(output|file opened in a new tab)$/.test(out.name) && type !== "html" && type !== "unknown") {
+    if (!ext) ok(false, `The file's name ("${out.name}") has no extension, so the computer may not know how to open it`);
+    else if (!sameKind(ext) && ["pdf", "png", "jpg", "jpeg", "webp", "gif", "zip", "docx", "xlsx", "pptx"].includes(ext)) ok(false, `The file is named .${ext} but it is a ${type.toUpperCase()} file`);
   }
   return out;
 }

@@ -13,7 +13,7 @@ import { isEnvDependent } from "./runner/score.js";
 const SEV_WEIGHT: Record<Severity, number> = { critical: 100, high: 40, medium: 12, low: 3, info: 0 };
 const CONF_WEIGHT = { high: 1, medium: 0.75, low: 0.4 } as const;
 /** Rules that mean a main task is broken (the thing visitors come for). */
-const TASK = /^(ai-tester:(upload-convert|login|cart-checkout|contact-submit|search)$|journey:|page-load-failed|page-error-status|broken-link$|track:ga4-silent|infra:domain-expiring)/;
+const TASK = /^(ai-tester:(upload-convert|login|cart-checkout|store-journey|contact-submit|search)$|journey:|page-load-failed|page-error-status|broken-link$|track:ga4-silent|infra:domain-expiring)/;
 
 /**
  * Blockers: things that stop a visitor or break the law for every visitor, however few pages they

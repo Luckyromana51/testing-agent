@@ -1,6 +1,6 @@
 import path from "node:path";
 import { chromium } from "playwright";
-import { isPrivateHost, registrableDomain, systemDns, type DnsLookup } from "../agents/web/domain.js";
+import { isPrivateHost, platformNote, platformOf, registrableDomain, systemDns, type DnsLookup } from "../agents/web/domain.js";
 import { WEB_PRODUCTS } from "../products.js";
 import type { Tool, ToolContext, ToolFinding, ToolOutput } from "./types.js";
 
@@ -255,6 +255,8 @@ export const lookalikeTool: Tool = {
   async run(ctx: ToolContext): Promise<ToolOutput> {
     const host = new URL(ctx.startUrl).hostname;
     if (isPrivateHost(host)) return { findings: [], summary: ["The site is on a private address: nothing to check"], tested: "Nothing: private address" };
+    const platform = platformOf(host);
+    if (platform) throw new Error(platformNote(host, platform, "its domain name and names that look like it"));
     const domain = registrableDomain(host);
     const d = systemDns();
     const own = [...(await d.a(domain).catch(() => [])), ...(await d.a(host).catch(() => []))];

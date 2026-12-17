@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { strToU8, zipSync } from "fflate";
@@ -124,6 +124,12 @@ export interface FileSet {
   pages4?: TestFile;
   /** What the good files are: images, pdf, docx, text. */
   family: "image" | "pdf" | "docx" | "text" | "other";
+  /** Round 11 (B9): the awkward files real users upload (password, damaged, empty, long, odd names...). */
+  edge?: import("./edge-files.js").EdgeFile[];
+  /** Round 11 (B10): the limits the tool's page states ("Up to 10 files · 50 MB"). */
+  limits?: import("./tool-coverage.js").ToolLimits;
+  /** Round 11 (B12): the promises the tool's page makes ("works in your browser", "no sign-up"). */
+  claims?: import("./tool-coverage.js").Claim[];
   /** The format of the good files. */
   format: string;
 }
@@ -166,4 +172,20 @@ export async function makeFileSet(dir: string, accept: string, count = 3, hint =
   const wrong = await save(`glv-not-really-a-file.${wrongExt}`, Buffer.from("This is plain text, not a real file. GLV test.\n"), `A text file named .${wrongExt} (not a real ${wrongExt})`);
   const pages4 = family === "pdf" ? await save("glv-test-4-pages.pdf", makePdf(TEST_COLOURS.slice(0, 4), "GLV 4-page file"), "PDF of 4 pages: red, green, blue, orange", TEST_COLOURS[0]) : undefined;
   return { good, wrong, family, format, ...(pages4 ? { pages4 } : {}) };
+}
+
+const MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", heic: "image/heic", pdf: "application/pdf", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation", txt: "text/plain", csv: "text/csv", zip: "application/zip" };
+
+/**
+ * Round 11: the files to hand a file picker. The test browser drops a file whose path is not plain
+ * ASCII (a Hindi or Chinese name arrives as no file at all), which would blame the site for our own
+ * miss. Such files go in as their bytes, under their real name, so the page gets exactly what a
+ * person's browser sends.
+ */
+export async function pickerFiles(paths: string | string[]): Promise<string[] | { name: string; mimeType: string; buffer: Buffer }[]> {
+  const list = Array.isArray(paths) ? paths : [paths];
+  if (list.every((p) => /^[\x20-\x7e]*$/.test(p))) return list;
+  return Promise.all(
+    list.map(async (p) => ({ name: path.basename(p), mimeType: MIME[path.extname(p).slice(1).toLowerCase()] ?? "application/octet-stream", buffer: await readFile(p) })),
+  );
 }

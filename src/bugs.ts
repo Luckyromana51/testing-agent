@@ -19,6 +19,54 @@ export type { BugChange } from "./history.js";
 
 /** What should happen, for the common checks. Every bug gets one: see expectedOf. */
 const EXPECTED: [RegExp, string][] = [
+  // Round 11 (Lucky A14, C8: "No cross-Domain Misconfiguration", "No sub Resource Integrity Attribute
+  // Missing", "No font display", "Should be: No hTML error.", a reversed sitemap line): hand-written
+  // "Should be" text for the rules whose titles do not turn into a sentence.
+  [/^family:html-errors$|^html:error$/, "The HTML passes the W3C checker with no errors."],
+  [/^family:js-only$|^seo:(js-only-content|js-only-links|js-only-tags|content-needs-js|links-need-js)$/, "The page's text, headings and links are in the HTML the server sends, so search engines and link previews see them without running JavaScript."],
+  [/^family:form-no-notice$|^dpdp:form-no-notice$/, "Every form that asks for personal details has a short line under it saying what the data is used for, with a link to the privacy notice."],
+  [/^seo:orphan-page$/, "Every page in the sitemap is linked from at least one other page (or is taken out of the sitemap)."],
+  [/^testssl:ipv4_in_header$/, "The HTTP headers name no internal server addresses."],
+  [/^testssl:(cert_|cert$|OCSP)/, "The HTTPS certificate is valid, trusted, matches the address and can be checked for revocation."],
+  [/^testssl:HSTS/, "The site sends Strict-Transport-Security with a max-age of at least 180 days."],
+  [/^testssl:(cipher|TLS1|SSLv|FS|RC4|BREACH|LUCKY13|SWEET32|BEAST|ROBOT|POODLE|FREAK|LOGJAM|DROWN|CRIME|TLS_session|session_ticket|secure_client_renego|renegotiation)/, "The server offers only TLS 1.2 and 1.3 with modern ciphers."],
+  [/^zap:10098$/, "Only the site's own addresses may read its answers from a browser (no Access-Control-Allow-Origin: * on pages with private data)."],
+  [/^zap:90003$/, "Scripts and styles loaded from other sites carry an integrity (SRI) hash, so a changed copy is refused."],
+  [/^zap:10017$/, "Scripts from other sites come only from trusted sources and carry an integrity (SRI) hash."],
+  [/^zap:10020$/, "The page tells browsers that other sites may not show it in a frame (CSP frame-ancestors or X-Frame-Options)."],
+  [/^zap:10021$/, "Every answer sends X-Content-Type-Options: nosniff."],
+  [/^zap:(10035|10035-\d)$/, "The site sends Strict-Transport-Security with a max-age of at least 180 days."],
+  [/^zap:10036$/, "The Server header does not give away the server software or its version."],
+  [/^zap:10037$/, "No X-Powered-By header gives away the software the site runs on."],
+  [/^zap:10027$/, "The page's code holds no comments that give away how it works (passwords, to-dos, internal names)."],
+  [/^zap:10015$/, "Pages with private data tell browsers not to keep a copy (Cache-Control: no-store)."],
+  [/^zap:10049$/, "Pages with private data are not stored by shared caches."],
+  [/^zap:10054$/, "Every cookie sets SameSite=Lax or SameSite=Strict."],
+  [/^zap:10010$/, "Session cookies set HttpOnly, so scripts cannot read them."],
+  [/^zap:10011$/, "Every cookie over HTTPS sets Secure."],
+  [/^zap:10096$/, "Answers hold no server timestamps that give away internal details."],
+  [/^zap:10063$/, "The site sends a Permissions-Policy header that turns off browser features it does not use (camera, microphone, location)."],
+  [/^zap:10202$/, "Every form that changes data carries an anti-CSRF token."],
+  [/^zap:10003$/, "The page loads no JavaScript library with known security holes."],
+  [/^zap:10023$/, "Error pages show no debug details (stack traces, file paths, versions)."],
+  [/^zap:(40012|40014|40016|40017|40026)$/, "Text typed into the page is shown as text, never run as code."],
+  [/^zap:(40018|40019|40020|40021|40022|40024|40027)$/, "Text typed into the page never changes the database query."],
+  [/^zap:10031$/, "Values from the address are never used inside the page's HTML attributes without escaping."],
+  [/^zap:10044$/, "Redirect answers carry no page content."],
+  [/^zap:10109$/, "This is a note that the site is a modern web application (no problem in itself)."],
+  [/^zap:/, "The OWASP ZAP check passes: nothing it reports on this page."],
+  [/^lighthouse:perf-font-display/, "Text stays visible while web fonts load (font-display: swap)."],
+  [/^lighthouse:perf-dom-size/, "The page has fewer than 1,500 elements."],
+  [/^lighthouse:perf-(cumulative-layout-shift|cls)/, "Nothing on the page jumps while it loads (CLS under 0.1)."],
+  [/^lighthouse:perf-(uses-text-compression)/, "Text files (HTML, CSS, JavaScript) are sent compressed (gzip or Brotli)."],
+  [/^lighthouse:perf-(uses-long-cache-ttl|cache-insight)/, "Pictures, scripts and styles are cached by the browser for a long time."],
+  [/^lighthouse:perf-(uses-optimized-images|modern-image-formats|uses-responsive-images|offscreen-images|image-delivery-insight)/, "Pictures are compressed, in WebP or AVIF, at the size they are shown, and the ones below the first screen load later."],
+  [/^lighthouse:perf-total-byte-weight/, "The page downloads less than 3 MB."],
+  [/^lighthouse:perf-redirects/, "The page opens without extra redirects."],
+  [/^lighthouse:perf-third-part/, "Scripts from other companies do not slow the page down."],
+  [/^lighthouse:perf-(lcp-discovery-insight|prioritize-lcp-image)/, "The main picture is found and loaded first (preloaded, not lazy-loaded)."],
+  [/^lighthouse:perf-document-latency-insight/, "The page's HTML arrives quickly, compressed and without redirects."],
+  [/^ux:dead-end|dead-end/, "Every page has links to the rest of the site (sign-in screens excepted)."],
   [/^family:privacy-notice$/, "The privacy notice says, in plain words, what data is collected and why, how to withdraw consent and how to complain (the grievance officer and the Data Protection Board), in the languages its users read."],
   [/^perf:lcp$/, "The main content shows within 2.5 s."],
   // Round 8 (Lucky: "fix the backwards Expected line"): the title "PDF is a scanned image with no
@@ -28,6 +76,7 @@ const EXPECTED: [RegExp, string][] = [
   [/^lighthouse:bp-errors-in-console$/, "The browser console shows no errors while the page loads."],
   [/^lighthouse:bp-third-party-cookies$/, "The page sets no third-party cookies (they will be blocked by browsers)."],
   [/^(failed-request|broken-resource)$/, "Every file the page needs (scripts, styles, pictures, fonts) loads."],
+  [/^server-error-response$/, "Every call the page makes to the server answers without a server error (no HTTP 500-599)."],
   [/^doc:pdf-scanned$/, "The PDF has real text that screen readers and search can read, not only pictures of pages."],
   [/^doc:pdf-untagged$/, "The PDF is tagged: headings, lists, tables and a reading order for screen readers."],
   [/^doc:pdf-no-language$/, "The PDF says its language, so screen readers use the right voice."],
@@ -41,6 +90,7 @@ const EXPECTED: [RegExp, string][] = [
   [/^perf:ttfb$/, "The server starts answering within 0.8 s."],
   [/^perf:cls$/, "Nothing on the page jumps while it loads (CLS under 0.1)."],
   [/^heavy-page$/, "The page downloads less than 3 MB."],
+  [/^perf:dom-size$/, "The page has fewer than 3,000 elements."],
   [/^slow-page$/, "The page finishes loading within 10 s."],
   [/^family:slow-load$/, "Pages show their main content within 2.5 s and answer within 0.8 s."],
   [/^family:email-dns$/, "The domain's email and DNS records are set to protect: DMARC p=reject or p=quarantine, MTA-STS enforce, DNSSEC on, a CAA record."],
@@ -52,7 +102,8 @@ const EXPECTED: [RegExp, string][] = [
   [/^family:consent-agree$|consent-/, "The \"I agree\" button is visible and can be pressed on every screen size."],
   [/^family:csp$|csp-weak|no-csp/, "Every page sends a strict Content-Security-Policy header."],
   [/csp-violation/, "The page loads nothing its own Content-Security-Policy blocks."],
-  [/^family:weak-tls$|^testssl:/, "The server offers only TLS 1.2 and 1.3 with modern ciphers."],
+  [/^family:weak-tls$/, "The server offers only TLS 1.2 and 1.3 with modern ciphers."],
+  [/^testssl:/, "The server's HTTPS setup passes this testssl.sh check."],
   [/^family:lookalike$|^lookalike:/, "No one else owns domains that look like the site's."],
   [/^family:focus-visible$|focus/, "Every link, button and field shows a clear outline when it is reached with the keyboard."],
   [/^family:small-text$|small-text|tiny-font/, "Body text is at least 16 px on a phone."],
@@ -87,7 +138,16 @@ const EXPECTED: [RegExp, string][] = [
   [/staging|exposed-host|demo-host|open-host/, "Staging, test and admin hosts ask for a login or are not reachable from the internet."],
   [/localbusiness/i, "The site has LocalBusiness structured data (name, address, phone, hours)."],
   [/published|updated-date|freshness/, "Content pages show when they were published and last updated."],
-  [/^zap:10044$|redirect/, "Redirect answers carry no page content."],
+  [/^(seo:redirect-chain|redirect-chain)$/, "Each old address goes to its new page in one redirect."],
+  [/^(app:login-open-redirect|probe:open-redirect|hack:search-redirect|iast:taint-redirect)$/, "The site sends visitors only to its own pages, never to an address written into the link."],
+  [/^perf:redirected-file$/, "Files are linked by their final address, with no redirect."],
+  [/^redirect:trailing-slash$/, "Each page has one address: the form with or without the trailing slash redirects to the other."],
+  [/^redirect:www-both-live$/, "Only one of www and non-www shows the site; the other redirects to it with a 301."],
+  [/^redirect:www-elsewhere$/, "The www and non-www addresses lead to the same site."],
+  [/^redirect:www-temporary$/, "The www redirect is permanent (301 or 308)."],
+  [/^sec:no-https-redirect$/, "Every http:// address redirects to https:// with a 301."],
+  [/^seo:internal-redirect$/, "Internal links point straight to the final address, with no redirect."],
+  [/^server:icmp-redirects$/, "The server ignores ICMP redirects."],
   [/^lighthouse:perf-tbt$/, "Total Blocking Time is under 200 ms on a phone."],
   [/^lighthouse:perf-mainthread/, "The browser's main thread works less than 2 s to show the page on a phone."],
 ];
@@ -100,6 +160,32 @@ const SINGULAR = new RegExp(`^(.+?)\\s${ADVERB}(${VERB})(e?s)\\b(.*)$`, "i");
 const PLURAL = new RegExp(`^(.+?s)\\s${ADVERB}(${VERB})\\b(.*)$`, "i");
 /** A title with a verb in it ("Pages load slowly"), not just a name ("Spelling mistakes on the page"). */
 const HAS_VERB = new RegExp(`\\b(is|are|was|were|has|have|can|cannot|may|does|do|${VERB})(e?s|ed)?\\b`, "i");
+
+/**
+ * Lower-cases a name's first letter for the middle of a sentence, except where it is an acronym or a
+ * proper name ("HTML error", "Cross-Domain Misconfiguration" stay as they are: Lucky's "No hTML error").
+ */
+const keepCase = (s: string) => (/^[A-Z][A-Z0-9]|^[A-Z][a-z]+[-\s][A-Z]/.test(s) ? s : `${s.charAt(0).toLowerCase()}${s.slice(1)}`);
+
+const words = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+/**
+ * Round 11 (Lucky A14, C8): a made-up "Should be" that reads wrong is not shown: one that repeats
+ * the title word for word, a doubled or broken negative ("No no", "does not link…", "not not"),
+ * a word with a capital inside it ("hTML"), or a name that still ends in "Missing". Pure, for tests.
+ */
+export function readsWrong(expected: string, title: string): boolean {
+  const e = words(expected);
+  const t = words(title.replace(/\s*\([^)]*\)\s*$/, ""));
+  // "No spelling mistakes on the page." for "Spelling mistakes on the page" is a real expected result;
+  // only the same words again (give or take "the") read wrong.
+  if (!e || e === t || (t.length > 12 && e.replace(/^the /, "") === t.replace(/^the /, ""))) return true;
+  if (/\b(no|not) (no|not|does|did|do)\b|\bnot not\b|\bdoes not (link|links)…|\bno does\b/i.test(expected)) return true;
+  if (/(^|\s)[a-z][A-Z]{2,}/.test(expected)) return true;
+  if (/^No .*\b(missing|absent)\.?$/i.test(expected)) return true;
+  if (/^No (sub|cross|font|no)\b/.test(expected)) return true;
+  return false;
+}
 
 /** "Privacy notice does not explain X" -> "The privacy notice explains X": the expected result from the bug's own words. */
 function positive(title: string): string | undefined {
@@ -123,6 +209,8 @@ function positive(title: string): string | undefined {
     // An advice title (Lighthouse's "Reduce unused JavaScript"): the advice done.
     [/^(?:reduce|minimi[sz]e|limit|shorten)\s+(.+)$/i, (m) => `${cap(m[1])} ${noun(m[1])} kept to a minimum`],
     [/^(?:eliminate|avoid|remove|get rid of)\s+(.+)$/i, (m) => `No ${m[1]}`],
+    // Round 11 (Lucky: "No sub Resource Integrity Attribute Missing"): a name ending in "Missing".
+    [/^(.+?)\s+(?:is\s+)?(?:missing|absent|not set|not found)$/i, (m) => `${m[1]} ${/s$/i.test(m[1].split(/\s+/).pop() ?? "") && !/(ss|us|is)$/i.test(m[1]) ? "are" : "is"} in place`],
     [/^properly\s+(\w+)\s+(.+)$/i, (m) => `The page ${third(m[1].toLowerCase())} ${m[2]} properly`],
     [/^efficiently\s+(\w+)\s+(.+)$/i, (m) => `The page ${third(m[1].toLowerCase())} ${m[2]} efficiently`],
     [/^(use|serve|enable|preload|preconnect|defer|minify|compress|ensure|add|set|provide|keep|make|optimi[sz]e|lazy-load|replace|include|specify|show|display|allow|uses?)\s+(.+)$/i, (m) => `The page ${third(m[1].toLowerCase().replace(/s$/, ""))} ${m[2]}`],
@@ -172,7 +260,7 @@ function positive(title: string): string | undefined {
     [new RegExp(`^(${VERB})(e?s)\\b(.*)$`, "i"), (m) => `It does not ${m[1].toLowerCase()}${m[3]}`],
     // A name, not a sentence ("Spelling mistakes on the page"): the page has none of it.
     // Not for a sentence that starts with "The", "A" or "This" (Lucky: "No the phone number differs…").
-    [/^(?!.*\b(?:is|are|has|have|can|may|does|do)\b)(.+)$/i, (m) => (HAS_VERB.test(m[1]) || /^(the|a|an|this|these|those|its?|your|our)\s/i.test(m[1]) ? "" : `No ${m[1].charAt(0).toLowerCase()}${m[1].slice(1)}`)],
+    [/^(?!.*\b(?:is|are|has|have|can|may|does|do)\b)(.+)$/i, (m) => (HAS_VERB.test(m[1]) || /^(the|a|an|this|these|those|its?|your|our)\s/i.test(m[1]) ? "" : `No ${keepCase(m[1])}`)],
   ];
   for (const [re, make] of rules) {
     const m = re.exec(t);
@@ -192,7 +280,12 @@ function shouldOf(detail: string): string | undefined {
 }
 
 export function expectedFor(key: string, rule: string, title = "", detail = ""): string | undefined {
-  return EXPECTED.find(([re]) => re.test(key) || re.test(rule))?.[1] ?? (title ? positive(title) : undefined) ?? (detail ? shouldOf(detail) : undefined);
+  const hand = EXPECTED.find(([re]) => re.test(key) || re.test(rule))?.[1];
+  if (hand) return hand;
+  const made = title ? positive(title) : undefined;
+  if (made && !readsWrong(made, title)) return made;
+  const should = detail ? shouldOf(detail) : undefined;
+  return should && !readsWrong(should, title) ? should : undefined;
 }
 
 /** Root-cause fixes for joined bugs (one fix for all the checks that saw it). */
@@ -219,6 +312,7 @@ const PARTS: [RegExp, string, string][] = [
   [/^lighthouse:perf-bootup-time$/, "JavaScript run time (simulated phone)", "under 2 s"],
   [/^lighthouse:perf-render-blocking/, "Files that block the first paint", "none"],
   [/^heavy-page$/, "Page weight", "under 3 MB"],
+  [/^perf:dom-size$/, "Elements on the page", "under 3,000"],
   [/^perf:no-cdn$/, "CDN", "files served from a CDN"],
   [/^perf:no-http2$/, "HTTP/2", "on"],
   [/^lighthouse:perf-unused-javascript$/, "Unused JavaScript", "under 20 KB per page"],
@@ -226,6 +320,42 @@ const PARTS: [RegExp, string, string][] = [
   [/^lighthouse:perf-(uses-http2|modern-http-insight)$/, "Modern HTTP (HTTP/2 or HTTP/3)", "on for every file"],
   [/^lighthouse:perf-legacy-javascript/, "Old-browser JavaScript sent to modern browsers", "none"],
 ];
+
+/**
+ * Round 11 (Lucky B1: "'Pages load slowly' says 'The main content appears within 2.5 s', but the
+ * value is 'Total Blocking Time is 480 ms', and the Fix talks about the hero image"): each speed
+ * part has its own fix, and the card's "Should be" and "Fix" come from the parts really found.
+ */
+const PART_FIX: [RegExp, string][] = [
+  [/^(perf:lcp|lighthouse:perf-lcp)$/, "Make the largest element in the first screen (usually the hero image or heading) appear sooner: serve the picture as WebP or AVIF at the size it is shown, preload it and do not lazy-load it."],
+  [/^(perf:ttfb|lighthouse:perf-server-response-time)$/, "Make the server answer sooner: turn on full-page caching (LiteSpeed Cache on Hostinger) and put the site behind a CDN."],
+  [/^lighthouse:perf-tbt$/, "Keep the browser free to react: defer or remove scripts that run while the page loads (chat widgets, trackers, big bundles), split long tasks, and load third-party scripts after the page is shown."],
+  [/^lighthouse:perf-(mainthread-work-breakdown|bootup-time)$/, "Cut the JavaScript that runs on load: remove unused libraries, split the bundle by page, and defer what is not needed for the first screen."],
+  [/^(perf:fcp|lighthouse:perf-fcp|lighthouse:perf-si)$/, "Show something sooner: inline the CSS for the first screen, and defer the scripts and styles that block the first paint."],
+  [/^lighthouse:perf-render-blocking/, "Load the blocking scripts with defer or async, and inline the CSS the first screen needs."],
+  [/^lighthouse:perf-unused-(javascript|css-rules)$/, "Remove the JavaScript and CSS the page does not use, or load it only on the pages that need it."],
+  [/^lighthouse:perf-legacy-javascript/, "Build the scripts for modern browsers, without old-browser polyfills."],
+  [/^(perf:no-cdn)$/, "Serve the site's files from a CDN near each visitor (Cloudflare's free plan or Hostinger's CDN)."],
+  [/^(perf:no-http2|lighthouse:perf-(uses-http2|modern-http-insight))$/, "Turn on HTTP/2 or HTTP/3 in the web server or CDN."],
+  [/^heavy-page$/, "Make the page lighter: compress pictures, remove unused files and load videos only when played."],
+  [/^perf:dom-size$/, "Show long lists in pages or load them as the visitor scrolls, and remove hidden copies of menus and content."],
+  [/^slow-page$/, "Find what keeps the page loading (a slow script, a large file, a third-party widget) in the browser's Network tab, and defer or remove it."],
+];
+
+/** The "Should be" and "Fix" of a speed bug from the parts it really has. Pure, for tests. */
+export function speedTexts(items: Pick<Finding, "rule" | "lcpElement">[]): { expected?: string; fix?: string; lcp: boolean } {
+  const rules = [...new Set(items.map((x) => x.rule))];
+  const lcp = rules.some((r) => /^(perf:lcp|lighthouse:perf-lcp)$/.test(r));
+  const lcpEl = items.find((x) => x.lcpElement)?.lcpElement;
+  const limits = [...new Set(rules.map((r) => PARTS.find(([re]) => re.test(r))).filter((m): m is [RegExp, string, string] => Boolean(m)).map(([, name, limit]) => `${name.replace(/\s*\(.*\)$/, "")} ${limit}`))];
+  const expected = lcp
+    ? `The main content${lcpEl ? ` (${lcpEl})` : ""} appears within 2.5 s${rules.includes("perf:ttfb") ? ", and the server answers within 0.8 s" : ""}.`
+    : limits.length
+      ? `${limits.slice(0, 4).join("; ")}.`.replace(/^./, (c) => c.toUpperCase())
+      : undefined;
+  const fixes = [...new Set(rules.map((r) => PART_FIX.find(([re]) => re.test(r))?.[1]).filter((x): x is string => Boolean(x)))];
+  return { ...(expected ? { expected } : {}), ...(fixes.length ? { fix: `${fixes.slice(0, 4).join(" ")} Re-test: each line should pass.` } : {}), lcp };
+}
 
 const NUM_UNIT = /(\d[\d,]*(?:\.\d+)?)\s?(ms|s|KB|MB|fps|px)\b/;
 const toNum = (s: string) => Number(s.replace(/,/g, ""));
@@ -520,7 +650,22 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
   const speed = speedItems.length ? speedOf(lcp.length ? lcp : speedItems) : null;
   let title: string;
   const loadNote = speed && !speed.alone && g.items.some((x) => x.underLoad) ? " (measured under load)" : "";
-  if (g.key === "family:slow-load") title = speed?.headline ? `Pages load slowly: main content takes ${speed.headline} to appear${loadNote}` : f.title;
+  const speedText = g.key === "family:slow-load" || rep.rule === "perf:lcp" ? speedTexts(g.items) : undefined;
+  if (g.key === "family:slow-load") {
+    // Round 11 (Lucky B1): the title names the failing metric, its value and its limit.
+    // Round 11 (Lucky C6: "'Pages load slowly' with no number"): with several parts and no LCP,
+    // the title names the first part that has a number (in the order of PARTS), and how many more.
+    const withNumber = !speedText?.lcp ? PARTS.map((p) => ({ p, items: g.items.filter((x) => p[0].test(x.rule)) })).find((x) => x.items.length && x.items.some((i) => NUM_UNIT.test(i.title) || NUM_UNIT.test(i.evidence ?? ""))) : undefined;
+    const one = withNumber?.p;
+    const its = withNumber?.items ?? [];
+    const value = one ? (spread(its)?.worst ?? NUM_UNIT.exec(its[0].title)?.[0] ?? NUM_UNIT.exec(its[0].evidence ?? "")?.[0]) : undefined;
+    const others = one ? new Set(g.items.filter((x) => !one[0].test(x.rule)).map((x) => PARTS.find(([re]) => re.test(x.rule))?.[1] ?? x.rule)).size : 0;
+    title = speed?.headline && speedText?.lcp
+      ? `Pages load slowly: main content takes ${speed.headline} to appear${loadNote}`
+      : one && value
+        ? `Pages load slowly: ${one[1].replace(/\s*\(.*\)$/, "")} is ${value} (should be ${one[2]})${others ? `, and ${others} more speed problem${others === 1 ? "" : "s"}` : ""}`
+        : f.title;
+  }
   else if (speed?.headline && !fam) title = rep.title.replace(NUM_UNIT, speed.headline) + loadNote;
   else if (fam) title = f.title;
   else {
@@ -543,18 +688,15 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
   const joined = fam && parts.length > 0;
   // Round 10 (Lucky: "'Pages load slowly' has a CDN 'Should be'. Show the LCP element and the
   // measured value"): a slow page's "Should be" names the main content element, never another part's rule.
-  const lcpEl = g.items.find((x) => x.lcpElement)?.lcpElement;
-  const slowExpected =
-    g.key === "family:slow-load" || (rep.rule === "perf:lcp" && speed)
-      ? `The main content${lcpEl ? ` (${lcpEl})` : ""} appears within 2.5 s${g.items.some((x) => /^perf:ttfb$/.test(x.rule)) ? ", and the server answers within 0.8 s" : ""}.`
-      : undefined;
+  const slowExpected = g.key === "family:slow-load" || (rep.rule === "perf:lcp" && speed) ? speedText?.expected : undefined;
   const expected =
     slowExpected ??
     (joined ? undefined : rep.expected) ??
     expectedFor(fam && !parts.length ? "" : g.key, rep.rule, rep.title, rep.detail) ??
     (parts.length ? `Each line below passes: ${parts.filter((p) => p.expected).map((p) => `${p.name.replace(/\s*\(.*\)$/, "")} ${p.expected}`).slice(0, 3).join(", ")}.` : undefined) ??
-    // Round 8 (Lucky: "The page passes the '8 buttons…' check" reads oddly): plain words instead.
-    `The page no longer has this problem: ${plainText(rep.title).replace(/\.$/, "").replace(/^\d[\d,]*\s+/, "").replace(/^./, (c) => c.toLowerCase())}.`;
+    // Round 11 (Lucky A14: "'The page no longer has this problem' on a bug that is still open"): plain
+    // words that say what passing looks like, never that it is already fixed.
+    "When the change in the Fix line is made, this check finds nothing on any page.";
   const actual =
     rep.actual && !useSpeed && !joined
       ? rep.actual
@@ -591,7 +733,7 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
     g.key === "family:privacy-notice"
       ? `Add a short, plain-language section to the privacy notice for each item that is missing: ${[...new Set(g.items.map((x) => /does not explain (.+?)\.?$/.exec(plainText(x.title))?.[1]).filter(Boolean))].join("; ")}. Keep what is already there.`
       : undefined;
-  const fixText = noticeFix ?? FAMILY_FIX[g.key] ?? (ownFix ? plainText(ownFix) : fix.steps === rep.detail ? split.fix ?? split.about : plainText(fix.steps));
+  const fixText = noticeFix ?? (g.key === "family:slow-load" ? speedText?.fix : undefined) ?? FAMILY_FIX[g.key] ?? (ownFix ? plainText(ownFix) : fix.steps === rep.detail ? split.fix ?? split.about : plainText(fix.steps));
   return {
     id: bugId(g),
     key: g.key,

@@ -1,3 +1,4 @@
+import { adUrlName } from "../../ad-hosts.js";
 import { finding } from "../../runner/finding.js";
 import { WEB_PRODUCTS } from "../../products.js";
 import type { Finding } from "../../types.js";
@@ -220,16 +221,36 @@ export const hackedAgent: PageAgent = {
         }),
       );
     }
-    if (facts.hiddenIframes.length) {
+    // Round 11 (Lucky): hidden frames from known ad, analytics and consent hosts are how ad and
+    // tracking code works (a 0-pixel sync frame), not malware: a Low privacy note. Only a hidden
+    // frame to an unknown host is the High "drive-by" sign.
+    const adFrames = facts.hiddenIframes.filter((src) => adUrlName(src));
+    const oddFrames = facts.hiddenIframes.filter((src) => !adUrlName(src));
+    if (oddFrames.length) {
       out.push(
         finding({
           category: "security",
           rule: "hack:hidden-iframe",
           severity: "high",
-          title: "Invisible frame loads another site",
-          detail: "A 0-pixel or hidden iframe loads a page from another site. Attackers use these to load malware or fake ad clicks. Find and remove the code that adds it.",
+          title: "Invisible frame loads an unknown site",
+          detail: "A 0-pixel or hidden iframe loads a page from another site that is not a known ad, analytics or consent service. Attackers use these to load malware or fake ad clicks. Find the code that adds it and remove it if the site did not add it on purpose.",
           pageUrl: url,
-          evidence: facts.hiddenIframes.slice(0, 5).join("\n"),
+          evidence: oddFrames.slice(0, 5).join("\n"),
+        }),
+      );
+    }
+    if (adFrames.length) {
+      const names = [...new Set(adFrames.map((src) => adUrlName(src)))];
+      out.push(
+        finding({
+          category: "security",
+          rule: "privacy:ad-iframe",
+          severity: "low",
+          title: `Hidden ad or tracking frames (${names.join(", ")})`,
+          detail: "The page loads invisible frames from known ad or tracking services. This is how their code works, not malware, but it shares visitor data with them: list them in the privacy notice and load them only after cookie consent.",
+          pageUrl: url,
+          evidence: adFrames.slice(0, 5).map((src) => `${adUrlName(src)}: ${src}`).join("\n"),
+          expected: "Ad and tracking frames load only after the visitor agrees, and the privacy notice names them.",
         }),
       );
     }

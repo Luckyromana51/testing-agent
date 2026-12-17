@@ -1,3 +1,4 @@
+import { featuresNamed } from "./tester/feature-detect.js";
 import type { ProductType, TestPlan } from "./types.js";
 
 /*
@@ -80,6 +81,7 @@ const KIND_JOURNEY: Record<string, string> = {
   "signup-validation": "Sign up",
   "upload-convert": "Upload a file, convert it and download the result",
   "cart-checkout": "Add a product to the cart and go to checkout (stop before paying)",
+  "store-journey": "Store journey: add products, remove one in the cart, go to checkout (stop before paying)",
   "main-menu": "Use the main menu to reach every section",
   "create-edit-delete": "Create, edit and delete a record (test copy)",
   "open-record": "Open a record",
@@ -93,7 +95,15 @@ const KIND_JOURNEY: Record<string, string> = {
  */
 export function draftPlan(type: ProductType, name: string, src: PlanSource = {}): TestPlan {
   const journeys = [...new Set((src.tasks ?? []).map((t) => KIND_JOURNEY[t.kind]).filter(Boolean))];
-  for (const j of JOURNEYS[type]) if (journeys.length < 6 && !journeys.some((x) => x.toLowerCase() === j.toLowerCase())) journeys.push(j);
+  // Round 11 (Lucky A3): after a test, a usual journey whose feature the site does not have ("Book a
+  // meeting" on a site with no booking) is left out of the draft: only what the site can do is planned.
+  const tested = (src.tasks ?? []).filter((t) => t.status !== "skipped");
+  const hasFeature = (j: string) => {
+    const named = featuresNamed(j);
+    if (!named.length || !tested.length) return true;
+    return named.every((f) => tested.some((t) => f.words.test(`${t.title} ${KIND_JOURNEY[t.kind] ?? ""}`)));
+  };
+  for (const j of JOURNEYS[type]) if (journeys.length < 6 && !journeys.some((x) => x.toLowerCase() === j.toLowerCase()) && hasFeature(j)) journeys.push(j);
   const found = (src.problems ?? [])
     .filter((p) => p.severity === "critical" || p.severity === "high" || p.severity === "medium")
     .slice(0, 3)

@@ -11,7 +11,7 @@
  * corrections made since.
  */
 
-export const CHECKS_VERSION = 11;
+export const CHECKS_VERSION = 12;
 
 export interface Correction {
   /** The CHECKS_VERSION that first had the corrected check. */
@@ -44,6 +44,16 @@ export const CORRECTIONS: Correction[] = [
   { version: 11, rule: /^dpdp:english-only$/, what: '"privacy notice only in English" is said only when there is a privacy notice' },
   { version: 11, rule: /^visual:[a-z-]+$/, what: "each screen of a one-page app (#/...) is compared with its own approved picture" },
   { version: 11, rule: /^ai-tester:(contact-[a-z]+|form-[a-z-]+|search-nothing)$/, what: 'a one-field chat box is not a contact form, and "No examples match." counts as a no-results message' },
+  // Round 11 (Lucky, 2026-12-17).
+  { version: 12, rule: /^surface:[a-z-]+$|^lookalike:[a-z-]+$|^email:[a-z0-9-]+$|^infra:domain-expiring$/, what: "a site on a shared platform (myshopify.com, hostingersite.com, a blog host) is tested by its exact address only: the platform's other names and its domain records belong to the platform" },
+  { version: 12, rule: /^testssl:ipv4_in_header$/, what: 'a number like "1.0.1.1" in a CDN cookie is not a server address; only a private address in the headers is reported' },
+  { version: 12, rule: /^ai-tester:(filters-sort|contact-[a-z]+|form-[a-z-]+|signup-validation|newsletter|double-submit|search-nothing|forgot-password-link|ai-goal)$/, what: "a program error of the test itself (a sort list it could not use) is \"Could not test (tool error)\", never the site's bug; hidden honeypot fields are no longer filled" },
+  { version: 12, rule: /^(form:[a-z-]+|forms:[a-z-]+)$/, what: "hidden anti-spam (honeypot) fields are never filled or reported" },
+  { version: 12, rule: /^hack:hidden-iframe$/, what: "hidden frames of known ad, analytics and consent services are a Low privacy note, not a malware sign" },
+  { version: 12, rule: /^track:(ga4-silent|no-consent-mode|double-page-view)$/, what: "the real tag type is read first: a Universal Analytics site gets its own finding, not the GA4 checks" },
+  { version: 12, rule: /^(small-tap-targets|tablet-small-targets)$/, what: "spans in a PDF preview, a canvas or an editor are not tap targets" },
+  { version: 12, rule: /^(perf:hanging-request|page-load-failed)$/, what: "a request slow only while the test loaded the site is timed again alone (3 runs) before it is reported, and a download link is not a failed page" },
+  { version: 12, rule: /^ux:(review|ai-review)$/, what: '"no links" is not a dead end on a sign-in screen' },
 ];
 
 /** The rule of a history rule key ("rule|title words@template" or "rule@template"). Pure. */

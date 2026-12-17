@@ -1,4 +1,5 @@
 import type { BrowserContext, Download, Page } from "playwright";
+import { registrableDomain } from "../agents/web/domain.js";
 
 /*
  * Round 8 (Lucky, December 2026): "Merge PDF: the button stays disabled after uploading 3 files"
@@ -130,7 +131,7 @@ const BUSY_JS = `(function () {
 })()`;
 
 /** Words a page uses when the job failed. */
-export const FAILED_WORDS = /went wrong|error|failed|could not|couldn't|unable|try again|problem|not supported|invalid|too (large|big)|exceed|timed? ?out|not (a )?valid/i;
+export const FAILED_WORDS = /went wrong|error|failed|could not|couldn't|unable|try again|problem|not supported|invalid|too (large|big)|exceed|timed? ?out|not (a )?valid|\bonly\b.{0,30}\b(are |is )?(allowed|accepted|supported)\b|(file|it) is empty|empty file|damaged|corrupt|password[- ]protected|is encrypted|too many files/i;
 /** Hints that ask for a page to be chosen ("Select at least one page", "Click the pages to remove"). */
 export const PICK_HINT = /\b(select|choose|pick|click|tap|mark)\b[^.\n]{0,30}\bpages?\b|\bpages? to (remove|delete|extract|keep|rotate)\b/i;
 /** Hints that ask for more files ("Add at least 2 PDFs"). */
@@ -295,7 +296,7 @@ export async function pressAndWait(
   page: Page,
   context: BrowserContext,
   start: () => Promise<void>,
-  o: { timeout: number; during: string[]; busy: string[]; onDownloadButton?: (text: string) => Promise<void> },
+  o: { timeout: number; during: string[]; busy: string[]; onDownloadButton?: (text: string) => Promise<void>; gaveUp?: string },
 ): Promise<Got> {
   const box: { got?: Got } = {};
   const onDl = (d: Download) => {
@@ -311,15 +312,45 @@ export async function pressAndWait(
   };
   await page.evaluate(PRE_JS).catch(() => {});
   const before = new Set(await messagesNow(page));
+  // Round 11: a crash (a page error, or the site's own server failing with 5xx) after the press, and
+  // then nothing for 15 s, ends the wait: the tool has broken, and 90 s more shows nothing new.
+  let brokeAt = 0;
+  let broke = "";
+  const site = (u: string) => {
+    try {
+      return registrableDomain(new URL(u).hostname);
+    } catch {
+      return "";
+    }
+  };
+  const own = site(page.url());
+  const onError = (e: Error) => {
+    // Only the site's own code: an ad or widget script failing elsewhere does not stop the tool.
+    const from = /(https?:\/\/[^/\s)]+)/.exec(e.stack ?? "")?.[1];
+    if (from && own && site(from) !== own) return;
+    brokeAt ||= Date.now();
+    broke ||= `the page had a JavaScript error (${e.message.split("\n")[0].slice(0, 120)})`;
+  };
+  const onResponse = (r: { status(): number; url(): string; request(): { method(): string } }) => {
+    if (r.status() < 500 || !own || site(r.url()) !== own) return;
+    brokeAt ||= Date.now();
+    broke ||= `the server failed (${r.status()} ${r.request().method()} ${r.url().replace(/[?#].*$/, "").slice(0, 120)})`;
+  };
   page.on("download", onDl);
   context.on("page", onPage);
   try {
     await start();
+    page.on("pageerror", onError);
+    page.on("response", onResponse);
     const t0 = Date.now();
     let errorAt = 0;
     let sampled = false;
     while (Date.now() - t0 < o.timeout) {
       if (box.got) return box.got;
+      if (brokeAt && Date.now() - brokeAt > BROKE_GRACE_MS) {
+        o.gaveUp = `${broke}, and nothing came in the ${Math.round(BROKE_GRACE_MS / 1000)} s after`;
+        break;
+      }
       await page.waitForTimeout(500);
       if (box.got) return box.got;
       const now = (await messagesNow(page)).filter((m) => !before.has(m));
@@ -350,5 +381,10 @@ export async function pressAndWait(
   } finally {
     page.off("download", onDl);
     context.off("page", onPage);
+    page.off("pageerror", onError);
+    page.off("response", onResponse);
   }
 }
+
+/** Round 11: how long the wait goes on after the tool crashed (a page error or a 5xx from its server). */
+export const BROKE_GRACE_MS = 15_000;

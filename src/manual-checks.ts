@@ -82,8 +82,32 @@ export function gateSevere(findings: Finding[], observed: (f: Finding) => boolea
   }
 }
 
+/**
+ * Round 11 (Lucky): one status per bug. When a check's problem was confirmed on some pages and not
+ * on others (an ad that rotates, a slow third party), the same bug showed both as "confirmed High"
+ * and as "Not confirmed". The confirmed bug stands; the pages where the repeats did not see it are
+ * named on it instead of being a second, contradicting item. Changes `findings` in place.
+ */
+export function oneStatus(findings: Finding[]): void {
+  const confirmed = new Map<string, Finding>();
+  for (const f of findings) if (!f.manual && f.confirmedBy && !confirmed.has(f.rule)) confirmed.set(f.rule, f);
+  const also = new Map<string, string[]>();
+  for (let i = findings.length - 1; i >= 0; i--) {
+    const f = findings[i];
+    if (f.manual?.kind !== "not-confirmed" || !confirmed.has(f.rule)) continue;
+    also.set(f.rule, [...(also.get(f.rule) ?? []), f.pageUrl]);
+    findings.splice(i, 1);
+  }
+  for (const [rule, pages] of also) {
+    const f = confirmed.get(rule)!;
+    const list = [...new Set(pages)];
+    f.detail += ` Also seen once on ${list.length} other page${list.length === 1 ? "" : "s"}, where the repeats did not see it again (it may come and go): ${list.slice(0, 5).join(", ")}${list.length > 5 ? ", …" : ""}.`;
+  }
+}
+
 /** Takes the "needs manual check" findings out of the list, as report items. Changes `findings` in place. */
 export function splitManual(findings: Finding[]): ManualCheck[] {
+  oneStatus(findings);
   const out: ManualCheck[] = [];
   for (let i = findings.length - 1; i >= 0; i--) {
     if (!findings[i].manual) continue;

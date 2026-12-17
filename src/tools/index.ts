@@ -4,7 +4,7 @@ import { aiTesterTool } from "./ai-tester.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { CONNECTION_TOOLS } from "../connections/tools.js";
 import path from "node:path";
-import { checkProof, hasPermission, permitFor, PERMISSION_KINDS, type Permission } from "../permission.js";
+import { checkProof, hasPermission, permitFor, PERMISSION_KINDS, provenDomains, type Permission } from "../permission.js";
 import { moduleOn, MODULES } from "../modules.js";
 import { finding } from "../runner/finding.js";
 import { scoreFindings } from "../runner/score.js";
@@ -292,6 +292,27 @@ export async function defaultChoices(product: ProductType, connections: Connecti
 }
 
 /**
+ * Round 11 (Lucky C-B2: "once the owner approves, they run on their own"): the load and attack tools
+ * a permission unlocks, added to a test someone started by hand. Never in a scheduled test (the queue
+ * leaves those out), never one that needs a file, a device, a connection or a manual start, and the
+ * proof file and limits are still checked before each one runs.
+ */
+export function unlockedTools(product: ProductType, permissions: Permission[] | undefined, chosen: ToolChoice[], now = Date.now()): ToolChoice[] {
+  return TOOLS.filter(
+    (t) =>
+      t.safety === "permission" &&
+      t.products.includes(product) &&
+      !t.manual &&
+      !t.needsMac &&
+      !t.needsDevice &&
+      !t.needsConnection &&
+      !(t.options ?? []).some((o) => o.required) &&
+      Boolean(hasPermission(permissions, t.permission ?? "attack", now)) &&
+      !chosen.some((c) => c.id === t.id),
+  ).map((t) => ({ id: t.id }));
+}
+
+/**
  * The tools a test really runs (Lucky, December 2026): only those for the project's type; a check
  * that reads a client system only when the project has that connection, and then by itself, even
  * when the saved list does not name it (its connection's "checks" switch turns it off).
@@ -521,6 +542,7 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
             ...(sourceDir ? { sourceDir } : {}),
             ...(specFile ? { specFile } : {}),
             ...(permit && typeof permit !== "string" ? { permit: permit.ctx } : {}),
+            ownedDomains: provenDomains(input.permissions),
             uploadsDir: input.uploadsDir,
             ...(input.modules ? { modules: input.modules } : {}),
             ...(result.app ? { app: result.app } : {}),

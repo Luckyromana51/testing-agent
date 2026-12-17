@@ -1,3 +1,4 @@
+import { isAdNetwork, isAdOrTracker } from "../ad-hosts.js";
 import type { BrowserContext, Request } from "playwright";
 import { isInfraUrl } from "../infra-noise.js";
 import { registrableDomain } from "../agents/web/domain.js";
@@ -36,6 +37,14 @@ export const NEVER_CLICK = /\b(place (my )?order|confirm (and )?pay|pay now|pay 
 /** Analytics and ad beacons always go through (the tracking checks need to see them). */
 export const BEACON = /google-analytics\.com|googletagmanager\.com|analytics\.google\.com|facebook\.com\/tr|connect\.facebook\.net|doubleclick\.net|clarity\.ms|hotjar|linkedin\.com\/(px|li)|bat\.bing\.com|snap\.licdn|tiktok\.com\/(i18n|api\/v2\/pixel)|plausible|matomo|segment\.(io|com)|mixpanel|amplitude/i;
 
+/**
+ * Round 11 (Lucky A4: "a blocked ad-tracker request was blamed on the form"): a call to a known ad,
+ * analytics or tracking host is never the form's send, whatever the test does with it.
+ */
+export function isAdCall(url: string): boolean {
+  return BEACON.test(url) || isAdOrTracker(url);
+}
+
 const UPLOADISH = /upload|convert|process|merge|compress|split|resize|file|image|pdf|api|job|task|tool/i;
 /** Requests that send a personal enquiry, a sign-up or a comment: only with "Send forms" on. */
 const ENQUIRY = /contact|enquir|inquir|newsletter|subscribe|comment|feedback|lead|quote|callback|wpcf7|wpforms|gform|ninja-forms|formidable|elementor[-_]pro[-_]forms|hubspot\.com\/submissions|forms\.hsforms|mailchimp|list-manage|sendinblue|brevo|register|sign-?up|signup/i;
@@ -69,6 +78,15 @@ function describe(req: Request): string {
   }
 }
 
+/** The page being tested itself (never blocked, even when the site is an ad company's). */
+function isMainPage(req: Request): boolean {
+  try {
+    return req.isNavigationRequest() && !req.frame().parentFrame();
+  } catch {
+    return false;
+  }
+}
+
 /** Puts the safety rules on a browser context. */
 export async function guard(context: BrowserContext, mode: WriteMode, marks: string[] = []): Promise<Guard> {
   const g = { stopped: [] as string[], formStopped: [] as string[], mode };
@@ -78,7 +96,14 @@ export async function guard(context: BrowserContext, mode: WriteMode, marks: str
     const url = req.url();
     // Round 7 (Lucky): Cloudflare's bot check (/cdn-cgi/challenge-platform/...) must answer, or the
     // page never opens past "Just a moment...": it sends no data of the visitor's, so it always goes through.
+    // Round 11 (Lucky A5: tasks timed out on ad-heavy pages): scripts, frames and pictures from hosts
+    // that serve only ads are not loaded during tasks. Analytics, chat, consent banners and form
+    // services still load (they are the site's own features), and so does the page itself.
+    if (method === "GET" && !BEACON.test(url) && isAdNetwork(url) && !isMainPage(req)) return route.abort("blockedbyclient");
     if (method === "GET" || method === "HEAD" || method === "OPTIONS" || BEACON.test(url) || isInfraUrl(url)) return route.continue();
+    // Other ad and tracking calls are held back quietly in safe mode (no made-up ad conversions), and
+    // are never listed as a stopped send: they are not the form's.
+    if (isAdOrTracker(url)) return g.mode === "test-copy" ? route.continue() : route.abort("blockedbyclient");
     const stop = (why: string) => {
       const line = `${describe(req)} — ${why}`;
       if (!g.stopped.includes(line)) g.stopped.push(line);

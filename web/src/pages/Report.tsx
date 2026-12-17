@@ -14,6 +14,7 @@ import { RunCode } from "./LiveCode.tsx";
 import { Inspect, VisualCompare } from "./Inspect.tsx";
 import { is17802Clause, is17802Report, wcagReport, type CriterionStatus } from "../../../src/wcag.ts";
 import { handbookReport, type HandbookStatus } from "../../../src/handbook.ts";
+import type { ToolInfo } from "../../../src/tools/types.ts";
 import { setView, useSimple } from "../view.ts";
 import { plainSummary, topFixes } from "../../../src/priority.ts";
 import { checkOutcomes, classifyReason, ranLine } from "../../../src/outcomes.ts";
@@ -1078,7 +1079,12 @@ const TYPE_CLASS: Record<HandbookStatus, string> = { fails: "fails", passes: "pa
 
 /** Every testing type of the testing handbook for this product, with what this test did for it. */
 function TypesTab({ run }: { run: Run }) {
-  const report = useMemo(() => handbookReport(run.result!, run.product ?? "website"), [run.result, run.product]);
+  // Round 11 (C-B1): the tools' own needs, so a type that was not part of this test says what to connect.
+  const [toolInfos, setToolInfos] = useState<ToolInfo[] | undefined>();
+  useEffect(() => {
+    api.meta().then((m) => setToolInfos(m.tools)).catch(() => {});
+  }, []);
+  const report = useMemo(() => handbookReport(run.result!, run.product ?? "website", toolInfos), [run.result, run.product, toolInfos]);
   const [show, setShow] = useState<HandbookStatus | "all">("all");
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
@@ -1133,7 +1139,7 @@ function TypesTab({ run }: { run: Run }) {
                       {r.problems.length > 0 && <div>{r.problems.join(" · ")}</div>}
                       {r.proof && <div>{r.proof}</div>}
                       {r.ranBy.length > 0 && <div className="muted">Checked by: {r.ranBy.join(", ")}</div>}
-                      {!r.proof && r.status !== "fails" && r.status !== "passes" && <div className="muted">{r.platform ?? r.manual ?? "Its checks are turned off for this test."}</div>}
+                      {!r.proof && r.status !== "fails" && r.status !== "passes" && <div className="muted">{r.platform ?? r.manual ?? r.needs ?? "Its checks are turned off for this test."}</div>}
                     </td>
                   </tr>
                 ))}
@@ -1417,7 +1423,7 @@ function ReleaseCard({ s }: { s: ReleaseView }) {
             {s.signOff!.map((x) => (
               <li key={x.item} className={x.state === "done" ? "ok" : x.state === "open" ? "warn" : "muted"}>
                 {x.state === "done" ? "☑" : "☐"} {x.item}
-                {x.state === "open" ? " (open)" : x.state === "owner" ? " (the owner's line)" : ""}
+                {x.state === "open" ? " (open)" : x.state === "owner" ? " (a person signs: name and date)" : ""}
               </li>
             ))}
           </ul>

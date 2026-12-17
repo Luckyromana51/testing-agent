@@ -121,6 +121,8 @@ export interface PageResult {
   skipped?: string;
   /** A firewall or bot check (Cloudflare...) stopped the test browser: "Could not test", not a bug. */
   blocked?: string;
+  /** Round 11 (A5): the page's full load timed out, so it was checked once its own content loaded. */
+  loadNote?: string;
   /** Round 7: a short fingerprint of the page's visible text, to spot #-links that show the same page. */
   textKey?: string;
   /** Speed numbers from the browser's timing data (lab measurement). */

@@ -3,7 +3,9 @@ import type { Severity } from "../types.js";
 import type { RunData } from "./runner.js";
 import { TEST_COLOURS, type FileSet } from "./testfiles.js";
 import { acceptVerdict, messageOf, sendGate, validationVerdict, type FormState } from "./forms.js";
-import type { Action, CaseKind, Component, OutputExpectation, PageInfo, SiteMap, TestCase } from "./types.js";
+import type { Action, CaseKind, Component, OutputExpectation, PageInfo, SiteMap, StepRecord, TestCase } from "./types.js";
+import { timingLine, TOO_SLOW_TOOL_MS } from "./tool-coverage.js";
+import { FAILED_WORDS } from "./tool-steps.js";
 
 /*
  * Plan (rules): the test cases a human tester would write from what the explorer found. A page
@@ -43,6 +45,9 @@ export const SUCCESS = /thank(s| you)|received|we('ll| will) (be in touch|get ba
 export function toolExpectation(p: PageInfo, files: FileSet, uploaded: number): { expect: OutputExpectation; says: string } {
   const text = `${p.heading} ${p.title} ${p.url}`.toLowerCase();
   const total = files.good.slice(0, uploaded).reduce((n, f) => n + f.bytes, 0);
+  // Round 11 (Lucky B8): rotate turns the pages; unlock gives a PDF with no password.
+  if (/rotate/.test(text) && files.family === "pdf") return { expect: { type: "pdf", rotated: true, noBlankPages: true }, says: "the PDF with its pages turned" };
+  if (/unlock|remove (the )?password|decrypt/.test(text) && files.family === "pdf") return { expect: { type: "pdf", unlocked: true }, says: "the PDF, opening without a password" };
   if (/compress|reduce|shrink|optimi[sz]e/.test(text)) return { expect: { type: files.format === "pdf" ? "pdf" : undefined, smallerThan: total, minBytes: 100 }, says: "a smaller file than the one uploaded" };
   if (/(pdf|document).{0,12}(to|2|→).{0,12}(jpe?g|png|image|picture)/.test(text)) return { expect: { minBytes: 100 }, says: "pictures (one per page, or a ZIP of them)" };
   if (/(pdf).{0,12}(to|2).{0,12}(word|docx?)/.test(text)) return { expect: { type: "docx", minBytes: 100 }, says: "a Word file" };
@@ -122,6 +127,94 @@ export interface PlanInput {
 let seq = 0;
 const id = (kind: CaseKind) => `${kind.replace(/[^a-z]/g, "")}${++seq}`;
 
+/** Round 11 (B7): tool pages whose main journey runs, whose two mistakes run, and that get the deeper tests. */
+export const MAX_TOOL_PAGES = 40;
+export const MISTAKE_TOOL_PAGES = 10;
+export const DEEP_TOOL_PAGES = 6;
+export const ENGINE_TOOL_PAGES = 2;
+export const ENGINE_NAME = { firefox: "Firefox", webkit: "WebKit (Safari's engine)" } as const;
+/** Promises the test checks itself (the others go to a person, in the notes). */
+export const AUTO_CLAIMS = ["in-browser", "secure", "no-signup", "free"];
+
+/**
+ * Round 11 (Lucky B9 to B13): the deeper tests of one tool page. The awkward files (password,
+ * damaged, empty, long, odd names, at the page's limits), its promises ("works in your browser",
+ * "no sign-up"), each of its own controls, and the whole task with the keyboard only.
+ */
+/** Whether a file input's accept list takes this type ("" or "image/*" takes every picture). */
+export function takesType(accept: string, mime: string, ext: string): boolean {
+  const list = accept.toLowerCase().split(",").map((x) => x.trim()).filter(Boolean);
+  if (!list.length) return true;
+  return list.some((x) => x === mime || x === ext || (ext === ".jpg" && x === ".jpeg") || x === `${mime.split("/")[0]}/*` || x === "*/*");
+}
+
+export function deepToolCases(p: PageInfo, c: Component, set: FileSet, task: ReturnType<typeof toolTask>): TestCase[] {
+  const out: TestCase[] = [];
+  const name = p.heading || p.title || p.url;
+  const target = c.selector ?? "input[type=file]";
+  const loose: OutputExpectation = { minBytes: 50, ...(task.expect.type ? { type: task.expect.type } : {}), ...(task.expect.rotated ? { rotated: true } : {}), ...(task.expect.unlocked ? { unlocked: true } : {}) };
+  for (const e of set.edge ?? []) {
+    if ((e.kind === "same-name" || e.kind === "many") && !c.meta?.multiple) continue;
+    // A JPG must work only where the picker says it takes JPGs (a PNG-only tool may refuse it).
+    let want = e.want;
+    if (e.kind === "jpg" && !takesType(String(c.meta?.accept ?? ""), "image/jpeg", ".jpg")) want = "either";
+    if (e.kind === "webp" && !takesType(String(c.meta?.accept ?? ""), "image/webp", ".webp")) want = "either";
+    // A merge tool needs two files: the awkward one goes next to a good one.
+    const files = task.tool === "merge" && e.files.length < 2 && set.good[0] ? [e.files[0].path, set.good[0].path] : e.files.map((f) => f.path);
+    const label = e.kind === "same-name" ? "Two different files with the same name" : e.files.length > 2 ? `${e.files.length} files at once` : e.files[0].label;
+    out.push({
+      id: id("upload-edge"),
+      kind: "upload-edge",
+      title: `${name}: upload ${label.replace(/^(A|An|Two) /, (w) => w.toLowerCase())}`,
+      why: `Real visitors bring awkward files. ${e.expected}`,
+      url: p.url,
+      steps: [{ do: "upload", target, files }, { do: "wait", ms: 1500 }, { do: "screenshot", label: "awkward file added" }, { do: "download", target: "@action", expect: loose }],
+      expected: e.expected,
+      severity: want === "result" ? "medium" : "low",
+      by: "rules",
+      edge: { kind: e.kind, want, label },
+    });
+  }
+  const claims = (set.claims ?? []).filter((x) => AUTO_CLAIMS.includes(x.kind));
+  if (claims.length) {
+    out.push({
+      id: id("tool-claim"),
+      kind: "tool-claim",
+      title: `${name}: check what the page promises (${claims.map((x) => x.kind.replace(/-/g, " ")).join(", ")})`,
+      why: `The page says ${claims.map((x) => `"${x.said}"`).join(" and ")}. Visitors choose the tool for that, so it is tested, not taken on trust.`,
+      url: p.url,
+      steps: [...toolSteps(c, task), { do: "download", target: "@action", expect: task.expect }],
+      expected: claims.map((x) => `${x.kind.replace(/-/g, " ")}: ${x.how}`).join("; "),
+      severity: "medium",
+      by: "rules",
+      claims: claims.map((x) => ({ kind: x.kind, said: x.said, how: x.how })),
+    });
+  }
+  out.push({
+    id: id("tool-controls"),
+    kind: "tool-controls",
+    title: `${name}: press each of the tool's own buttons and options once`,
+    why: "Every control a visitor can press must work: move, rotate, remove, the options lists and switches. A broken one is only found by pressing it.",
+    url: p.url,
+    steps: [...toolSteps(c, task), { do: "controls" }, { do: "screenshot", label: "after every control" }],
+    expected: "Each control does its job without a page error, a blank page or a server error.",
+    severity: "medium",
+    by: "rules",
+  });
+  out.push({
+    id: id("tool-keyboard"),
+    kind: "tool-keyboard",
+    title: `${name}: use the tool with the keyboard only`,
+    why: "Keyboard and screen-reader users must be able to add a file, press the button and be told the result is ready (WCAG 2.1.1 and 4.1.3).",
+    url: p.url,
+    steps: [{ do: "keyboard-tool", files: task.files }, { do: "screenshot", label: "keyboard only" }],
+    expected: "Tab reaches the file picker and Enter opens it, Tab reaches the main button, and the result is announced (aria-live or role=status).",
+    severity: "medium",
+    by: "rules",
+  });
+  return out;
+}
+
 export function fileKey(url: string, c: Component): string {
   return `${url}|${c.selector ?? ""}`;
 }
@@ -143,7 +236,10 @@ export function planCases(input: PlanInput): TestCase[] {
     // Upload tools: the main task, then the two mistakes real users make.
     for (const c of comps.filter((x) => x.kind === "file-upload").slice(0, 1)) {
       const set = input.fileSets.get(fileKey(p.url, c));
-      if (!set || out.filter((t) => t.kind === "upload-convert").length >= 4) continue;
+      // Round 11 (Lucky B7: "every tool page tested"): the main journey on up to 40 tool pages; the
+      // mistakes on the first 10, and the awkward files, promises, controls and keyboard on the first 6.
+      const toolNo = out.filter((t) => t.kind === "upload-convert").length + 1;
+      if (!set || toolNo > MAX_TOOL_PAGES) continue;
       const task = toolTask(p, c, set);
       const { n, expect, says } = task;
       const verb = task.tool === "merge" ? "merge them" : task.tool === "pages" ? "choose a page as the page asks, run the tool" : "convert";
@@ -158,6 +254,23 @@ export function planCases(input: PlanInput): TestCase[] {
         severity: "critical",
         by: "rules",
       });
+      if (toolNo <= DEEP_TOOL_PAGES) out.push(...deepToolCases(p, c, set, task));
+      // Round 11 (Lucky B13): the main task in Firefox and in WebKit (Safari's engine), on the first 2 tool pages.
+      if (toolNo <= ENGINE_TOOL_PAGES)
+        for (const engine of ["firefox", "webkit"] as const)
+          out.push({
+            id: id("tool-browser"),
+            kind: "tool-browser",
+            title: `${p.heading || p.title}: the main task in ${ENGINE_NAME[engine]}`,
+            why: `Visitors use ${engine === "firefox" ? "Firefox" : "Safari on iPhone and Mac"} too. The same upload, run and download must work there.`,
+            url: p.url,
+            steps: [...toolSteps(c, task), { do: "download", target: "@action", expect }],
+            expected: `In ${ENGINE_NAME[engine]}, the site gives back ${says}.`,
+            severity: "medium",
+            by: "rules",
+            engine,
+          });
+      if (toolNo > MISTAKE_TOOL_PAGES) continue;
       out.push({
         id: id("upload-wrong-type"),
         kind: "upload-wrong-type",
@@ -362,8 +475,8 @@ export function planCases(input: PlanInput): TestCase[] {
         title: "Search for a word that is nowhere",
         why: "A search with no matches should say so and suggest what to do, not show an empty page or an error.",
         url: p.url,
-        steps: [{ do: "fill", target: field, value: "zzqxglvnothing" }, { do: "press", key: "Enter" }, { do: "wait", ms: 3000 }],
-        expected: 'A "no results" message.',
+        steps: [{ do: "list-size", phase: "before" }, { do: "fill", target: field, value: "zzqxglvnothing" }, { do: "press", key: "Enter" }, { do: "wait", ms: 3000 }, { do: "list-size", phase: "after" }],
+        expected: 'A "no results" message (or an empty list, for a filter box).',
         severity: "low",
         by: "rules",
       });
@@ -417,6 +530,31 @@ export function planCases(input: PlanInput): TestCase[] {
         ],
         expected: "The product is in the cart and the checkout page opens with its form. The test stops there: no order is placed.",
         severity: "critical",
+        by: "rules",
+      });
+      // Round 11 (Lucky A6: "store flow: browse, add and remove from the cart, checkout to payment"):
+      // one journey a shopper makes, end to end. Two products when the page has two, then one removed.
+      const adds = comps.filter((c) => c.kind === "add-to-cart").slice(0, 2);
+      const label = (c: (typeof adds)[number]) => `the "${c.label.replace(/^Add to cart: /, "")}" button`;
+      out.push({
+        id: id("store-journey"),
+        kind: "store-journey",
+        title: adds.length > 1 ? "Store journey: add two products, remove one in the cart, go to checkout (stop before paying)" : "Store journey: add a product, open the cart, go to checkout (stop before paying)",
+        why: `${p.url} sells products. A shopper's whole path (product, cart, checkout) has to work end to end, not only each part.`,
+        url: p.url,
+        steps: [
+          ...adds.flatMap((c): Action[] => [{ do: "click", target: c.selector as string, label: label(c) }, { do: "wait", ms: 2000 }]),
+          { do: "open-cart" },
+          { do: "wait", ms: 1500 },
+          { do: "not-see", text: "cart is empty" },
+          ...(adds.length > 1 ? ([{ do: "cart-remove" }, { do: "not-see", text: "cart is empty" }] as Action[]) : []),
+          { do: "click", target: "Checkout" },
+          { do: "wait", ms: 3000 },
+          { do: "fill-checkout" },
+          { do: "screenshot", label: "checkout reached (stopped before payment)" },
+        ],
+        expected: "Each product goes into the cart, Remove takes one out and leaves the other, and checkout opens with its form. The test stops there: no order is placed.",
+        severity: "high",
         by: "rules",
       });
       // Round 8 (Lucky: business-logic tests for shops). Only the cart changes: nothing is ordered or paid.
@@ -588,6 +726,99 @@ export interface Verdict {
 }
 
 const has = (texts: string[], re: RegExp) => texts.some((t) => re.test(t));
+
+/**
+ * Round 11 (Lucky B9, B10): an awkward file. A file that should work must give a good result; one
+ * that cannot work (empty, damaged, over the limit) must get a clear message. A crash, a server
+ * error or a broken file is a bug either way; silence is a small one.
+ */
+export function edgeVerdict(tc: TestCase, d: RunData, failedStep: StepRecord | undefined, outputsBad: string[], outputsGood: string[]): Verdict {
+  const want = tc.edge?.want ?? "either";
+  const what = tc.edge?.label ?? "The awkward file";
+  const err = failedStep?.error ?? "";
+  const pageSaid = /The page said: "([^"]+)"/.exec(err)?.[1] ?? d.messages.find((m) => FAILED_WORDS.test(m) || REFUSE.test(m));
+  const server = d.failedRequests.find((r) => /^5\d\d/.test(r) && !/\.(js|css|png|jpe?g|gif|svg|woff2?)(\?|$)/i.test(r));
+  const took = d.timing ? ` ${timingLine(d.timing.ms, d.timing.inBytes, d.timing.outBytes)}` : "";
+  if (!d.outputs.length && d.pageErrors.length && !pageSaid) return { status: "failed", actual: `${what}: the page broke with a JavaScript error instead of a message: ${d.pageErrors[0]}`, severity: "medium" };
+  if (!d.outputs.length && server) return { status: "failed", actual: `${what}: the server failed (${server}) instead of a message.`, severity: "medium" };
+  if (d.outputs.length) {
+    if (outputsBad.length) return { status: "failed", actual: `${what}: a file came back, but it is broken: ${outputsBad.join("; ")}.`, severity: "medium" };
+    if (want === "refuse" && tc.edge?.kind === "many") return { status: "failed", actual: `The page says how many files it takes, but all ${tc.steps.find((x) => x.do === "upload")?.do === "upload" ? (tc.steps.find((x) => x.do === "upload") as { files: string[] }).files.length : "the"} files were taken and a file came back: the limit is not enforced (or the page's words are out of date).`, severity: "low" };
+    if (want === "refuse") return { status: "blocked", actual: `Needs manual check: ${what.replace(/^./, (x) => x.toLowerCase())} gave back a file (${outputsGood.join("; ") || "it opens"}). Open it: a careful tool says the file is empty or damaged instead of making something from it.` };
+    return { status: "passed", actual: `${what}: the tool handled it and the file checked out: ${outputsGood.join("; ")}.${took}` };
+  }
+  if (pageSaid) {
+    if (want === "result") return { status: "failed", actual: `${what} was refused: "${pageSaid.slice(0, 160)}". ${tc.expected}`, severity: tc.edge?.kind === "near-limit" || tc.edge?.kind === "jpg" || tc.edge?.kind === "unicode-name" ? "medium" : "low" };
+    return { status: "passed", actual: `The tool said so clearly: "${pageSaid.slice(0, 160)}".` };
+  }
+  if (failedStep && /stayed disabled|is disabled/i.test(err)) {
+    if (want === "result") return { status: "blocked", actual: `Could not test: after ${what.replace(/^./, (x) => x.toLowerCase())} was added, the tool's button stayed greyed out and no message said why.` };
+    return { status: "blocked", actual: `Needs manual check: after ${what.replace(/^./, (x) => x.toLowerCase())} was added, the tool's button stayed greyed out (so nothing broken came back), but no message told the visitor what is wrong.` };
+  }
+  if (failedStep && /^No file came back/i.test(err)) {
+    if (want === "result") return { status: "failed", actual: `${what}: no file came back and no message said why. ${err}`, severity: "low" };
+    return { status: "failed", actual: `${what}: nothing happened and no message said why, so a visitor would be stuck. ${err}`, severity: "low" };
+  }
+  if (failedStep) return { status: "blocked", actual: `Could not test: ${failedStep.text.replace(/^./, (x) => x.toLowerCase())}: ${err.replace(/^Could not test: /i, "")}.` };
+  return { status: "blocked", actual: "Needs manual check: no file came back and nothing went wrong that the test could see." };
+}
+
+/** What a page shows when the task stops for a sign-in or a payment ("Sign in to download", "Upgrade to Pro"). */
+export const WALL = /(sign|log) ?in to (continue|download|convert|use|get)|create (a free |an |your )?account to|sign ?up to (continue|download|convert|use)|upgrade to (pro|premium|continue|download)|go pro\b|premium (plan|feature|users?) only|subscribe to (continue|download)|payment required|buy (a )?(plan|credits)|daily limit reached|out of credits/i;
+
+/**
+ * Round 11 (Lucky B12): the page's promises. "Works in your browser": no copy of the file may leave
+ * the browser. "Secure": no send over plain HTTP. "No sign-up" and "free": the task runs to the end
+ * without a sign-in or payment wall.
+ */
+export function claimVerdict(tc: TestCase, d: RunData, failedStep: StepRecord | undefined): Verdict {
+  const bad: string[] = [];
+  const ok: string[] = [];
+  const check: string[] = [];
+  const uploaded = d.steps.some((x) => x.ok && /^Upload /.test(x.text));
+  const said = [...d.messages, d.finalText.slice(0, 3000), failedStep?.error ?? ""];
+  for (const cl of tc.claims ?? []) {
+    if (cl.kind === "in-browser") {
+      if (d.fileSentTo?.length) bad.push(`The page says "${cl.said}", but the file itself was sent to a server: ${d.fileSentTo.slice(0, 2).join("; ")}`);
+      else if (d.dataSentTo?.length) check.push(`the page says "${cl.said}"; no copy of the file was sent, but file-sized data was (${d.dataSentTo.slice(0, 2).join("; ")}). Check what it is`);
+      else if (uploaded) ok.push(`"${cl.said}": the page's sends were watched and no copy of the file left the browser`);
+    }
+    if (cl.kind === "secure") {
+      const plain = tc.url.startsWith("http:") ? [tc.url] : (d.insecureSends ?? []);
+      if (plain.length) bad.push(`The page says "${cl.said}", but this went over plain HTTP (not encrypted): ${plain.slice(0, 2).join("; ")}`);
+      else ok.push(`"${cl.said}": the page and every send used HTTPS`);
+    }
+    if (cl.kind === "no-signup" || cl.kind === "free") {
+      const wall = said.map((t) => WALL.exec(t)?.[0]).find(Boolean);
+      if (failedStep && wall) bad.push(`The page says "${cl.said}", but the task stopped at "${wall}"`);
+      else if (!failedStep) ok.push(`"${cl.said}": the task ran to the end with no sign-in and no payment`);
+    }
+  }
+  // Two promises in one sentence ("Free, no sign-up") give one line, not the same line twice.
+  const once = (xs: string[]) => [...new Set(xs)];
+  if (bad.length) return { status: "failed", actual: `${once(bad).join(". ")}.`, severity: "medium" };
+  if (check.length) return { status: "blocked", actual: `Needs manual check: ${once(check).join("; ")}.${ok.length ? ` Checked: ${once(ok).join("; ")}.` : ""}` };
+  if (!ok.length) return { status: "blocked", actual: `Could not test the promises: ${failedStep ? `${failedStep.text.replace(/^./, (x) => x.toLowerCase())}: ${(failedStep.error ?? "").replace(/^Could not test: /i, "")}` : "the task did not get far enough"}.` };
+  return { status: "passed", actual: `${once(ok).join(". ")}.${failedStep ? ` (The task itself stopped at "${failedStep.text}"; see the main journey.)` : ""}` };
+}
+
+/** Round 11 (Lucky B13): the tool used with the keyboard only. */
+export function keyboardToolVerdict(d: RunData): Verdict {
+  const k = d.keyboardTool;
+  if (!k) return { status: "blocked", actual: "Could not test: the keyboard-only run did not happen." };
+  const more = k.notes.length ? ` (${k.notes.slice(0, 2).join("; ")})` : "";
+  if (!k.reachedPicker) {
+    if (k.pickerReach === "none") return { status: "skipped", actual: "Not applicable: the page had no file picker when the keyboard run started." };
+    if (k.pickerTried) return { status: "failed", actual: `With the keyboard alone the file picker does not open: Tab reaches it, but Enter and Space do nothing${more}. Keyboard and screen-reader users cannot add a file.`, severity: "medium" };
+    if (k.pickerReach === "unreachable") return { status: "failed", actual: `With the keyboard alone the file picker cannot be reached: it is hidden, and the box around it cannot take focus (no button, link or tabindex). ${k.tabs} presses of Tab never got there. Keyboard and screen-reader users cannot add a file.`, severity: "medium" };
+    return { status: "blocked", actual: `Needs manual check: after ${k.tabs} presses of Tab the test did not recognise a file picker (it may be a custom button the test does not know). Check by hand that Tab reaches it and Enter opens it.` };
+  }
+  if (k.buttonDisabled) return { status: "blocked", actual: `Needs manual check: Tab reached the file picker and Enter opened it, but${more.replace(/^ \(/, " ").replace(/\)$/, "")}. A greyed-out button cannot take focus, so the rest is for a person.` };
+  if (!k.reachedButton) return { status: "failed", actual: `With the keyboard alone the files were added, but Tab never reached the tool's main button (${k.tabs} presses)${more}. Keyboard users cannot run the tool.`, severity: "medium" };
+  if (!k.resultShown && !k.announced) return { status: "blocked", actual: `Needs manual check: Tab and Enter added the files and pressed the main button, but no result appeared within 45 s${more}.` };
+  if (k.resultShown && !k.announced) return { status: "failed", actual: "With the keyboard alone the whole task works (picker, button, result), but the result is not announced: no aria-live or role=\"status\" message, so a screen-reader user is not told the file is ready (WCAG 4.1.3).", severity: "low" };
+  return { status: "passed", actual: `With the keyboard alone: Tab reached the file picker and Enter opened it, Tab reached the main button and Enter pressed it, and the result was announced: "${k.announced.slice(0, 120)}" (${k.tabs} Tab presses in all).` };
+}
 const FAILED_RE = /went wrong|error|failed|could not|couldn't|unable|try again|problem/i;
 /** Round 10: cases that need the form to go out (they cannot say anything when the form refused the test's details). */
 const SEND_KINDS: CaseKind[] = ["contact-submit", "contact-spam", "form-offline", "form-server-error", "form-timeout", "retry-after-error", "refresh-after-submit", "back-after-submit", "double-submit"];
@@ -644,8 +875,30 @@ export function bookingOpened(c: RunData["controls"]): string | undefined {
   return undefined;
 }
 
+/**
+ * Round 11 (Lucky C1: "Choose @next ...: Cannot read properties of undefined (reading 'find')" is
+ * a crash in our code): a program error in the test itself. It is "Could not test (tool error)",
+ * logged for us, and never a bug of the site.
+ */
+export const TOOL_ERROR = /cannot read propert|cannot set propert|is not a function|is not iterable|is not defined\b|undefined is not|\b(TypeError|ReferenceError|SyntaxError|RangeError)\b|Maximum call stack|Unexpected token/i;
+export const isToolError = (error?: string) => Boolean(error && TOOL_ERROR.test(error));
+/** Round 11 (Lucky A7): the usual words of an empty search or list. */
+export const EMPTY_STATE =
+  /\bno (search )?(results?|matches|match|products|items|records|rows|entries|data|documents|files|posts|articles|pages|hits)( (were |was )?(found|available|to (show|display)|match(ed)?))?\b|\bno \w+(?: \w+)? match(es|ed)?\b|\bnothing (was )?(found|matches|to (show|display))\b|\b0 (results?|items|matches|records|rows|products)\b|\bdidn't match|\bdid not match|\b(couldn't|could not|can't|cannot|we couldn't) find (any(thing)?|a match|what)|\btry (a )?different (word|search|keyword)|\bsorry,? (we )?(found )?no\b|\breturned no\b|\bempty (list|results)\b|\bno .{1,30} found\b/i;
+
+/** Round 11 (Lucky A4): a form handled on the page that sends no request. */
+export const NO_REQUEST_TEXT = "This form works on the page (no request)";
+
+export const TOOL_ERROR_TEXT = "Could not test (tool error)";
+
 export function judge(tc: TestCase, d: RunData): Verdict {
   const failedStep = d.steps.find((s) => !s.ok);
+  if (failedStep && isToolError(failedStep.error)) {
+    return { status: "blocked", actual: `${TOOL_ERROR_TEXT}: the test itself stopped with a program error at "${failedStep.text}" (${(failedStep.error ?? "").slice(0, 160)}). This is GLV's bug, logged for us, not the site's.` };
+  }
+  // Round 11 (Lucky A3): no "Forgot password" link on the sign-in page: the feature is not there.
+  if (tc.kind === "forgot-password-link" && failedStep && failedStep === d.steps[0] && /^Could not find/i.test(failedStep.error ?? ""))
+    return { status: "skipped", actual: 'Not applicable: the sign-in page has no "Forgot password" link. If users can reset a password another way (an email to support, an admin), nothing is needed.' };
   const outputsBad = d.outputs.flatMap((o) => o.checks.filter((c) => !c.ok).map((c) => c.text));
   const outputsGood = d.outputs.flatMap((o) => o.checks.filter((c) => c.ok).map((c) => c.text));
   const said = [...d.messages, d.finalText.slice(0, 1500)];
@@ -662,22 +915,27 @@ export function judge(tc: TestCase, d: RunData): Verdict {
   if (d.filled?.crosstalk?.length && !tc.field?.length) return { status: "failed", actual: `${d.filled.crosstalk[0]}.${d.filled.crosstalk.length > 1 ? ` Also: ${d.filled.crosstalk.slice(1, 3).join("; ")}.` : ""} A visitor cannot fill in this form correctly.`, severity: "medium" };
   // Round 9: after the session ended, what the next screen showed (before the general "Needs manual check").
   if (tc.kind === "session-timeout" && failedStep && /asks to sign in/i.test(failedStep.text)) return sessionVerdict(d, failedStep.error ?? "");
+  // Round 11 (C-B3): the same reading after signing out in a second tab.
+  if (tc.kind === "two-tabs" && failedStep && /asks to sign in/i.test(failedStep.text)) {
+    const v = sessionVerdict(d, failedStep.error ?? "");
+    return { ...v, actual: v.actual.replace(/After the session ended( \(cookies and saved sign-in data cleared\))?/g, "After signing out in a second tab").replace("Check by hand that a timed-out session goes to the sign-in page.", "Check by hand that the other tabs ask to sign in again after a sign-out.") };
+  }
   // A button that is disabled until something is chosen (a page, a file) was not pressed: that is
   // the test's own order of steps, not a bug. Said as "could not test", never as a failure.
   const bare = (failedStep?.error ?? "").replace(/^Could not test: /i, "");
-  if (failedStep && /is disabled/i.test(failedStep.error ?? "") && tc.kind !== "upload-nothing") {
+  if (failedStep && /is disabled/i.test(failedStep.error ?? "") && tc.kind !== "upload-nothing" && tc.kind !== "upload-edge") {
     return { status: "blocked", actual: `Could not test: ${bare}.` };
   }
   // Round 8: the button stayed greyed out although the test waited and did what the page asked.
   // The page's own words are in the message. A wrong file that keeps the button off is judged below.
-  if (failedStep && /stayed disabled/i.test(failedStep.error ?? "") && tc.kind !== "upload-wrong-type" && tc.kind !== "retry-after-error") {
+  if (failedStep && /stayed disabled/i.test(failedStep.error ?? "") && tc.kind !== "upload-wrong-type" && tc.kind !== "retry-after-error" && tc.kind !== "upload-edge") {
     return { status: "blocked", actual: `Could not test: ${bare}.` };
   }
   // Round 6 (Lucky): when the test cannot find, fill, click or get an answer, it says "Could not
   // test" or "Needs manual check", never a bug. (A missing button is the expected result of two cases.)
   if (failedStep && /^Needs manual check/i.test(failedStep.error ?? "")) return { status: "blocked", actual: `${failedStep.error}.` };
   // (Round 9: the contact form's retry judges a missing Send button itself: a classic form shows the server's error page.)
-  if (failedStep && couldNotAct(failedStep.error) && tc.kind !== "upload-wrong-type" && tc.kind !== "upload-nothing" && tc.id !== "retry-form" && !(tc.kind === "retry-after-error" && /stayed disabled/i.test(bare))) {
+  if (failedStep && couldNotAct(failedStep.error) && tc.kind !== "upload-wrong-type" && tc.kind !== "upload-nothing" && tc.kind !== "upload-edge" && tc.id !== "retry-form" && !(tc.kind === "retry-after-error" && /stayed disabled/i.test(bare))) {
     return { status: "blocked", actual: `Could not test: ${failedStep.text.replace(/^./, (c) => c.toLowerCase())}: ${bare}.` };
   }
   // Round 10 (Lucky: "If the message belongs to a different field, do not pass the test"): a case
@@ -710,10 +968,35 @@ export function judge(tc: TestCase, d: RunData): Verdict {
     case "main-menu":
       if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}` };
       return { status: "passed", actual: `Every menu link opened its page${d.steps.some((s) => /drop-down/.test(s.text)) ? ", each drop-down opened" : ""}, and the menu opened on a phone (${d.steps.filter((s) => s.text.startsWith("Check the page opened")).length} pages checked).` };
-    case "upload-convert":
+    case "upload-convert": {
+      // Round 11 (Lucky B14): how long the tool took, for the size that went in.
+      const took = d.timing ? ` ${timingLine(d.timing.ms, d.timing.inBytes, d.timing.outBytes)}` : "";
       if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}.${d.pageErrors.length ? ` The page also had a JavaScript error: ${d.pageErrors[0]}` : ""}` };
-      if (outputsBad.length) return { status: "failed", actual: `A file came back, but: ${outputsBad.join("; ")}.` };
-      return { status: "passed", actual: `The file came back and checked out: ${outputsGood.join("; ")}.` };
+      if (outputsBad.length) return { status: "failed", actual: `A file came back, but: ${outputsBad.join("; ")}.${took}` };
+      if (d.timing && d.timing.ms > TOO_SLOW_TOOL_MS) return { status: "failed", actual: `The file came back and checked out, but only after ${Math.round(d.timing.ms / 1000)} s: visitors give up long before.${took}`, severity: "low" };
+      return { status: "passed", actual: `The file came back and checked out: ${outputsGood.join("; ")}.${took}` };
+    }
+    case "upload-edge":
+      return edgeVerdict(tc, d, failedStep, outputsBad, outputsGood);
+    case "tool-browser": {
+      const where = ENGINE_NAME[tc.engine ?? "firefox"];
+      if (d.engineMissing) return { status: "blocked", actual: `Could not test: ${where} is not installed where this test ran (${d.engineMissing}). It is in GLV's server image, so it runs there.` };
+      if (failedStep) return { status: "failed", actual: `In ${where}: ${failedStep.text}: ${failedStep.error}.${d.pageErrors.length ? ` The page also had a JavaScript error: ${d.pageErrors[0]}` : ""}`, severity: "medium" };
+      if (outputsBad.length) return { status: "failed", actual: `In ${where} a file came back, but: ${outputsBad.join("; ")}.`, severity: "medium" };
+      return { status: "passed", actual: `In ${where} the file came back and checked out: ${outputsGood.join("; ")}.${d.timing ? ` ${timingLine(d.timing.ms, d.timing.inBytes, d.timing.outBytes)}` : ""}` };
+    }
+    case "tool-claim":
+      return claimVerdict(tc, d, failedStep);
+    case "tool-controls": {
+      const c = d.toolControls;
+      if (!c) return { status: "blocked", actual: failedStep ? `Could not test: ${failedStep.text.replace(/^./, (x) => x.toLowerCase())}: ${(failedStep.error ?? "").replace(/^Could not test: /i, "")}.` : "Could not test: the controls were not reached." };
+      if (c.broke) return { status: "failed", actual: `${c.broke}. Controls tried: ${c.tried.length} of ${c.total}${c.tried.length ? ` (${c.tried.slice(0, 8).join(", ")})` : ""}.`, severity: "medium" };
+      if (c.total === 0) return { status: "skipped", actual: "Not applicable: besides the file picker and its main button, the tool has no buttons, lists or switches of its own." };
+      if (!c.tried.length) return { status: "blocked", actual: `Needs manual check: the tool has ${c.total} control${c.total === 1 ? "" : "s"}, but none could be pressed (greyed out or covered).` };
+      return { status: "passed", actual: `Controls tested: ${c.tried.length} of ${c.total} (${c.tried.slice(0, 10).join(", ")}${c.tried.length > 10 ? "..." : ""}). None caused an error, a blank page or a server error.` };
+    }
+    case "tool-keyboard":
+      return keyboardToolVerdict(d);
     case "upload-wrong-type": {
       if (d.outputs.length) {
         const broken = outputsBad.length > 0;
@@ -837,6 +1120,9 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       if (nav && nav.status >= 400) return { status: "failed", actual: `Going Back after sending showed an error (HTTP ${nav.status}) at ${nav.url}.`, severity: "low" };
       return { status: "passed", actual: `After sending, Back returned to ${nav?.url ?? d.finalUrl} without a warning, and nothing was sent again.` };
     }
+    case "two-tabs":
+      if (failedStep) return { status: "blocked", actual: `Could not test: ${failedStep.text.replace(/^./, (c) => c.toLowerCase())}: ${bare}` };
+      return { status: "passed", actual: `After signing out in a second tab, the next click in the first tab took the user to the sign-in page (${d.finalUrl}).` };
     case "session-timeout": {
       if (failedStep) return { status: "blocked", actual: `Could not test: ${failedStep.text.replace(/^./, (c) => c.toLowerCase())}: ${bare}` };
       return { status: "passed", actual: `After the session ended, the next click (${d.steps.find((s) => /link in the app/.test(s.text))?.text.replace(/^Click a link in the app's menu.*$/, "a menu link") ?? "a menu link"}) took the user to the sign-in page (${d.finalUrl}).` };
@@ -948,6 +1234,10 @@ export function judge(tc: TestCase, d: RunData): Verdict {
         // Passed and not a bug"): the form took every field and tried to send; the answer was not seen.
         if (stoppedSend) return { status: "skipped", actual: `Blocked by test mode: the form took every field (${d.filled?.filled.length ?? "all"} filled with valid test data) and tried to send them (${sentList[0].replace(/ — .*$/, "")}). The test stopped the request in the browser, so no enquiry reached the site and its thank-you message was not checked. Turn on "Send forms" on a test copy to check the whole send.` };
         if (has(said, SUCCESS)) return { status: "passed", actual: "Test mode: a thank-you message showed." };
+        // Round 11 (Lucky A4): the form answered on the page and sent nothing anywhere (a calculator,
+        // a filter, a form handled in the browser): it works on the page; no send to check.
+        const onPage = d.messages.find((m) => !NETWORK_NOISE.test(m) && !REFUSE.test(m) && !FAILED_RE.test(m));
+        if (onPage && !(d.sends ?? []).length && !d.docSend) return { status: "passed", actual: `${NO_REQUEST_TEXT}: pressing Send showed "${onPage.slice(0, 120)}" and sent nothing to any server.` };
         return { status: "blocked", actual: "Could not test: pressing Send showed nothing and sent nothing the test could see (the form may send in a way the test cannot watch)." };
       }
       if (d.failedRequests.some((r) => /^5\d\d/.test(r))) return { status: "failed", actual: `The server failed while sending: ${d.failedRequests.find((r) => /^5\d\d/.test(r))}`, severity: "critical" };
@@ -957,12 +1247,18 @@ export function judge(tc: TestCase, d: RunData): Verdict {
     case "search":
       if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}` };
       if (d.failedRequests.some((r) => /^5\d\d/.test(r))) return { status: "failed", actual: `Search failed on the server: ${d.failedRequests[0]}` };
-      if (/no (results|matches|products)|nothing found|0 results/i.test(d.finalText)) return { status: "failed", actual: "Search found nothing for a word that is on the site." };
+      if (EMPTY_STATE.test(d.finalText)) return { status: "failed", actual: `Search found nothing for a word that is on the site ("${EMPTY_STATE.exec(d.finalText)?.[0].trim()}").` };
       return { status: "passed", actual: `Results showed (${d.finalUrl}).` };
     case "search-nothing":
       if (failedStep) return { status: "blocked", actual: failedStep.error ?? "" };
       // Practice-site run (the-internet home page filter): "No examples match." is a no-results message too.
-      if (/no (results|matches|match|products|items)|\bno \w+(?: \w+)? match(es|ed)?\b|nothing (was )?(found|matches)|0 results|didn't match|did not match|try (a )?different/i.test(d.finalText)) return { status: "passed", actual: 'The page said there were no results.' };
+      {
+        // Round 11 (Lucky A7): every usual empty-state text counts ("No rows found", "0 results",
+        // "Nothing found", "No records", "Couldn't find"), in a message or on the page.
+        const empty = [...d.messages, d.finalText].map((t) => EMPTY_STATE.exec(t)?.[0]).find(Boolean);
+        if (empty) return { status: "passed", actual: `The page said there were no results ("${empty.trim()}").` };
+        if (d.emptyList) return { status: "passed", actual: `The list emptied (${d.emptyList}): the search found nothing, as it should. A short "No results" line would help visitors.` };
+      }
       return { status: "failed", actual: 'No "no results" message: the visitor sees an empty or unchanged page.' };
     case "keyboard-form": {
       if (failedStep) return { status: "blocked", actual: `Could not test: ${failedStep.error}` };
@@ -990,6 +1286,17 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       if (failedStep && /^Skip: /.test(failedStep.error ?? "")) return { status: "skipped", actual: `Not needed: ${(failedStep.error ?? "").slice(6)}.` };
       if (failedStep) return { status: "blocked", actual: `Needs manual check: Could not test: ${failedStep.error}` };
       return { status: "passed", actual: d.catalogue ?? "Every product worked." };
+    }
+    case "filters-sort":
+      if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}` };
+      // Round 11 (Lucky A3: tasks "passed" by chance): passed only when the list really changed.
+      if (d.sortChanged === false) return { status: "blocked", actual: "Needs manual check: the sort control was used, but nothing on the page changed (the list may hold one item, or be empty)." };
+      if (crashed) return { status: "failed", actual: `JavaScript error: ${d.pageErrors[0]}`, severity: "medium" };
+      return { status: "passed", actual: "A new sort order was chosen and the list changed." };
+    case "store-journey": {
+      if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}` };
+      const removed = d.cartRemoved === "removed" ? ", one was removed in the cart and the other stayed" : d.cartRemoved === "no-button" ? " (the cart has no Remove button, so removing was not tried)" : "";
+      return { status: "passed", actual: `The products went into the cart${removed}, and checkout opened (${d.finalUrl}). Stopped before payment.${d.stopped.length ? ` Safe mode stopped: ${d.stopped.join("; ")}.` : ""}` };
     }
     case "cart-checkout":
       if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}` };

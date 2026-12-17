@@ -1,6 +1,6 @@
-import { copyFile, mkdir, readFile } from "node:fs/promises";
+import { appendFile, copyFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { chromium, type Browser } from "playwright";
+import { chromium, firefox, webkit, type Browser } from "playwright";
 import type { Finding } from "../types.js";
 import type { Login, RoleLogin } from "../types.js";
 import { crmSuite } from "./crm-suite.js";
@@ -8,14 +8,20 @@ import { decide, screenJudge } from "./decide.js";
 import { explore } from "./discover.js";
 import { exploreGoal } from "./explorer.js";
 import { autoGoals, createEditDelete, emailCases, forgotLinkCase, formErrorCases, plainResult, requirementCases, roleAccessCases, settleRequirement, signedInCases, signedOnly, signInFresh } from "./features.js";
-import { fileKey, judge, planCases } from "./flows.js";
+import { AUTO_CLAIMS, fileKey, judge, NO_REQUEST_TEXT, planCases, TOOL_ERROR_TEXT } from "./flows.js";
 import type { Brain } from "./llm.js";
 import { aiCases, goalCases } from "./planner.js";
+import { notApplicable } from "./feature-detect.js";
 import { findingsFrom } from "./report.js";
 import { pagesToReview, reviewPages } from "./review.js";
 import { runCase, type RunData } from "./runner.js";
 import type { WriteMode } from "./safety.js";
 import { makeFileSet, type FileSet } from "./testfiles.js";
+import { makeEdgeFiles } from "./edge-files.js";
+import { claimsOf, journeysLine, limitsOf } from "./tool-coverage.js";
+
+/** Round 11 (B9): tool pages that get the awkward-file tests (the first ones found). */
+const EDGE_TOOL_PAGES = 6;
 import type { CaseKind, CaseResult, SiteMap, TestCase, TesterReport } from "./types.js";
 
 /*
@@ -78,9 +84,16 @@ const MODE: Partial<Record<CaseKind, WriteMode>> = {
   "upload-wrong-type": "uploads",
   "upload-nothing": "uploads",
   "upload-several": "uploads",
+  // Round 11 (Lucky B9 to B13): awkward files, the page's promises, each control, keyboard only.
+  "upload-edge": "uploads",
+  "tool-claim": "uploads",
+  "tool-controls": "uploads",
+  "tool-keyboard": "uploads",
+  "tool-browser": "uploads",
   login: "forms",
   "login-wrong-password": "forms",
   logout: "forms",
+  "two-tabs": "forms",
   "contact-submit": "forms",
   "contact-spam": "forms",
   search: "forms",
@@ -88,6 +101,7 @@ const MODE: Partial<Record<CaseKind, WriteMode>> = {
   "filters-sort": "forms",
   pagination: "forms",
   "cart-checkout": "forms",
+  "store-journey": "forms",
   // Only the cart changes (each product is put in and taken out again): nothing is ordered.
   "shop-catalogue": "forms",
   "cart-quantity": "forms",
@@ -161,6 +175,7 @@ function toResult(tc: TestCase, d: RunData, verdict: ReturnType<typeof judge>, t
     ...(d.stopped.length ? { note: `Safe mode stopped: ${d.stopped.slice(0, 3).join("; ")}` } : {}),
     ...(verdict.status === "failed" && secondMethod(d, failures) ? { confirmedBy: secondMethod(d, failures) } : {}),
     ...(tc.kind === "double-submit" && d.second && !/did not reach/.test(d.second) && verdict.status !== "blocked" ? { pressedTwice: true } : {}),
+    ...(d.toolControls ? { controls: { total: d.toolControls.total, tried: d.toolControls.tried.length } } : {}),
   };
 }
 
@@ -168,7 +183,8 @@ function toResult(tc: TestCase, d: RunData, verdict: ReturnType<typeof judge>, t
 const CRM_LIKE = new Set(["crm", "saas", "webapp"]);
 
 /** Round 8: fewer real steps than this, and an exploratory goal is "Needs manual check", never Passed. */
-const MIN_EXPLORE_STEPS = 2;
+/** Round 11 (Lucky A6: "an exploration of 0 to 4 steps is never Passed"): fewest real steps for a pass. */
+export const MIN_EXPLORE_STEPS = 5;
 
 /** What the explorer did, counted ("12 steps: typed into 3 fields, pressed 4 buttons, opened 3 links, uploaded 1 file"). */
 function exploredSummary(actions: TestCase["steps"], real: number): string {
@@ -206,16 +222,19 @@ async function runGoal(tc: TestCase, o: TesterOptions, ctx: { browser: Browser; 
   if (failures && r.stopped.length && !objective) {
     return { ...base, expected: bug?.expected ?? tc.expected, actual: `Could not test (blocked by safe mode): ${r.stopped[0]}.${bug ? ` The tester then saw: ${bug.title}.` : ""}`, status: "blocked", severity: bug?.severity ?? tc.severity, failures: 0, confidence: "low", note: `Safe mode stopped: ${r.stopped.slice(0, 3).join("; ")}` };
   }
-  // The rules explorer's bugs are only what the browser proved; one that did not come back is a one-off.
-  if (rules && failures === 1 && tries > 1) {
-    return { ...base, expected: tc.expected, actual: `Explored ${r.steps.length} step(s). ${bug ? `Once: ${bug.title} (${bug.actual}); it did not happen again in ${tries - 1} replays, so it is not reported as a bug.` : "Nothing broke."}`, status: "passed", severity: tc.severity, failures: 0, confidence: "high" };
-  }
   // Round 8 (Lucky: "3 passed tasks but 0 steps explored"): a goal is Passed only after real steps.
   const real = r.steps.filter((s) => s.ok && s.text !== "Finished").length;
+  // The rules explorer's bugs are only what the browser proved; one that did not come back is a one-off.
+  if (rules && failures === 1 && tries > 1 && real >= MIN_EXPLORE_STEPS) {
+    return { ...base, expected: tc.expected, actual: `Explored ${r.steps.length} step(s). ${bug ? `Once: ${bug.title} (${bug.actual}); it did not happen again in ${tries - 1} replays, so it is not reported as a bug.` : "Nothing broke."}`, status: "passed", severity: tc.severity, failures: 0, confidence: "high" };
+  }
   const fell = r.brainError ? ` The AI model did not answer (${r.brainError}), so GLV's rules explored instead.` : "";
-  if (!failures && real < MIN_EXPLORE_STEPS) {
+  // A goal that ends with a file that came back and checked out is proven, however few steps it took
+  // (upload, press, save is a whole task); the step minimum is for exploring with nothing to show.
+  const proved = r.outputs.length > 0 && r.outputs.every((x) => x.checks.length > 0 && x.checks.every((c) => c.ok));
+  if ((!failures || (rules && tries > 1 && failures === 1)) && real < MIN_EXPLORE_STEPS && !proved) {
     const why = r.steps.find((s) => !s.ok)?.error ?? (r.steps.length ? "everything it could try was tried" : "nothing on the page it could try");
-    return { ...base, expected: tc.expected, actual: `Needs manual check: the exploratory agent took only ${real} real step${real === 1 ? "" : "s"} (${why}), too few to call this goal tested.${fell}`, status: "blocked", severity: tc.severity, failures: 0, confidence: "low" };
+    return { ...base, expected: tc.expected, actual: `Needs manual check: the exploratory agent took only ${real} real step${real === 1 ? "" : "s"} (${why}), too few to call this goal tested (at least ${MIN_EXPLORE_STEPS} are needed).${fell}`, status: "blocked", severity: tc.severity, failures: 0, confidence: "low" };
   }
   const did = exploredSummary(r.actions, real);
   // Round 9 (Lucky: "your own screenshot judge (rules first, a model later) behind one decide() function").
@@ -246,6 +265,10 @@ async function runGoal(tc: TestCase, o: TesterOptions, ctx: { browser: Browser; 
 }
 
 /** Round 10: tasks that need the form to go out (skipped once the form is known to wait for an email code). */
+/** Round 11 (A4): the form's own send, which shows whether it sends a request at all. */
+const FIRST_SENDS: CaseKind[] = ["contact-submit", "newsletter"];
+/** Round 11 (A4): the tests that need a request to exist. */
+const NO_SEND_TESTS: CaseKind[] = ["form-offline", "form-server-error", "form-timeout", "double-submit", "retry-after-error", "refresh-after-submit", "back-after-submit"];
 const SENDS: CaseKind[] = ["contact-submit", "contact-spam", "form-offline", "form-server-error", "form-timeout", "retry-after-error", "refresh-after-submit", "back-after-submit", "double-submit"];
 
 /**
@@ -257,6 +280,8 @@ export function riskRank(kind: CaseKind): number {
   if (/^(login|logout|forgot-password|signed-out-blocked|role-access|session-timeout|open-record)/.test(kind)) return 1;
   if (/^cart-/.test(kind)) return 2;
   if (kind === "cookie-banner") return 3;
+  // Round 11 (C-B3): it really signs the test account out, so it runs after everything else.
+  if (kind === "two-tabs") return 5;
   return 4;
 }
 
@@ -266,6 +291,7 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
   // browser" flag, so tags that stay quiet for robots (ads, analytics) run as for a visitor.
   const browser = o.browser ?? (await chromium.launch({ args: ["--disable-blink-features=AutomationControlled"] }));
   const notes: string[] = [];
+  const engines: Engines = new Map();
   const retries = o.retries ?? 2;
   const testCopy = Boolean(o.testCopy);
   // A test copy may be written to: forms are sent too.
@@ -324,6 +350,12 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
         const dir = path.join(o.workDir, `files-${++setNo}`);
         await mkdir(dir, { recursive: true });
         const set = await makeFileSet(dir, String(c.meta?.accept ?? ""), 3, `${String(c.meta?.hint ?? "")} ${p.heading} ${p.title}`);
+        // Round 11 (Lucky B9, B10, B12): the page's own limits and promises, and the awkward files to try
+        // (on the first 6 tool pages, so a site with many tools still finishes in reasonable time).
+        const words = `${String(c.meta?.hint ?? "")} ${p.heading} ${p.excerpt}`;
+        set.limits = limitsOf(words);
+        set.claims = claimsOf(words);
+        if (setNo <= EDGE_TOOL_PAGES) set.edge = await makeEdgeFiles(set, dir, set.limits).catch(() => []);
         for (const f of [...set.good, ...(set.pages4 ? [set.pages4] : [])]) await copyFile(f.path, path.join(o.artifactsDir, `tool-ai-tester-input-${setNo}-${f.name}`)).catch(() => {});
         fileSets.set(fileKey(p.url, c), set);
       }
@@ -356,6 +388,8 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
     // 3. Act + 4. Verify
     const cases: CaseResult[] = [];
     const later: TestCase[] = [];
+    /** Round 11 (A4): pages whose form sent no request when sent (url → the task that saw it). */
+    const noRequest = new Map<string, string>();
     for (const tc of plan) {
       o.signal?.throwIfAborted();
       if (tc.sends && !sendForms && !tc.testMode) {
@@ -389,6 +423,22 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
         continue;
       }
       o.log(`AI tester: ${tc.title}`);
+      // Round 11 (Lucky A3): a journey from the test plan or a goal the AI wrote names a feature the
+      // site does not have (no contact form, no cart): "Not applicable", never run, never a bug.
+      if (tc.kind === "ai-goal" && !tc.id.startsWith("auto")) {
+        const na = notApplicable(tc.goal ?? tc.title, [site, signed]);
+        if (na) {
+          cases.push(plainResult(tc, "skipped", na));
+          continue;
+        }
+      }
+      // Round 11 (Lucky A4): a form that works on the page and sends no request cannot lose its
+      // connection, get a server error or be sent twice: those tests are not run on it.
+      const noReq = !/tool/.test(tc.id) && NO_SEND_TESTS.includes(tc.kind) ? noRequest.get(tc.url) : undefined;
+      if (noReq) {
+        cases.push(plainResult(tc, "skipped", `Not applicable: this form works on the page and sends no request (see "${noReq}"), so a lost connection, a server error or a double send cannot affect it.`));
+        continue;
+      }
       if (tc.kind === "ai-goal") {
         cases.push(await runGoal(tc, o, { browser, fileSets, budget, retries, mode: sendForms ? "forms" : "uploads", state }));
         continue;
@@ -400,6 +450,16 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
       // runs like a send (the owner allowed sending, and the code goes to the test mailbox).
       const mode = verifyHere ? "forms" : tc.testMode ? "none" : kindMode === "none" && tc.steps.some((x) => x.do === "upload") ? "uploads" : kindMode;
       const runOpts = { browser, artifactsDir: o.artifactsDir, mode, log: o.log, signal: o.signal, ...(o.mailUrl ? { mailUrl: o.mailUrl } : {}), ...(tc.signedIn && state ? { storageState: state as string } : {}) };
+      // Round 11 (Lucky B13): a case for Firefox or WebKit runs in that browser (started once, when first needed).
+      if (tc.engine) {
+        const eng = await engineBrowser(engines, tc.engine);
+        if ("missing" in eng) {
+          const v = judge(tc, { ...emptyRun(tc), engineMissing: eng.missing });
+          cases.push(plainResult(tc, v.status, v.actual));
+          continue;
+        }
+        runOpts.browser = eng.browser;
+      }
       let first = await runCase(tc, runOpts);
       // Item 15: the first task to meet a form's Verify step ran without sending. With the test mailbox
       // on and sending allowed, it runs again the way the later tasks on that form do: it verifies.
@@ -410,7 +470,8 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
       let failures = verdict.status === "failed" ? 1 : 0;
       let last = first;
       // Verify: a failure is done again, each time alone in a fresh browser, before it is believed.
-      if (verdict.status === "failed" && !tc.sends) {
+      // (Round 11: the two-tabs test signs the account out, so it cannot be done again with the same session.)
+      if (verdict.status === "failed" && !tc.sends && tc.kind !== "two-tabs") {
         for (let k = 0; k < retries; k++) {
           const again = await runCase(tc, { ...runOpts, artifactsDir: o.workDir });
           tries++;
@@ -430,6 +491,16 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
       if (verdict.status === "failed" && first.stopped.length && !tc.testMode && !sendIsTheBug) {
         verdict = { status: "blocked", actual: `Could not test (blocked by safe mode): ${first.stopped[0]}. Without safe mode the test would have seen: ${verdict.actual}` };
         failures = 0;
+      }
+      if (verdict.actual.startsWith(TOOL_ERROR_TEXT)) {
+        // Round 11 (Lucky C1): logged for GLV with the step and error, never a bug of the site.
+        o.log(`AI tester: GLV tool error (ours, not the site's) in "${tc.title}": ${verdict.actual}`);
+        await appendFile(path.join(o.artifactsDir, "tool-errors.log"), `${new Date().toISOString()} ${tc.id} ${tc.url}\n${verdict.actual}\n${JSON.stringify(tc.steps)}\n\n`).catch(() => {});
+      }
+      // Round 11 (A4): what the form's send saw, for its later error tests.
+      if (FIRST_SENDS.includes(tc.kind) && !noRequest.has(tc.url)) {
+        const sentAny = Boolean((first.formStopped ?? []).length || (first.sends ?? []).length || (first.tried ?? []).length || first.docSend);
+        if (!sentAny && (verdict.actual.startsWith(NO_REQUEST_TEXT) || /sent nothing the test could see/.test(verdict.actual))) noRequest.set(tc.url, tc.title);
       }
       // The second method (the raw page, the network log) of the last failed run counts too.
       cases.push(toResult(tc, { ...first, ...(last.proof && !first.proof ? { proof: last.proof } : {}) }, verdict, tries, failures));
@@ -480,6 +551,22 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
       }
     }
     if (leftovers.length) notes.push(`Left on the test copy (clean up by hand): ${leftovers.join(" ")}`);
+    // Round 11 (Lucky B7): how many tool pages had their main journey run, of all found.
+    const journeys = journeysLine(site, cases);
+    if (journeys) notes.push(journeys);
+    const edgePages = [...fileSets.values()].filter((s) => s.edge?.length).length;
+    if (edgePages) notes.push(`Awkward files (password-protected, damaged, empty, long, odd names${[...fileSets.values()].some((s) => s.limits?.files || s.limits?.mb) ? ", at the page's own limits" : ""}) were tried on ${edgePages} of ${fileSets.size} tool page${fileSets.size === 1 ? "" : "s"}. HEIC pictures are not in the set yet: the server image needs libheif to make one.`);
+    // Round 11 (Lucky B10, B12): the limits the pages state, and the promises only a person can check.
+    const limitWords = [...new Set([...fileSets.values()].flatMap((s) => s.limits?.said ?? []))];
+    if (limitWords.length) notes.push(`Limits read from the tool pages, and tested at and over the limit where it is safe to: ${limitWords.slice(0, 5).map((w) => `"${w}"`).join(", ")}.`);
+    const byHand = [...new Map([...fileSets.values()].flatMap((s) => s.claims ?? []).filter((c) => !AUTO_CLAIMS.includes(c.kind)).map((c) => [c.kind, c] as const)).values()];
+    if (byHand.length) notes.push(`Promises for a person to check (they cannot be seen from outside): ${byHand.map((c) => `"${c.said}": ${c.how}`).join("; ")}.`);
+    const controls = cases.filter((c) => c.kind === "tool-controls" && c.controls).map((c) => c.controls!);
+    if (controls.length) {
+      const total = controls.reduce((n, c) => n + c.total, 0);
+      const tried = controls.reduce((n, c) => n + c.tried, 0);
+      notes.push(`Controls tested: ${tried} of ${total} on ${controls.length} tool page${controls.length === 1 ? "" : "s"} (each button, list, switch and slider of the tool pressed or changed once).`);
+    }
 
     const report: TesterReport = {
       version: 1,
@@ -500,5 +587,27 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
     return { report, findings: findingsFrom(report) };
   } finally {
     if (!o.browser) await browser.close().catch(() => {});
+    for (const b of engines.values()) await b.then((x) => ("browser" in x ? x.browser.close() : undefined)).catch(() => {});
+    engines.clear();
   }
+}
+
+type Engines = Map<string, Promise<{ browser: Browser } | { missing: string }>>;
+
+/** Round 11 (B13): Firefox and WebKit, started once per test (each test has its own) when a case needs them. */
+function engineBrowser(engines: Engines, engine: "firefox" | "webkit"): Promise<{ browser: Browser } | { missing: string }> {
+  let got = engines.get(engine);
+  if (!got) {
+    got = (engine === "firefox" ? firefox : webkit)
+      .launch()
+      .then((browser) => ({ browser }))
+      .catch((e: Error) => ({ missing: e.message.split("\n")[0].slice(0, 160) }));
+    engines.set(engine, got);
+  }
+  return got;
+}
+
+/** A run record with nothing in it, to judge a case that could not start. */
+function emptyRun(tc: TestCase): RunData {
+  return { steps: [], outputs: [], consoleErrors: [], pageErrors: [], failedRequests: [], stopped: [], tracking: [], messages: [], downloads: 0, finalUrl: tc.url, finalText: "", ms: 0 };
 }

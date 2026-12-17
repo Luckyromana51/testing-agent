@@ -43,6 +43,8 @@ export interface Trap {
   severe?: boolean;
   /** Round 9: a site-wide check reports on whichever page it compared first, so any page counts. */
   anyPage?: boolean;
+  /** Round 11: with anyPage, pages where the finding is a planted bug, not a false alarm. */
+  except?: string[];
 }
 
 /** Round 6: the pages the AI tester runs on (rules only, forms really sent: it is our own site), in groups that share one run. */
@@ -72,6 +74,13 @@ export const PLANTED: Planted[] = [
   { page: "/csp-connect", name: "A tracking call blocked by the page's own CSP (connect-src), shown in the Console", expect: /^csp-violation$/ },
   // Round 10 (Lucky: "After Accept the cookie banner, then reload, capture the console, CSP violations and failed requests on every page").
   { page: "/consent-tags", name: "A tag that loads only after the cookie banner is accepted, blocked by the page's CSP (connect-src)", expect: /^csp-violation$/ },
+  // Round 11 (Lucky A11: "missed bugs: HTTP 500, random typos, CLS, a huge page").
+  { page: "/typos", name: "Random typos in the page text (servies, quailty, webistes, availble)", expect: /^content:misspelling$/ },
+  { page: "/server-error", name: "A page that answers HTTP 500", expect: /^page-error-status$/ },
+  { page: "/stats", name: "A data call the page makes answers HTTP 500", expect: /^server-error-response$/ },
+  { page: "/jumpy", name: "A banner pushes the page down after it has drawn (CLS)", expect: /^perf:cls$/ },
+  { page: "/huge", name: "A huge page: a 3.6 MB picture", expect: /^(heavy-page|family:slow-load)$/ },
+  { page: "/huge", name: "A huge page: 6,000 elements", expect: /^(perf:dom-size|family:slow-load)$/ },
 ];
 
 export const TRAPS: Trap[] = [
@@ -94,11 +103,13 @@ export const TRAPS: Trap[] = [
   { page: "/privacy-notice", name: "Slow network: the privacy notice answers a browser at once, a direct request after 20 s", forbid: /^dpdp:notice-broken$/, severe: true },
   { page: "/busy", name: "Slow under load: slow only while many pages load at once, layout jump only on scroll", forbid: /^(perf:lcp|perf:cls|perf:ttfb|slow-page)$/, severe: true },
   // Round 7 (Lucky, December 2026): two more false alarms seen on real sites.
-  { page: "/", name: "Cloudflare's own cookie (__cf_bm) and files (/cdn-cgi/) are not the site's bugs", forbid: /^(sec:cookie-flags|broken-resource|failed-request|console-error)$/ },
+  { page: "/", name: "Cloudflare's own cookie (__cf_bm) and files (/cdn-cgi/) are not the site's bugs", forbid: /^(sec:cookie-flags|broken-resource|server-error-response|failed-request|console-error)$/ },
+  // Round 11: the dictionary spelling check must not flag ordinary English (British or US) on any other page.
+  { page: "/", anyPage: true, except: ["/typos"], name: "Ordinary English on the other pages is not a typo (only /typos has typos)", forbid: /^content:misspelling$/ },
   // Round 8 (Lucky: "Merge PDF and Remove pages work by hand"): the AI tester must finish both, with every error test.
   { page: "/tools/merge-pdf", name: "Merge PDF: 3 files, the button turns on after they are read; errors, slow server, retry and a double press handled", forbid: /^ai-tester:/, severe: true },
   { page: "/tools/remove-pages", name: "Remove pages: choose a page as the hint says, then download; errors, slow server, retry and a double press handled", forbid: /^ai-tester:/, severe: true },
-  { page: "/shop/widget", name: "Shop: add to cart and checkout work, a quantity of -1 is refused", forbid: /^ai-tester:(cart-checkout|cart-quantity)$/, severe: true },
+  { page: "/shop/widget", name: "Shop: add to cart and checkout work, a quantity of -1 is refused", forbid: /^ai-tester:(cart-checkout|store-journey|cart-quantity)$/, severe: true },
   { page: "/app/login", name: "Wrong password: the message is a toast that disappears after 2 s", forbid: /^ai-tester:login-wrong-password$/, severe: true },
   // Round 9 (Lucky, December 2026): the false alarms seen on a real site, rebuilt.
   { page: "/", anyPage: true, name: "A number inside a file address (style.css?v=13d1e19071333190) is not a second phone number", forbid: /^seo:nap-phone-mismatch$/ },
@@ -136,6 +147,8 @@ export const BENCHMARK_AGENTS = [
   "seo.local",
   // Round 10: console, CSP blocks and failed requests after the cookie banner is accepted, in a clean Chrome.
   "web.console-clean",
+  // Round 11: random typos (the dictionary check).
+  "content.spelling",
 ];
 
 export interface Scorecard {
@@ -202,7 +215,7 @@ export function scoreBenchmark(findings: Finding[]): Omit<Scorecard, "at" | "ms"
   const severe = (f: Finding) => f.severity === "high" || f.severity === "critical";
   const falseAlarms = TRAPS.flatMap((t) =>
     live
-      .filter((f) => (t.anyPage ? t.forbid.test(f.rule) : pathOf(f.pageUrl) === t.page && (t.forbid.test(f.rule) || (t.severe && severe(f)))))
+      .filter((f) => (t.anyPage ? t.forbid.test(f.rule) && !t.except?.includes(pathOf(f.pageUrl)) : pathOf(f.pageUrl) === t.page && (t.forbid.test(f.rule) || (t.severe && severe(f)))))
       .map((f) => ({ trap: `${t.page}: ${t.name}`, finding: `${f.title}${severe(f) ? ` (${f.severity})` : ""}` })),
   );
   return { planted: PLANTED.length, found, missed, traps: TRAPS.length, falseAlarms };

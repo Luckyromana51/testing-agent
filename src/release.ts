@@ -30,6 +30,7 @@ export interface ReleaseSummary {
   /** Round 10 (Lucky: "traceability, requirement → test → result"): each plan requirement and the task that checked it. */
   trace?: { requirement: string; test: string; result: TraceResult }[];
   /** Round 10 (Lucky: "an acceptance sign-off checklist"): ticked from the results; the last line is the owner's. */
+  /** "owner": a person's line (name and date); the tool never ticks it. */
   signOff?: { item: string; state: "done" | "open" | "owner" }[];
   /**
    * Round 10: risks outside this release (another party's look-alike domain): shown apart, never a
@@ -142,9 +143,13 @@ export function releaseSummary(r: Pick<ScanResult, "agentStats" | "tools" | "pag
     ...(r.signIn ? [{ item: "Sign-in works, so the signed-in product was tested", state: signInFailed ? ("open" as const) : ("done" as const) }] : []),
     ...(tasks.some((t) => t.kind && SMOKE_KINDS.has(t.kind)) ? [{ item: "The main journeys passed", state: smokeFailed.length ? ("open" as const) : ("done" as const) }] : []),
     ...(trace.length ? [{ item: `Every requirement passed (${trace.filter((t) => t.result === "passed").length} of ${trace.length})`, state: trace.every((t) => t.result === "passed") ? ("done" as const) : ("open" as const) }] : []),
-    { item: "Checks that could not run were run again or accepted", state: couldNot.length ? "open" : "done" },
-    { item: "Items that need a person were checked by hand", state: manual ? "open" : "done" },
+    // Round 11 (Lucky B5): the tool ticks only what it measured itself. What a person must do stays
+    // open until that person writes a name and a date: the tool never ticks it.
+    { item: "Every check ran (none could not run)", state: couldNot.length ? "open" : "done" },
+    { item: "No manual-check items are open", state: manual ? "open" : "done" },
     ...(plan && planRisks(plan).length ? [{ item: "Every risk in the test plan was covered", state: uncovered.length ? ("open" as const) : ("done" as const) }] : []),
+    ...(couldNot.length ? [{ item: `A person ran the ${couldNot.length} check${couldNot.length === 1 ? "" : "s"} that could not run, or accepted ${couldNot.length === 1 ? "it" : "them"} (name and date)`, state: "owner" as const }] : []),
+    ...(manual ? [{ item: `A person checked the ${manual} manual-check item${manual === 1 ? "" : "s"} by hand (name and date)`, state: "owner" as const }] : []),
     { item: "The owner signs off the release (name and date)", state: "owner" },
   ];
   return { decision, headline, reasons, coverage, notTested, risks, outside, ...(trace.length ? { trace } : {}), signOff };

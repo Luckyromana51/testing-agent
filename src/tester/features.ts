@@ -62,14 +62,47 @@ export function autoGoals(site: SiteMap, budget: number, signed?: SiteMap): Test
   const add = (title: string, url: string, goal: string, signedIn = false) =>
     out.push({ id: `auto${out.length + 1}`, kind: "ai-goal", title, why: AUTO_WHY, url, steps: [], expected: "Everything a curious visitor tries works, with no error in the browser or on the server.", severity: "medium", by: "ai", goal, budget, ...(signedIn ? { signedIn } : {}) });
   const home = site.pages[0];
-  if (home) add(`Explore ${home.heading || home.title || "the home page"} like a first-time visitor`, home.url, "Explore this site like a curious first-time visitor: open the menus, the site's own links and buttons, type into any box, and watch for anything that breaks. Never pay, order, delete or sign out.");
+  // Round 11 (Lucky B4): goals name what a user can do, never the page's slogan or heading.
+  if (home) add("Explore the home page like a first-time visitor: menus, links, buttons and boxes", home.url, "Explore this site like a curious first-time visitor: open the menus, the site's own links and buttons, type into any box, and watch for anything that breaks. Never pay, order, delete or sign out.");
   const form = site.pages.flatMap((p) => p.components.filter((c) => /-form$|^file-upload$/.test(c.kind) && c.kind !== "login-form").map((c) => ({ p, c })))[0];
   if (form) add(`Try to break the ${form.c.label.replace(/^Upload: .*/, "upload form").toLowerCase()} on ${new URL(form.p.url).pathname}`, form.p.url, `Try to break the ${form.c.label.toLowerCase()} on this page: leave fields empty, type very long text, special characters and emoji, press the button twice, and check every message makes sense. Never pay, order or delete.`);
   const tool = site.pages.find((p) => p.kind === "tool" && p.url !== form?.p.url);
-  if (tool) add(`Use ${tool.heading || tool.title} the way a visitor would`, tool.url, `Do this page's main task end to end, the way a visitor would (${tool.purpose}), then try it again with the wrong kind of file.`);
+  if (tool) {
+    const task = userTask(tool);
+    add(`Do the page's task the way a visitor would: ${task} (${new URL(tool.url).pathname})`, tool.url, `Do this page's main task end to end, the way a visitor would: ${task}. Add the files, use each option and button the task needs (reorder, remove one, clear the list), press the main button and check the result; then try again with the wrong kind of file.`);
+  }
   const app = signed?.pages[0];
   if (app) add("Explore the signed-in app: every screen, tab and button", app.url, "You are signed in. Open each screen from the menu, its tabs and its buttons, open a record, use search and filters, and watch for errors. Never delete, pay or sign out.", true);
   return out.slice(0, app ? 4 : 3);
+}
+
+/** Verbs of the tasks people do on tool and app pages. */
+const TASK_VERB = /\b(convert|merge|combine|split|compress|rotate|unlock|protect|encrypt|decrypt|edit|sign|remove|delete pages|extract|reorder|organi[sz]e|rearrange|resize|crop|watermark|translate|calculate|generate|create|make|scan|ocr|repair|flatten|annotate|redact|number|add page numbers|compare|check|validate|format|minify|count|download|upload|search|book|track|plan|estimate)\b/i;
+
+/**
+ * Round 11 (Lucky B4): the task a user does on a page, from its address, title and heading, in that
+ * order (the address names the tool: /merge-pdf, /jpg-to-pdf). A slogan has no task verb, so it is
+ * never the goal. Pure, for tests.
+ */
+export function userTask(p: Pick<PageInfo, "url" | "title" | "heading" | "components">): string {
+  let slug = "";
+  try {
+    slug = decodeURIComponent(new URL(p.url).pathname).replace(/\.[a-z]+$/i, "").replace(/[\/_-]+/g, " ").trim();
+  } catch {
+    slug = "";
+  }
+  const toWords = (t: string) => t.replace(/\s+/g, " ").trim();
+  for (const text of [slug, p.title.replace(/\s*[|–—-]\s*[^|–—-]*$/, ""), p.heading]) {
+    const t = toWords(text);
+    const m = TASK_VERB.exec(t);
+    if (m) return t.slice(m.index).split(" ").slice(0, 6).join(" ").replace(/[.,:;!?]+$/, "").toLowerCase();
+    // "jpg to pdf", "pdf to word": a conversion named by its formats.
+    const conv = /\b([a-z0-9]{2,5}) (to|2) ([a-z0-9]{2,5})\b/i.exec(t);
+    if (conv) return `convert ${conv[1].toUpperCase()} to ${conv[3].toUpperCase()}`;
+  }
+  const upload = p.components.find((c) => c.kind === "file-upload");
+  if (upload) return `upload ${String(upload.meta?.accept || "a file").replace(/,/g, ", ")} and get the result`;
+  return "use the page's main form or button";
 }
 
 // ---------------------------------------------------------------- 13. Signed in
@@ -142,6 +175,23 @@ export function signedInCases(signed: SiteMap, pub: SiteMap, o: { sendForms: boo
       url: first.url,
       steps: [{ do: "page-ok" }, { do: "expire-session" }, { do: "app-link" }, { do: "wait", ms: 2500 }, { do: "needs-login", heading: first.heading }],
       expected: "After the session ends, the next click shows the sign-in page.",
+      severity: "medium",
+      by: "rules",
+      signedIn: true,
+    });
+  }
+  // Round 11 (Lucky C-B3: "multiple tabs"): two tabs open, the user signs out in one; the next click
+  // in the other must ask to sign in, not keep working on a session that ended. Runs last: it really
+  // signs the test account out.
+  if (first) {
+    out.push({
+      id: "two-tabs",
+      kind: "two-tabs",
+      title: `Two tabs: sign out in one, then click in the other (${new URL(first.url).pathname}${new URL(first.url).hash})`,
+      why: "People keep several tabs open. After signing out in one, the others must not keep showing or changing the account's data.",
+      url: first.url,
+      steps: [{ do: "page-ok" }, { do: "other-tab-signout" }, { do: "app-link" }, { do: "wait", ms: 2500 }, { do: "needs-login", heading: first.heading }],
+      expected: "After signing out in the second tab, the next click in the first tab shows the sign-in page.",
       severity: "medium",
       by: "rules",
       signedIn: true,
@@ -524,12 +574,13 @@ const LINKS: [RegExp, CaseKind[]][] = [
   [/forgot|reset (the |your )?password/i, ["forgot-password", "forgot-password-link", "email-arrives"]],
   [/sign ?up|register|create (an )?account/i, ["signup-validation", "email-arrives"]],
   [/sign ?in|log ?in|login|password/i, ["login", "login-wrong-password"]],
-  [/upload|convert|merge|compress|split|pdf|jpg|png/i, ["upload-convert", "upload-wrong-type"]],
+  [/upload|convert|merge|compress|split|pdf|jpg|png/i, ["upload-convert", "upload-wrong-type", "upload-edge", "tool-controls"]],
+  [/in your browser|never leaves?|no sign[- ]?up|privacy|promise|claim/i, ["tool-claim"]],
   [/contact|enquir|inquir|lead/i, ["contact-validation", "contact-submit", "form-combos"]],
   [/menu|navigation|nav bar/i, ["main-menu"]],
-  [/cart|checkout|basket/i, ["cart-checkout"]],
+  [/cart|checkout|basket/i, ["cart-checkout", "store-journey"]],
   [/product (list|page|picture|image)s?|catalog(ue)?|each product/i, ["shop-catalogue"]],
-  [/keyboard|tab key|without (a )?mouse/i, ["keyboard-form"]],
+  [/keyboard|tab key|without (a )?mouse/i, ["keyboard-form", "tool-keyboard"]],
   [/book|meeting|appointment|demo/i, ["book-meeting"]],
   [/filter|sort/i, ["filters-sort"]],
   [/create|add|edit|delete|record/i, ["create-edit-delete", "open-record"]],
@@ -578,7 +629,7 @@ export function requirementCases(text: string, sites: SiteMap[], o: { ai: boolea
 const KIND_WORDS: Partial<Record<CaseKind, string>> = {
   search: "search", "search-nothing": "search with no results", "forgot-password": "forgot password", "forgot-password-link": "the forgot-password link",
   "email-arrives": "the email arriving in the test inbox", "signup-validation": "sign-up form checks", login: "sign-in", "login-wrong-password": "sign-in with a wrong password",
-  "upload-convert": "upload and convert", "upload-wrong-type": "a wrong file type", "contact-validation": "contact form checks", "contact-submit": "sending the contact form",
+  "upload-convert": "upload and convert", "upload-wrong-type": "a wrong file type", "upload-edge": "awkward files (damaged, empty, password, limits)", "tool-claim": "the tool's promises", "tool-controls": "each of the tool's controls", "tool-keyboard": "the tool with the keyboard only", "tool-browser": "the tool in Firefox and WebKit", "contact-validation": "contact form checks", "contact-submit": "sending the contact form",
   "form-combos": "form combinations", "main-menu": "the main menu", "cart-checkout": "the cart", "shop-catalogue": "the product list", "keyboard-form": "the form with the keyboard only", "book-meeting": "booking a meeting", "filters-sort": "filters and sorting",
   "create-edit-delete": "create, edit and delete (test copy)", "open-record": "opening a record", "role-access": "each role's screens", "signed-out-blocked": "signed-out pages staying closed",
   "form-offline": "no connection", "form-server-error": "a server error",

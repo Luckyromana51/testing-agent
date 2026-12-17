@@ -38,6 +38,21 @@ const MACHINE_NETWORK = /ERR_(TUNNEL_CONNECTION_FAILED|PROXY_|INTERNET_DISCONNEC
 
 type Msg = PageSignals["consoleErrors"][number];
 
+/**
+ * Round 11 (Lucky C7): one line for the report on the clean-Chrome console check, errors or none:
+ * "Console and CSP, checked in a clean Chrome after accepting the cookie banner ("Accept all"): 2
+ * errors, 1 CSP block. First: ...". Pure, for tests.
+ */
+export function consoleLine(c: { url: string; before: string[]; after: string[]; accepted: string }): string {
+  const all = [...c.before, ...c.after];
+  const csp = all.filter((t) => /content security policy|violates the following|refused to (load|connect|execute|frame)/i.test(t));
+  const errors = all.length - csp.length;
+  const when = c.accepted ? `after accepting the cookie banner ("${c.accepted}") and reloading` : "as a new visitor (no cookie banner to accept)";
+  if (!all.length) return `Console and CSP, checked in a clean Chrome on ${c.url} ${when}: no errors and no CSP blocks.`;
+  const first = all[0].replace(/\s+/g, " ").slice(0, 220);
+  return `Console and CSP, checked in a clean Chrome on ${c.url} ${when}: ${errors} error${errors === 1 ? "" : "s"}, ${csp.length} CSP block${csp.length === 1 ? "" : "s"} (each is a bug card with its page, message, blocked address and directive). First: ${first}`;
+}
+
 /** A console message as a key that ignores numbers and ids that change from load to load. Pure, for tests. */
 export const messageKey = (t: string) => t.replace(/\s+/g, " ").replace(/\d+/g, "#").trim().slice(0, 140).toLowerCase();
 

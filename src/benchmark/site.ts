@@ -1,3 +1,4 @@
+import { randomFillSync } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { crc32, deflateSync } from "node:zlib";
@@ -28,7 +29,8 @@ function KNOWN_GOOD_LINKS(): string[] {
   // Round 8: the two PDF tools the AI tester could not finish on a real site, and a broken copy.
   // Round 8: and a small shop (its cart takes any coupon code: a planted bug).
   // Round 9: the false alarms and the missed bug Lucky saw on a real site, rebuilt here.
-  return ["/phone-menu", "/late-form", "/spam-form", "/book", "/carousel", "/privacy-notice", "/busy", "/tools/merge-pdf", "/tools/remove-pages", "/tools/broken-merge", "/shop/widget", "/lifecycle", "/pricing", "/csp-connect", "/nav-dropdown", "/book-wizard", "/verify-form"];
+  // Round 11 (Lucky A11: "missed bugs: HTTP 500, random typos, CLS, a huge page"): one page for each.
+  return ["/phone-menu", "/late-form", "/spam-form", "/book", "/carousel", "/privacy-notice", "/busy", "/tools/merge-pdf", "/tools/remove-pages", "/tools/broken-merge", "/shop/widget", "/lifecycle", "/pricing", "/csp-connect", "/nav-dropdown", "/book-wizard", "/verify-form", "/typos", "/server-error", "/stats", "/jumpy", "/huge"];
 }
 
 /** The shared script of the two contact forms: sends with fetch and shows the site's answer. */
@@ -94,6 +96,15 @@ export const PAGES: Record<string, string> = {
   "/broken": `${head("Resources")}<body>${nav}<main><h1>Resources</h1><p><a href="/this-page-does-not-exist">Download our brochure</a></p></main></body></html>`,
 
   // Planted: a JavaScript error on load.
+  // Round 11 (Lucky A11): typos no list of common misspellings has, in ordinary sentences.
+  "/typos": `${head("Our services")}<body>${nav}<main><h1>Our services</h1><p>We build websites and mobile apps for small businesses across India. Our servies cover design, development, hosting and support.</p><p>Every project gets a dedicated team, a clear plan and weekly updates. We test each release on phones, tablets and computers before it goes live, so the quailty stays high.</p><p>Our webistes load fast, work with screen readers and rank well in search engines. Support is availble by phone and email from nine to six, Monday to Saturday.</p></main></body></html>`,
+  // Round 11: a page the server cannot build (HTTP 500), and a page whose own data call fails with HTTP 500.
+  "/server-error": `${head("Order status")}<body>${nav}<main><h1>Something went wrong</h1><p>Internal Server Error</p></main></body></html>`,
+  "/stats": `${head("Our numbers")}<body>${nav}<main><h1>Our numbers</h1><p>Projects delivered this year: <span id="n">loading…</span></p></main><script>fetch("/api/stats").then(function (r) { return r.json(); }).then(function (d) { document.getElementById("n").textContent = d.projects; }).catch(function () {});</script></body></html>`,
+  // Round 11: a banner that arrives after the page has drawn and pushes everything down (a real layout jump).
+  "/jumpy": `${head("Latest news")}<body>${nav}<div id="promo"></div><main><h1>Latest news</h1>${Array.from({ length: 12 }, (_, i) => `<p>News item ${i + 1}: we opened a new office and hired more developers this month.</p>`).join("")}</main><script>setTimeout(function () { var d = document.getElementById("promo"); d.style.height = "320px"; d.style.background = "#ffe9a8"; d.textContent = "Big sale: 20% off all plans this week"; }, 700);</script></body></html>`,
+  // Round 11: a huge page: a 4 MB uncompressed picture and 6,000 elements.
+  "/huge": `${head("Product catalogue")}<body>${nav}<main><h1>Product catalogue</h1><img src="/huge-banner.png" width="1100" height="1100" alt="Every product we sell" style="max-width:100%;height:auto"><table>${Array.from({ length: 1000 }, (_, i) => `<tr><td>Item ${i + 1}</td><td><span>₹${(i + 1) * 10}</span></td><td><em>In stock</em></td></tr>`).join("")}</table></main></body></html>`,
   "/script-error": `${head("Calculator")}<body>${nav}<main><h1>Calculator</h1><p>Enter a number.</p></main><script>window.addEventListener("load", function () { notDefinedAnywhere(); });</script></body></html>`,
 
   // Planted: form fields with no name, so what visitors type is never sent.
@@ -237,13 +248,15 @@ const PIXEL = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQ
  * A detailed picture (random coloured noise), so the browser counts it as the main content: Chrome
  * leaves near-empty pictures (a stretched 1x1 pixel) out of Largest Contentful Paint.
  */
-function noisePng(w: number, h: number): Buffer {
+function noisePng(w: number, h: number, incompressible = false): Buffer {
   let seed = 7;
   const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) >>> 16) & 255;
   const raw = Buffer.alloc((w * 3 + 1) * h);
+  // Round 11: the huge page's picture needs real random bytes (the simple noise above compresses to little).
+  if (incompressible) randomFillSync(raw);
   for (let y = 0; y < h; y++) {
     raw[y * (w * 3 + 1)] = 0;
-    for (let x = 0; x < w * 3; x++) raw[y * (w * 3 + 1) + 1 + x] = rnd();
+    if (!incompressible) for (let x = 0; x < w * 3; x++) raw[y * (w * 3 + 1) + 1 + x] = rnd();
   }
   const chunk = (type: string, data: Buffer) => {
     const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
@@ -261,6 +274,9 @@ function noisePng(w: number, h: number): Buffer {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 }
 const HERO = noisePng(300, 170);
+let HUGE: Buffer | null = null;
+/** Round 11: a 1100 x 1100 picture of noise (it does not compress): about 3.6 MB. Made on first use. */
+const hugeBanner = () => (HUGE ??= noisePng(1100, 1100, true));
 
 /** The spam filter of the two contact forms. The strict one also refuses made-up (example.com) addresses. Pure, for tests. */
 export function spamFilter(body: URLSearchParams, strict: boolean): string | null {
@@ -338,6 +354,9 @@ export async function startKnownBugSite(port = 0): Promise<{ server: Server; url
       if (!/(^|;\s*)kb_sid=signed-in/.test(req.headers.cookie ?? "")) return void res.writeHead(302, { location: "/app/login" }).end();
       return void res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(APP_PAGES[path] ?? APP_PAGES["/app/home"]);
     }
+    if (path === "/huge-banner.png") return void res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" }).end(hugeBanner());
+    if (path === "/api/stats") return void res.writeHead(500, { "content-type": "application/json" }).end('{"error":"Internal Server Error"}');
+    if (path === "/server-error") return void res.writeHead(500, { "content-type": "text/html; charset=utf-8" }).end(PAGES[path]);
     if (path === "/slow-hero.png") {
       setTimeout(() => res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" }).end(HERO), 3500);
       return;

@@ -2833,6 +2833,20 @@ body.dragging-rows * {
   margin: 0;
   line-height: 1.5;
 }
+/* Round 11 (C-B2): every test that needs permission, on one screen. */
+.permission-tests {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-x: auto;
+}
+.permission-tests table td {
+  vertical-align: top;
+}
+.permission-tests .plain-list {
+  margin: 0;
+  padding-left: 18px;
+}
 .permission {
   border: 1px solid var(--border);
   border-radius: 10px;

@@ -127,6 +127,8 @@ export interface ToolContext {
   log: (message: string) => void;
   /** For a permission tool: the limits of the client's permission it runs under. */
   permit?: { hosts: string[]; maxUsers: number; maxMinutes: number; writes: boolean };
+  /** Round 11: domains the client has proved they own (proof file or DNS record), for the subdomain search. */
+  ownedDomains?: string[];
   /** The owner's module switches. */
   modules?: Record<string, boolean>;
   /** Mobile apps: what the engine found the app is made of (its id, SDKs, servers). */

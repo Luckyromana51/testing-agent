@@ -37,7 +37,7 @@ export const FAMILIES: { key: string; title: string; rules: RegExp; titles?: Reg
     key: "slow-load",
     title: "Pages load slowly",
     // Round 7 (Lucky): "unused JavaScript", "unused CSS" and "Modern HTTP" are causes of the same slow load.
-    rules: /^(perf:(lcp|ttfb|fcp|no-cdn|no-http2)|slow-page|heavy-page|lighthouse:perf-(lcp|tbt|fcp|si|mainthread-work-breakdown|bootup-time|server-response-time|render-blocking-resources|render-blocking-insight|unused-javascript|unused-css-rules|uses-http2|modern-http-insight|legacy-javascript|legacy-javascript-insight))$/,
+    rules: /^(perf:(lcp|ttfb|fcp|no-cdn|no-http2|dom-size)|slow-page|heavy-page|lighthouse:perf-(lcp|tbt|fcp|si|mainthread-work-breakdown|bootup-time|server-response-time|render-blocking-resources|render-blocking-insight|unused-javascript|unused-css-rules|uses-http2|modern-http-insight|legacy-javascript|legacy-javascript-insight))$/,
   },
   { key: "email-dns", title: "Email and DNS hardening", rules: /^(dns:.+|testssl:DNS_CAArecord)$/, titles: /\bCAA\b|\bDMARC\b|\bMTA-STS\b|\bDNSSEC\b/, anyRule: true },
   { key: "csp", title: "The Content-Security-Policy is missing or weak", rules: /^(sec:csp-weak|header:content-security-policy|missing-header:content-security-policy|sec:no-csp|lighthouse:csp-xss)$/, titles: /content.security.policy|\bCSP\b(?!.*violation)/i, anyRule: true },
@@ -53,6 +53,11 @@ export const FAMILIES: { key: string; title: string; rules: RegExp; titles?: Reg
   // Round 10 (Lucky: "Show only the items really missing"): only missing items; the notice's length
   // (readability), its languages and a GDPR-only wording are their own bugs.
   { key: "privacy-notice", title: "The privacy notice is missing items India's DPDP Act asks for", rules: /^dpdp:notice-no-.+$/ },
+  // Round 11 (Lucky A13: "Merge HTML validator messages into one bug with a list, the two 'appears
+  // only after JavaScript runs' bugs, the two 'form asks for email with no privacy link' bugs").
+  { key: "html-errors", title: "The HTML has errors (W3C checker)", rules: /^html:error$/ },
+  { key: "js-only", title: "Content and links appear only after JavaScript runs", rules: /^seo:(js-only-content|js-only-links|js-only-tags|content-needs-js|links-need-js)$/ },
+  { key: "form-no-notice", title: "Forms ask for personal details with no link to the privacy notice", rules: /^dpdp:form-no-notice$/ },
 ];
 
 /** The family a finding belongs to, if any. AI-review titles join a family by their wording. */

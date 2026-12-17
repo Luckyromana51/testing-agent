@@ -3,6 +3,7 @@ import path from "node:path";
 import { chromium } from "playwright";
 import { bugList, CATEGORY_NAME, compareRuns, effectiveScore, falseAlarms, partialAreas, plainText, type Bug } from "./bugs.js";
 import { handbookReport } from "./handbook.js";
+import { describeTool, TOOLS } from "./tools/index.js";
 import { checkOutcomes, notConnectedWhy, OUTCOME_LABEL, ranLine, type Outcome } from "./outcomes.js";
 import { MANUAL_LABEL } from "./manual-checks.js";
 import { plainSummary, topFixes } from "./priority.js";
@@ -76,7 +77,7 @@ export function releaseSection(s: ReleaseSummary): string {
   const RESULT = { passed: "✓ Passed", failed: "✗ Failed", blocked: "Could not test", skipped: "Skipped", "not run": "Not run" } as const;
   const trace = (s.trace ?? []).map((t) => `<tr><td>${esc(cut(t.requirement, 160))}</td><td>${esc(cut(t.test, 160))}</td><td class="st ${t.result === "passed" ? "passes" : t.result === "failed" ? "fails" : "not-tested"}">${RESULT[t.result]}</td></tr>`).join("");
   const SIGN = { done: "☑", open: "☐", owner: "☐" } as const;
-  const sign = (s.signOff ?? []).map((x) => `<li>${SIGN[x.state]} ${esc(x.item)}${x.state === "open" ? " <b>(open)</b>" : x.state === "owner" ? " ________________" : ""}</li>`).join("");
+  const sign = (s.signOff ?? []).map((x) => `<li>${SIGN[x.state]} ${esc(x.item)}${x.state === "open" ? " <b>(open)</b>" : x.state === "owner" ? " Name: ____________ Date: ________" : ""}</li>`).join("");
   return `<section class="release ${s.decision}"><h2>Release summary: <span class="decision">${DECISION_WORD[s.decision]}</span></h2><p><b>${esc(s.headline)}</b> This is a recommendation; the owner decides.</p><ul>${s.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
 <details open><summary><b>Coverage</b></summary><table><tr><th>Area</th><th>Result</th><th>Detail</th></tr>${cov}</table></details>
 ${nt ? `<details><summary><b>Not tested and why (${s.notTested.length})</b></summary><ul>${nt}</ul></details>` : ""}
@@ -271,8 +272,15 @@ export function reportHtml(run: Run, projectName: string, brand = process.env.RE
   const partial = partialAreas(r);
   const count = { critical: 0, high: 0, medium: 0, low: 0 };
   for (const b of bugs) count[b.severity]++;
-  const major = bugs.filter((b) => b.severity === "critical" || b.severity === "high");
-  const minor = bugs.filter((b) => b.severity === "medium" || b.severity === "low");
+  // Round 11 (Lucky A15: "the main report is 154 pages"): about 10 pages. The top 20 bugs (worst
+  // first) are in the main report: the first Critical and High ones as full cards, the rest as one
+  // row each; every other bug is counted by area and severity, with its card in the appendix.
+  const TOP = 20;
+  const CARDS = 8;
+  const topBugs = bugs.slice(0, TOP);
+  const rest = bugs.slice(TOP);
+  const major = topBugs.filter((b) => b.severity === "critical" || b.severity === "high").slice(0, CARDS);
+  const minor = topBugs.filter((b) => !major.includes(b));
   const hidden = falseAlarms(issues);
   const groups = groupFindings(r.findings.filter((f) => f.severity !== "info")).filter((g) => !hidden.hides({ key: g.key, rules: rulesOfGroup(g) }));
   const date = new Date(run.finishedAt ?? run.createdAt).toLocaleString("en-IN", { dateStyle: "long", timeStyle: "short" });
@@ -309,15 +317,29 @@ export function reportHtml(run: Run, projectName: string, brand = process.env.RE
         `<tr><td><span class="sev ${b.severity}">${SEV_WORD[b.severity]}</span></td><td><b>${esc(b.title)}</b>${tags(b)} <span class="muted bugid">${esc(b.id)}</span><div class="one"><b>Should be:</b> ${esc(cut(b.expected, 160))}${b.measured ? ` <b>Measured:</b> ${esc(cut(b.measured, 90))}` : ""}</div><div class="one"><b>Fix:</b> ${esc(noHash(firstOf(b.fix)))}</div></td><td>${b.pages.length}</td><td>${b.effort === "minutes" ? "under 30 min" : b.effort === "hours" ? "a few hours" : "days"}</td></tr>`,
     )
     .join("");
+  const restCounts = (() => {
+    const by = new Map<Category, Record<"critical" | "high" | "medium" | "low", number>>();
+    for (const b of rest) {
+      const c = by.get(b.category) ?? { critical: 0, high: 0, medium: 0, low: 0 };
+      c[b.severity]++;
+      by.set(b.category, c);
+    }
+    return [...by.entries()]
+      .sort((a, b) => Object.values(b[1]).reduce((x, y) => x + y, 0) - Object.values(a[1]).reduce((x, y) => x + y, 0))
+      .map(([cat, c]) => `<li><b>${esc(LABEL[cat] ?? cat)}</b>: ${(["critical", "high", "medium", "low"] as const).filter((k) => c[k]).map((k) => `${c[k]} ${SEV_WORD[k]}`).join(", ")}</li>`)
+      .join("");
+  })();
   const tester = (r.tools ?? []).find((t) => t.id === "ai-tester");
   const tasks = (tester?.tasks ?? []).filter((t) => t.status !== "skipped");
   const TASK_WORD = { passed: "✓ Passed", failed: "✗ Failed", blocked: "Could not test", skipped: "Skipped" } as const;
   // Round 8 (Lucky): the same words as the bug list: a task that needs a person says "Needs manual check".
   const taskWord = (t: { status: keyof typeof TASK_WORD; manual?: boolean }) => (t.status === "blocked" && t.manual ? "Needs manual check" : TASK_WORD[t.status]);
+  // Round 11 (Lucky B6: "And 8 more tasks…"): every task, one short line each (name and result);
+  // what each one checked, with its pictures, is in the appendix.
   const taskRows = tasks
-    .slice(0, 12)
-    .map((t) => `<tr><td>${esc(t.title)}</td><td class="st ${t.status === "failed" ? "fails" : t.status === "passed" ? "passes" : "not-tested"}">${taskWord(t)}</td><td>${t.steps}</td><td>${esc(cut(t.checked, 180))}</td></tr>`)
+    .map((t) => `<tr><td>${esc(cut(t.title, 140))}</td><td class="st ${t.status === "failed" ? "fails" : t.status === "passed" ? "passes" : "not-tested"}">${taskWord(t)}</td></tr>`)
     .join("");
+  const consoleNote = (r.notes ?? []).find((n) => n.startsWith("Console and CSP"));
   // Round 9 (Lucky: "Add a picture of each failed task to the main report").
   const failedShots = tasks
     .filter((t) => t.status === "failed")
@@ -350,9 +372,11 @@ ${fixed.length ? `<p class="muted"><b>Fixed since the last test (${fixed.length}
 <h2>What was not tested</h2>
 ${notTestedBox(r)}
 ${loaded ? `<p class="muted">${loaded} speed reading${loaded === 1 ? " was" : "s were"} taken while many pages loaded at once. ${loaded === 1 ? "It is" : "They are"} in the appendix for information only: the score and the severities use the pages measured on their own (3 runs each, the middle value).</p>` : ""}
-${taskRows ? `<h2>Tested like a human: the AI tester's tasks</h2><p class="muted">What the AI tester did on the site, like a visitor would. Each step has a picture in the appendix and in the online report.</p><table><tr><th>Task</th><th>Result</th><th>Steps</th><th>What was checked</th></tr>${taskRows}</table>${tasks.length > 12 ? `<p class="muted">And ${tasks.length - 12} more tasks in the online report.</p>` : ""}${failedShots ? `<h3>Pictures of the failed tasks</h3><p class="muted">The screen at the step that failed.</p>${failedShots}` : ""}` : ""}
+${consoleNote ? `<p class="muted"><b>${esc(cut(consoleNote, 400))}</b></p>` : ""}
+${taskRows ? `<h2>Tested like a human: the AI tester's tasks (${tasks.length})</h2><p class="muted">Every task the AI tester did on the site, like a visitor would. What each one checked, step by step with pictures, is in the appendix and the online report.</p><table class="tasks"><tr><th>Task</th><th>Result</th></tr>${taskRows}</table>${failedShots ? `<h3>Pictures of the failed tasks</h3><p class="muted">The screen at the step that failed.</p>${failedShots}` : ""}` : ""}
 <section><h2>Critical and High bugs</h2>${major.length ? major.map((b) => bugBlock(b, opts.artifactsDir)).join("") : "<p>No Critical or High bugs. 🎉</p>"}</section>
-<h2>Medium and Low bugs</h2>${minorRows ? `<p class="muted">"Quick win" means it usually takes under 30 minutes to fix. The full card of each bug (steps to see it, expected and actual, the raw tool output) is in the appendix.</p><table class="minor"><tr><th>Severity</th><th>Bug, what it should be and how to fix it</th><th>Pages</th><th>Effort</th></tr>${minorRows}</table>` : "<p>No Medium or Low bugs.</p>"}
+<h2>${bugs.length > TOP ? `The other bugs of the top ${TOP}` : "Other bugs"}</h2>${minorRows ? `<p class="muted">"Quick win" means it usually takes under 30 minutes to fix. The full card of each bug (steps to see it, expected and actual, the raw tool output) is in the appendix.</p><table class="minor"><tr><th>Severity</th><th>Bug, what it should be and how to fix it</th><th>Pages</th><th>Effort</th></tr>${minorRows}</table>` : "<p>No other bugs.</p>"}
+${rest.length ? `<h2>The other ${rest.length} bugs, by area</h2><p class="muted">Counted here to keep this report short. Each one has its full card in the appendix and in the online report.</p><ul class="restcounts">${restCounts}</ul>` : ""}
 ${manualSection(r, opts.artifactsDir)}
 <footer>Made by ${esc(brand)}. The full bug cards, the raw tool output and the long tables (testing types, WCAG 2.2, cookies, user journeys, picture changes) are in the appendix. Test run ${esc(run.id)}.</footer>
 </body></html>`;
@@ -393,11 +417,11 @@ export function appendixHtml(run: Run, projectName: string, brand = process.env.
     .join("");
   const isWeb = r.pages.length > 0 && /^https?:/.test(r.pages[0].url);
   const wcag = isWeb ? wcagReport(r) : null;
-  const types = handbookReport(r, run.product ?? "website");
+  const types = handbookReport(r, run.product ?? "website", TOOLS.map(describeTool));
   const outcomes = checkOutcomes(r);
   const TYPE_TEXT = { fails: "Failed", passes: "Passed", partial: "Partial (some tasks could not be done)", platform: "Passed (done by the platform)", "not-run": "Could not test", "not-connected": "Not connected (optional)", "not-applicable": "Not applicable", off: "Not part of this test", manual: "Needs a person" } as const;
   const typeRows = types.rows
-    .map((t) => `<tr><td>${esc(t.section)}</td><td><b>${esc(t.name)}</b></td><td class="st ${t.status === "fails" ? "fails" : t.status === "passes" || t.status === "platform" ? "passes" : t.status === "manual" || t.status === "not-applicable" || t.status === "partial" ? "manual" : "not-tested"}">${TYPE_TEXT[t.status]}${t.findings ? ` (${t.findings})` : ""}</td><td>${t.problems.map(esc).join("<br>") || esc(t.proof ?? (t.ranBy.join(", ") || t.platform || t.manual || ""))}${t.problems.length && t.proof ? `<br><span class="muted">${esc(t.proof)}</span>` : ""}</td></tr>`)
+    .map((t) => `<tr><td>${esc(t.section)}</td><td><b>${esc(t.name)}</b></td><td class="st ${t.status === "fails" ? "fails" : t.status === "passes" || t.status === "platform" ? "passes" : t.status === "manual" || t.status === "not-applicable" || t.status === "partial" ? "manual" : "not-tested"}">${TYPE_TEXT[t.status]}${t.findings ? ` (${t.findings})` : ""}</td><td>${t.problems.map(esc).join("<br>") || esc(t.proof ?? (t.ranBy.join(", ") || t.platform || t.manual || t.needs || ""))}${t.problems.length && t.proof ? `<br><span class="muted">${esc(t.proof)}</span>` : ""}</td></tr>`)
     .join("");
   const wcagRows = wcag
     ? wcag.results

@@ -1,3 +1,4 @@
+import { PREVIEW_SELECTOR } from "./preview.js";
 import { finding } from "../../runner/finding.js";
 import { WEB_PRODUCTS } from "../../products.js";
 import type { Finding } from "../../types.js";
@@ -428,6 +429,7 @@ const TABLET_JS = `(function () {
   var targets = document.querySelectorAll("a[href], button, input:not([type=hidden]), select, [role=button]");
   for (var i = 0; i < targets.length && out.small.length < 8; i++) {
     var el = targets[i]; if (!shown(el)) continue;
+    try { if (el.closest(${JSON.stringify(PREVIEW_SELECTOR)})) continue; } catch (e) {}
     var r = el.getBoundingClientRect();
     if ((r.width < 24 || r.height < 24) && (el.innerText || "").trim().length < 3 && r.top < innerHeight * 3) out.small.push((el.getAttribute("aria-label") || el.tagName.toLowerCase()) + " " + Math.round(r.width) + "x" + Math.round(r.height));
   }

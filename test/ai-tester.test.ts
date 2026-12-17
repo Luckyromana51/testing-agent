@@ -206,6 +206,27 @@ describe("AI tester: end to end on an image-to-PDF converter", () => {
     assert.match(empty?.actual ?? "", /no validation message appeared before sending/);
   });
 
+  it("round 11: awkward files, promises and keyboard only, with no false alarm on the good site", () => {
+    const goodEdge = goodRun.report.cases.filter((x) => x.kind === "upload-edge");
+    assert.ok(goodEdge.length >= 5, `awkward-file tasks: ${goodEdge.length}`);
+    for (const c of goodEdge) assert.equal(c.status, "passed", `${c.title}: ${c.actual}`);
+    // A Hindi or Chinese file name really reaches the page (the test browser drops such a path).
+    assert.match(goodRun.report.cases.find((x) => /Hindi/.test(x.title))?.actual ?? "", /the tool handled it/);
+    assert.equal(goodRun.report.cases.find((x) => x.kind === "tool-keyboard")?.status, "passed");
+    const claim = goodRun.report.cases.find((x) => x.kind === "tool-claim");
+    assert.equal(claim?.status, "passed", claim?.actual);
+    assert.match(claim?.actual ?? "", /^"Free, no sign-up": the task ran to the end/);
+    // Firefox and WebKit: run on the server image; where they are missing, "Could not test", never a bug.
+    for (const c of goodRun.report.cases.filter((x) => x.kind === "tool-browser")) assert.notEqual(c.status, "failed", c.actual);
+    // The buggy site crashes on a damaged file and hides its picker from the keyboard.
+    const damaged = badRun.report.cases.find((x) => x.kind === "upload-edge" && /damaged/.test(x.title));
+    assert.equal(damaged?.status, "failed");
+    assert.match(damaged?.actual ?? "", /JavaScript error/);
+    const kb = badRun.report.cases.find((x) => x.kind === "tool-keyboard");
+    assert.equal(kb?.status, "failed");
+    assert.match(kb?.actual ?? "", /file picker cannot be reached/);
+  });
+
   it("safe mode never sends an enquiry", () => {
     assert.ok(!buggy.requests.some((r) => r.method === "POST" && r.path === "/contact"));
     assert.ok(!good.requests.some((r) => r.method === "POST" && r.path === "/contact"));

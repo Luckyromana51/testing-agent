@@ -1,6 +1,7 @@
 import type { Page, Request } from "playwright";
 import { isInfraUrl, isOwnBlock } from "../../infra-noise.js";
 import { mixedContentFinding } from "../../runner/checks/security.js";
+import { toManual } from "../../manual-checks.js";
 import { finding } from "../../runner/finding.js";
 import { WEB_PRODUCTS } from "../../products.js";
 import type { Finding } from "../../types.js";
@@ -26,6 +27,7 @@ export function listen(page: Page): PageSignals {
     responses: [],
     pending: new Map(),
     slow: [],
+    nonGet: new Set(),
   };
   const done = (req: Request) => {
     const t0 = s.pending!.get(req.url());
@@ -72,6 +74,7 @@ export function listen(page: Page): PageSignals {
   page.on("request", (req) => {
     if (isInfraUrl(req.url())) return;
     if (!isMainDocument(req) && s.pending!.size < 500) s.pending!.set(req.url(), Date.now());
+    if (req.method() !== "GET" && s.nonGet!.size < 500) s.nonGet!.add(req.url());
     s.requests.push(req.url());
     if (req.url().startsWith("http://") && !isMainDocument(req)) s.insecure.push(req.url());
   });
@@ -279,12 +282,24 @@ export const resourcesAgent: PageAgent = {
   stage: "end",
   run({ url, signals: s }) {
     // Practice-site run (the-internet /broken_images): say what is missing when it is only pictures.
-    const pics = s.badResponses.length > 0 && s.badResponses.every((r) => /\.(jpe?g|png|gif|webp|avif|svg|ico|bmp)(\?|$)/i.test(r.replace(/^\d+\s+/, "")));
-    const n = new Set(s.badResponses).size;
+    // Round 11 (Lucky A11: "HTTP 500 was missed"): the server failing (5xx) on a call the page makes is
+    // its own bug, said plainly, apart from missing pictures and files (4xx).
+    const serverErrors = s.badResponses.filter((r) => /^5\d\d\s/.test(r));
+    const missing = s.badResponses.filter((r) => !/^5\d\d\s/.test(r));
+    const pics = missing.length > 0 && missing.every((r) => /\.(jpe?g|png|gif|webp|avif|svg|ico|bmp)(\?|$)/i.test(r.replace(/^\d+\s+/, "")));
+    const n = new Set(missing).size;
     return [
       ...group(
         url,
-        s.badResponses,
+        serverErrors,
+        "server-error-response",
+        "medium",
+        `request${new Set(serverErrors).size === 1 ? "" : "s"} the page made failed on the server (HTTP ${[...new Set(serverErrors.map((r) => r.slice(0, 3)))].join(", ")})`,
+        "The site's server answered with an error (HTTP 500-599) while the page loaded, so part of the page (data, a list, a form's options) may be missing. Check the server's error log at the time of the test for the cause.",
+      ),
+      ...group(
+        url,
+        missing,
         "broken-resource",
         "medium",
         pics ? (n === 1 ? "image does not load (broken image)" : "images do not load (broken images)") : "resource(s) returned an error status",
@@ -326,22 +341,69 @@ export const hangingRequestsAgent: PageAgent = {
     const all = [...(s.slow ?? []).map((x) => ({ ...x, still: false })), ...hung].filter((x) => !isInfraUrl(x.url));
     if (!all.length) return [];
     const worst = all.sort((a, b) => b.ms - a.ms)[0];
-    return [
-      finding({
-        category: "performance",
-        rule: "perf:hanging-request",
-        severity: "medium",
-        title: `A request takes ${Math.round(worst.ms / 1000)} s or more (the page keeps loading)`,
-        detail: "The page asks the server for something that takes 10 seconds or more to answer, so the browser keeps showing that the page is loading and anything waiting for it stays empty. Make it answer quickly, load it later, or give it a timeout.",
-        pageUrl: url,
-        evidence: all
-          .slice(0, 5)
-          .map((x) => `${x.url.replace(/^https?:\/\/[^/]+/, "")}  ${x.still ? `still waiting after ${Math.round(x.ms / 1000)} s` : `answered after ${Math.round(x.ms / 1000)} s`}`)
-          .join("\n"),
-      }),
-    ];
+    const seen = all
+      .slice(0, 5)
+      .map((x) => `${x.url.replace(/^https?:\/\/[^/]+/, "")}  ${x.still ? `still waiting after ${Math.round(x.ms / 1000)} s` : `answered after ${Math.round(x.ms / 1000)} s`} (while the page and the other checks were loading)`)
+      .join("\n");
+    // Round 11 (Lucky C4: "A request takes 22 s" while the test was loading the server): the
+    // slowest request is timed again on its own, 3 times, before anything is reported. A send (POST)
+    // is never sent again: it needs confirmation by hand.
+    const times = s.nonGet?.has(worst.url) ? [] : await aloneTimes(page, worst.url);
+    const v = hangVerdict(worst.ms, times);
+    const f = finding({
+      category: "performance",
+      rule: v.kind === "load" ? "perf:slow-under-load" : "perf:hanging-request",
+      severity: v.kind === "load" ? "info" : "medium",
+      title: v.kind === "load" ? `A request took ${Math.round(worst.ms / 1000)} s only while the test was loading the site` : `A request takes ${Math.round(v.median / 1000)} s or more (the page keeps loading)`,
+      detail:
+        v.kind === "load"
+          ? `While the page and the test's other checks were loading, one request took ${Math.round(worst.ms / 1000)} s. Timed again on its own, 3 times, it took ${v.list}: a load effect, given for information only.`
+          : "The page asks the server for something that takes 10 seconds or more to answer, so the browser keeps showing that the page is loading and anything waiting for it stays empty. Make it answer quickly, load it later, or give it a timeout.",
+      pageUrl: url,
+      evidence: `${seen}${times.length ? `\nTimed again on its own, 3 times: ${v.list} (median ${(v.median / 1000).toFixed(1)} s)` : ""}`,
+      ...(v.kind === "slow" ? { confirmedBy: `Timed again on its own 3 times: ${v.list}` } : {}),
+    });
+    if (v.kind === "unsure") toManual(f, "needs-confirmation", v.why);
+    return [f];
   },
 };
+
+/** Round 11 (C4): one GET of the address, alone, 3 times; each time in ms (12 s at most, a timeout counts as 12 s). */
+async function aloneTimes(page: Page, url: string): Promise<number[]> {
+  const out: number[] = [];
+  for (let i = 0; i < 3; i++) {
+    const t0 = Date.now();
+    const ok = await page
+      .context()
+      .request.get(url, { timeout: 12_000, failOnStatusCode: false, maxRedirects: 5 })
+      .then(async (r) => {
+        await r.body().catch(() => undefined);
+        return true;
+      })
+      .catch((e: Error) => (/timeout/i.test(e.message) ? true : false));
+    if (!ok) return [];
+    out.push(Math.min(Date.now() - t0, 12_000));
+  }
+  return out;
+}
+
+/**
+ * Round 11 (C4): what 3 timings alone say about a request that was slow under load. Pure, for tests.
+ * - all 3 at 10 s or more: slow for real;
+ * - all 3 under 3 s: it was the load (information only);
+ * - otherwise, or no timings (a send, or the request failed): needs confirmation.
+ */
+export function hangVerdict(loadedMs: number, times: number[]): { kind: "slow" | "load" | "unsure"; median: number; list: string; why: string } {
+  const sorted = [...times].sort((a, b) => a - b);
+  const median = sorted.length ? sorted[Math.floor(sorted.length / 2)] : loadedMs;
+  const list = times.map((t) => `${(t / 1000).toFixed(1)} s`).join(", ");
+  if (times.length === 3 && times.every((t) => t >= 10_000)) return { kind: "slow", median, list, why: "" };
+  if (times.length === 3 && times.every((t) => t < 3_000)) return { kind: "load", median, list, why: "" };
+  const why = times.length
+    ? `It took ${Math.round(loadedMs / 1000)} s while the test was loading the site, and ${list} when timed again on its own: the runs differ, so it is not counted as a bug until a person times it.`
+    : `It took ${Math.round(loadedMs / 1000)} s while the test was loading the site. It is a send (or could not be fetched again on its own), so the test did not time it again: check it by hand.`;
+  return { kind: "unsure", median, list, why };
+}
 
 export const mixedContentAgent: PageAgent = {
   id: "web.mixed-content",

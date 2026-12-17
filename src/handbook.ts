@@ -1,4 +1,6 @@
 import { classifyReason } from "./outcomes.js";
+import { needsLine } from "./handbook-needs.js";
+import type { ToolInfo } from "./tools/types.js";
 import type { Finding, ProductType, ScanResult } from "./types.js";
 
 /**
@@ -48,6 +50,8 @@ export interface HandbookRow extends HandbookType {
   proof?: string;
   /** Pictures that back the proof. */
   shots?: string[];
+  /** Round 11 (C-B1): for a type that was not part of this test, what to connect or switch on. */
+  needs?: string;
 }
 
 export interface HandbookReport {
@@ -115,7 +119,7 @@ t("Capacity testing", "The most load that still meets targets.", ["website", "ap
 t("Concurrency testing", "Simultaneous actions, race conditions.", ["website", "app", "api"], { agents: ["rel.repeat", "api.http"], rules: ["rel:slow-with-five", "api:concurrency"] });
 t("Reliability testing", "Consistent operation over time.", ["website", "app", "api"], { agents: ["rel.repeat", "api.http"], platform: "Scheduled tests and the uptime watch repeat the checks every day.", rules: ["rel:*", "api:not-idempotent"] });
 t("Recovery testing", "Restore after crashes and outages.", ["code", "mobile"], { agents: ["code.container"], tools: ["appium"], rules: ["compose:no-restart", "k8s:no-probes", "container:no-healthcheck", "device:state-lost"], manual: "Restoring a real server after an outage is done by the operations team." });
-t("Usability testing", "Easy to learn and efficient to use.", ["website", "app", "mobile"], { agents: ["ui.readability", "ui.cover", "func.navigation", "web.mobile"], tools: ["ai-tester"], manual: "Real users' opinions need a usability session; the agents catch the measurable problems." });
+t("Usability testing", "Easy to learn and efficient to use.", ["website", "app", "mobile"], { agents: ["ui.readability", "ui.cover", "func.navigation", "web.mobile", "ux.form-friction"], tools: ["ai-tester"], rules: ["ux:form-friction", "seo:deep-page"], manual: "Real users' opinions need a usability session; the agents catch the measurable problems." });
 t("Accessibility testing", "Usable by people with disabilities.", ["website", "app", "mobile"], { agents: A11Y, tools: ["mac-voiceover", "appium"], rules: ["axe:*", "a11y:*"] });
 t("Compatibility testing", "Browsers, devices, systems.", ["website", "app", "mobile"], { agents: ["func.browsers", "func.devices", "web.tablet", "web.mobile"], tools: ["mac-safari", "appium"] });
 t("Portability testing", "How easily it moves to another platform.", ["code"], { agents: ["code.container"], rules: ["container:unpinned-image"] });
@@ -520,8 +524,13 @@ function whyNotRun(h: HandbookType, stats: NonNullable<ScanResult["agentStats"]>
  */
 const PLAN_ONLY = new Set(["pairwise"]);
 
+/** Round 11 (C9): rows that are the same testing type under two names (the second holds the proof). */
+const SAME_TYPE: Record<string, string> = {
+  "Pairwise testing": "Pairwise / combinatorial for forms",
+};
+
 /** The handbook, type by type, for one test's result. */
-export function handbookReport(result: ScanResult, product: ProductType): HandbookReport {
+export function handbookReport(result: ScanResult, product: ProductType, toolInfos?: ToolInfo[]): HandbookReport {
   const mod = moduleOf(product);
   const stats = result.agentStats ?? [];
   const ran = new Map(stats.filter((s) => !s.untested && !s.skipped && (s.runs ?? 1) > 0).map((s) => [s.id, s]));
@@ -554,8 +563,19 @@ export function handbookReport(result: ScanResult, product: ProductType): Handbo
       cases,
       ranBy: [...new Set(by)],
       ...(p ? { proof: p.proof, ...(p.shots?.length ? { shots: p.shots } : {}) } : {}),
+      ...(toolInfos && !p && (status === "off" || status === "not-connected") && (h.tools?.length || h.agents?.length) ? { needs: needsLine(h.tools ?? [], h.agents ?? [], toolInfos) } : {}),
     };
   });
+  // Round 11 (C9): the second name of a type shows exactly what its main row shows.
+  for (const r of rows) {
+    const main = SAME_TYPE[r.name] ? rows.find((x) => x.name === SAME_TYPE[r.name]) : undefined;
+    if (!main) continue;
+    r.status = main.status;
+    r.findings = main.findings;
+    r.problems = main.problems;
+    r.ranBy = main.ranBy;
+    if (main.proof) r.proof = main.proof;
+  }
   const counts = { fails: 0, passes: 0, partial: 0, platform: 0, "not-run": 0, "not-connected": 0, "not-applicable": 0, off: 0, manual: 0 } as Record<HandbookStatus, number>;
   for (const r of rows) counts[r.status]++;
   const cases = stats.reduce((n, s) => n + (s.cases ?? 0), 0);

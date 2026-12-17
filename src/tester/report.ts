@@ -1,5 +1,6 @@
 import { finding } from "../runner/finding.js";
 import type { Finding, Severity } from "../types.js";
+import { TOOL_ERROR_TEXT } from "./flows.js";
 import type { CaseKind, CaseResult, TesterReport } from "./types.js";
 
 /*
@@ -88,6 +89,9 @@ function caseManual(c: CaseResult): Finding | null {
   // Round 8 (Lucky): every task the table shows as "Could not test" or "Needs manual check" is in
   // the bug list's manual section too, with the same words (not scored, not a bug).
   if (c.status !== "blocked") return null;
+  // Round 11 (Lucky C1): our own program error is not the site's, and not a person's job: it stays in
+  // the task list as "Could not test (tool error)" and in GLV's log, out of the bug list.
+  if (c.actual.startsWith(TOOL_ERROR_TEXT)) return null;
   // "Needs manual check: Could not test (email verification needed)" is a could-not-test (round 9).
   const kind = /^Needs manual check/i.test(c.actual) && !/Could not test/i.test(c.actual) ? "not-confirmed" : "could-not-test";
   const steps = [
@@ -167,7 +171,7 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 /** The AI tester's own page: every case, its steps with pictures, and the output files. */
 export function testerHtml(r: TesterReport): string {
   const count = (s: string) => r.cases.filter((c) => c.status === s).length;
-  const badge = (s: string, actual = "") => `<span class="b ${s}">${s === "passed" ? "Passed" : s === "failed" ? "Failed" : s === "blocked" ? (/^Needs manual check/i.test(actual) ? "Needs manual check" : "Could not test") : "Skipped"}</span>`;
+  const badge = (s: string, actual = "") => `<span class="b ${s}">${s === "passed" ? "Passed" : s === "failed" ? "Failed" : s === "blocked" ? (/^Needs manual check/i.test(actual) ? "Needs manual check" : "Could not test") : /^Not applicable/i.test(actual) ? "Not applicable" : "Skipped"}</span>`;
   const cases = r.cases
     .map(
       (c) => `<details class="case ${c.status}"${c.status === "failed" ? " open" : ""}>

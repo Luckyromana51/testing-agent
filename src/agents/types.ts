@@ -36,6 +36,8 @@ export interface PageSignals {
   pending?: Map<string, number>;
   /** Requests that took 10 s or more to answer. */
   slow?: { url: string; ms: number }[];
+  /** Round 11 (C4): addresses the page called with POST, PUT... (never re-sent to time them again). */
+  nonGet?: Set<string>;
 }
 
 /** One answer the browser received while loading a page. */

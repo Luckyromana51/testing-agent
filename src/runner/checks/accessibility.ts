@@ -1,3 +1,4 @@
+import { PREVIEW_SELECTOR } from "../../agents/web/preview.js";
 import { AxeBuilder } from "@axe-core/playwright";
 import type { Page } from "playwright";
 import type { Finding, Severity } from "../../types.js";
@@ -7,12 +8,6 @@ import { finding } from "../finding.js";
 /** The CSS selectors of axe's nodes that are in the page itself (not inside a frame or shadow root). */
 const selectorsOf = (nodes: { target: unknown[] }[]) => nodes.map((n) => (n.target.length === 1 && typeof n.target[0] === "string" ? n.target[0] : "")).filter(Boolean);
 
-const IMPACT: Record<string, Severity> = {
-  critical: "critical",
-  serious: "high",
-  moderate: "medium",
-  minor: "low",
-};
 
 /**
  * Rules where axe's impact overstates the real-world effect. label-content-name-mismatch fires on
@@ -22,12 +17,32 @@ const IMPACT: Record<string, Severity> = {
 const SEVERITY_OVERRIDE: Record<string, Severity> = {
   "label-content-name-mismatch": "medium",
   // axe calls a missing alt text "critical", but the page still works: a screen reader user misses
-  // what the picture shows. High keeps it near the top without capping the whole score at 69.
-  "image-alt": "high",
-  "area-alt": "high",
-  "object-alt": "high",
-  "svg-img-alt": "high",
+  // what the picture shows (round 11: Medium, a task is not blocked).
+  "image-alt": "medium",
+  "area-alt": "medium",
+  "object-alt": "medium",
+  "link-name": "medium",
+  "color-contrast": "medium",
 };
+
+/**
+ * Round 11 (Lucky A10, C5: "The accessibility tool's 'critical' is copied into Critical"; "an
+ * aria-label on star icons (a 'serious' rule) became High and formed the NO-GO"): our severity is
+ * the user's impact, not axe's. High only when a keyboard or screen-reader user cannot do a task
+ * (an unnamed button or form field, a control they cannot reach); never Critical from axe alone.
+ * Missing words for a picture or a link are Medium; ARIA misuse on decorative parts (icons, stars)
+ * and structure rules are Low.
+ */
+const BLOCKS_TASK = new Set(["button-name", "input-button-name", "label", "select-name", "aria-input-field-name", "aria-toggle-field-name", "aria-command-name", "nested-interactive", "aria-hidden-focus", "scrollable-region-focusable", "frame-focusable-content", "input-image-alt", "keyboard"]);
+const DECORATIVE = new Set(["aria-prohibited-attr", "aria-allowed-attr", "aria-allowed-role", "aria-deprecated-role", "presentation-role-conflict", "role-img-alt", "svg-img-alt", "aria-meter-name", "aria-progressbar-name", "aria-tooltip-name", "landmark-one-main", "region", "list", "listitem", "definition-list", "dlitem", "heading-order", "empty-heading", "empty-table-header", "image-redundant-alt", "duplicate-id-aria", "meta-viewport-large", "page-has-heading-one"]);
+
+/** Our severity for an axe rule from what it stops a user doing. Pure, for tests. */
+export function a11ySeverity(id: string, impact: string | null | undefined): Severity {
+  if (SEVERITY_OVERRIDE[id]) return SEVERITY_OVERRIDE[id];
+  if (BLOCKS_TASK.has(id)) return impact === "minor" ? "medium" : "high";
+  if (DECORATIVE.has(id)) return "low";
+  return impact === "critical" || impact === "serious" ? "medium" : "low";
+}
 
 /** For each selector: its own text's colour against the first solid background behind it (no picture, no see-through text). */
 const CONTRAST_JS = `(sels) => {
@@ -78,9 +93,9 @@ export async function accessibilityFindings(page: Page, url: string): Promise<Fi
     finding({
       category: "accessibility",
       rule: `axe:${v.id}`,
-      severity: SEVERITY_OVERRIDE[v.id] ?? IMPACT[v.impact ?? "minor"] ?? "low",
+      severity: a11ySeverity(v.id, v.impact),
       title: v.help,
-      detail: `${v.description} Learn more: ${v.helpUrl}`,
+      detail: `${v.description} (${v.helpUrl})`,
       pageUrl: url,
       evidence: v.nodes
         .slice(0, 5)
@@ -129,7 +144,24 @@ export async function accessibilityFindings(page: Page, url: string): Promise<Fi
 /** WCAG 2.2 target size (24 x 24 px, with axe's spacing and inline-link exceptions), run at phone width. */
 export async function tapTargetFindings(page: Page, url: string): Promise<Finding[]> {
   const results = await new AxeBuilder({ page: page as unknown as AxePage }).withRules(["target-size"]).analyze();
-  const nodes = results.violations.flatMap((v) => v.nodes);
+  const all = results.violations.flatMap((v) => v.nodes);
+  // Round 11 (Lucky B3): spans in a PDF preview, page thumbnails, canvases and editors are not the
+  // page's buttons: only the page's own controls are measured.
+  const inPreview = (await page
+    .evaluate(
+      ([sels, preview]) =>
+        sels.map((sel) => {
+          try {
+            const el = document.querySelector(sel);
+            return Boolean(el && el.closest(preview));
+          } catch {
+            return false;
+          }
+        }),
+      [all.map((n) => String(n.target[0] ?? "")), PREVIEW_SELECTOR] as [string[], string],
+    )
+    .catch(() => all.map(() => false))) as boolean[];
+  const nodes = all.filter((_, i) => !inPreview[i]);
   if (!nodes.length) return [];
   const marked = await markSelectors(page, selectorsOf(nodes as { target: unknown[] }[]), "tap-targets");
   return [

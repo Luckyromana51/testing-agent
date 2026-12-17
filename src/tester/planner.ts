@@ -36,7 +36,7 @@ ${pages}
 Test cases already planned:
 ${existing.map((c) => `- ${c.title}`).join("\n") || "- none"}
 
-Write the extra test cases a senior human tester would add for THIS site: its main tasks end to end, edge cases (big or odd inputs, many files, going back mid-way, double clicks), and anything the page promises ("keeps quality", "free", "no sign-up"). ${sendForms ? "Forms may be sent (this is a test or own site)." : "Do not plan sending contact, sign-up or order forms: safe mode only checks them."} Never plan paying or placing orders.`;
+Write the extra test cases a senior human tester would add for THIS site: its main tasks end to end, edge cases (big or odd inputs, many files, going back mid-way, double clicks), and anything the page promises ("keeps quality", "free", "no sign-up"). Name each case by the task a user does (convert a file, reorder pages, clear the list, change the sort), never by a slogan or a heading. ${sendForms ? "Forms may be sent (this is a test or own site)." : "Do not plan sending contact, sign-up or order forms: safe mode only checks them."} Never plan paying or placing orders.`;
   const plan = await tryAsk(brain, Plan, prompt, undefined, log);
   if (!plan) return [];
   return plan.cases.slice(0, 6).map((c, i) => {

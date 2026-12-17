@@ -15,7 +15,14 @@ export function plainText(s: string): string {
     .replace(/\s*<[^<>]*#\d+>/g, "")
     .replace(/\s*\[?Learn (more|how)[^.()\]]*\]?\s*\(https?:\/\/[^)\s]+\)\.?/gi, "")
     .replace(/\s*\(https?:\/\/[^)\s]+\)/g, "")
-    .replace(/\s*https?:\/\/\S{40,}/g, "")
+    // Round 11 (Lucky C8: "guide for this accessibility rule at It shows..."): a removed link keeps
+    // the full stop after it, and the words that pointed to it ("at", "Learn more:") go too.
+    .replace(/\s*https?:\/\/\S{40,}/g, (m) => (/[.,;]$/.test(m) ? m.slice(-1) : ""))
+    .replace(/(^|[.!?])\s*(?:Learn (?:more|how)|More info|Guide|Details|Docs)\s*:\s*(?=[.,;)]|$)/gim, "$1")
+    .replace(/\s+(?:Learn (?:more|how)|More info)\s*$/gim, "")
+    .replace(/\s+(?:at|see)(?=[.,;)]|$)/gm, "")
+    // Round 11 (Lucky C8: "Raw HTML cut in the middle of a tag"): a tag cut off at the end of a line is dropped.
+    .replace(/<\/?[a-zA-Z][^<>\n]*$/gm, "…")
     .replace(/\s*\((CWE-\d+, )?OWASP ZAP rule \d+\)/gi, "")
     .replace(/\s*\(CWE-\d+(\/CWE-\d+)*\)/g, "")
     .replace(/\s*\((testssl\.sh|nuclei|zap|axe|lighthouse|semgrep|trivy|nmap|wapiti|nikto)\)/gi, "")
