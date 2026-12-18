@@ -37,6 +37,8 @@ export interface ReleaseSummary {
    * reason for No-go on their own.
    */
   outside: { risk: string; level: Exclude<Severity, "info">; status: string }[];
+  /** Round 12 (Lucky 1): what this decision covers. */
+  scope?: string;
 }
 
 export type Confidence = "high" | "medium" | "low";
@@ -70,7 +72,7 @@ export function riskStatus(risk: string, bugs: Pick<Bug, "title" | "severity" | 
 }
 
 /** The release summary of a finished test. Pure, for tests and the reports. */
-export function releaseSummary(r: Pick<ScanResult, "agentStats" | "tools" | "pages" | "notTested" | "scores" | "signIn" | "manual" | "findings">, allBugs: Pick<Bug, "title" | "severity" | "confidence" | "id" | "outside">[], plan?: TestPlan): ReleaseSummary {
+export function releaseSummary(r: Pick<ScanResult, "agentStats" | "tools" | "pages" | "notTested" | "scores" | "signIn" | "manual" | "findings"> & Partial<Pick<ScanResult, "scope" | "purpose">>, allBugs: Pick<Bug, "title" | "severity" | "confidence" | "id" | "outside">[], plan?: TestPlan): ReleaseSummary {
   // Round 10 (Lucky: "do not let them alone cause a NO-GO"): risks outside the release are listed apart.
   const bugs = allBugs.filter((b) => !b.outside);
   const outsideBugs = allBugs.filter((b) => b.outside);
@@ -152,7 +154,8 @@ export function releaseSummary(r: Pick<ScanResult, "agentStats" | "tools" | "pag
     ...(manual ? [{ item: `A person checked the ${manual} manual-check item${manual === 1 ? "" : "s"} by hand (name and date)`, state: "owner" as const }] : []),
     { item: "The owner signs off the release (name and date)", state: "owner" },
   ];
-  return { decision, headline, reasons, coverage, notTested, risks, outside, ...(trace.length ? { trace } : {}), signOff };
+  const scope = r.scope && r.scope.kind !== "site" ? `${r.scope.label}: this decision covers only this scope.` : undefined;
+  return { decision, headline, reasons, coverage, notTested, risks, outside, ...(scope ? { scope } : {}), ...(trace.length ? { trace } : {}), signOff };
 }
 
 /** Each plan requirement, the task made from it ("Requirement 2: ...") and that task's result. Pure. */

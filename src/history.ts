@@ -1,3 +1,4 @@
+import { resultScopeKey } from "./scope.js";
 import { createHash } from "node:crypto";
 import { CHECKS_VERSION, correctionFor } from "./corrections.js";
 import { groupFindings, issueKey, type IssueGroup } from "./group.js";
@@ -43,6 +44,8 @@ export interface SiteSnapshot {
   signedIn?: boolean;
   /** Round 10: the version of the tool's checks that ran (corrections.ts). Older snapshots have none. */
   checks?: number;
+  /** Round 12 (Lucky 3): the test's scope key; the score trend compares only tests with the same one. */
+  scope?: string;
 }
 
 /**
@@ -212,6 +215,7 @@ export function snapshotOf(run: Pick<Run, "id" | "url" | "createdAt" | "product"
     ...(t.agents ? { agents: [...t.agents] } : {}),
     ...(run.result.signIn ? { signedIn: run.result.signIn.ok } : {}),
     checks: run.result.checksVersion ?? CHECKS_VERSION,
+    scope: resultScopeKey(run.result),
   };
 }
 
@@ -236,11 +240,13 @@ export interface HistoryCompare {
    * older version, corrections.ts): "Removed (false alarm)", never "Fixed".
    */
   corrected: { id: string; key: string; title: string; what: string }[];
-  counts: { new: number; still: number; cameBack: number; fixed: number; notFound: number; notRetested: number; falseAlarms: number; unsure: number; corrected: number };
+  counts: { new: number; newPage: number; still: number; cameBack: number; fixed: number; notFound: number; notRetested: number; falseAlarms: number; unsure: number; corrected: number };
   /** How many earlier tests of the site were compared. */
   runs: number;
   /** By the bug's grouping key: how many tests in a row (this one included) the bug has been open. */
   age: Map<string, number>;
+  /** Round 12 (Lucky 3): keys of new bugs whose pages no earlier test opened ("New (page tested for the first time)"). */
+  firstTime: Set<string>;
 }
 
 /** The earlier bugs one current bug is the same as: same ID, same key, or (when unambiguous) the same rules on the same templates. */
@@ -276,6 +282,7 @@ export function compareHistory(current: BugSnap[], earlier: SiteSnapshot[], hidd
   const unique = new Set([...owners.entries()].filter(([, n]) => n === 1).map(([r]) => r));
   const change = new Map<string, BugChange>();
   const age = new Map<string, number>();
+  const firstTime = new Set<string>();
   const matchedIds = new Set<string>();
   for (const b of cur) {
     let clean = 0;
@@ -297,6 +304,8 @@ export function compareHistory(current: BugSnap[], earlier: SiteSnapshot[], hidd
     }
     change.set(b.key, c);
     age.set(b.key, n);
+    // Round 12 (Lucky 3): a new bug on pages no earlier test opened is new because the page is new to the test.
+    if (c === "new" && b.pages?.length && snaps.every((e) => e.tested.pages && !b.pages!.some((p) => e.tested.pages!.has(p)))) firstTime.add(b.key);
   }
   const brief = (b: BugSnap) => ({ id: b.id, key: b.key, title: b.title });
   const fixed: BugSnap[] = [];
@@ -330,7 +339,7 @@ export function compareHistory(current: BugSnap[], earlier: SiteSnapshot[], hidd
   const marked = new Map<string, BugSnap>();
   for (const b of [...current, ...earlier[0].bugs]) if (hiddenBy(hidden, b) && !marked.has(b.id)) marked.set(b.id, b);
   const falseAlarm = [...marked.values()].map(brief);
-  const counts = { new: 0, still: 0, cameBack: 0, fixed: fixed.length, notFound: notFound.length, notRetested: notRetested.length, falseAlarms: falseAlarm.length, unsure: notSure.length, corrected: corrected.length };
+  const counts = { new: 0, newPage: firstTime.size, still: 0, cameBack: 0, fixed: fixed.length, notFound: notFound.length, notRetested: notRetested.length, falseAlarms: falseAlarm.length, unsure: notSure.length, corrected: corrected.length };
   for (const c of change.values()) c === "new" ? counts.new++ : c === "still" ? counts.still++ : counts.cameBack++;
-  return { change, fixed: fixed.map(brief), falseAlarm, unsure: notSure.map(brief), notFound: notFound.map(brief), notRetested: notRetested.map(brief), corrected: corrected.map((b) => ({ ...brief(b), what: b.what })), counts, runs: earlier.length, age };
+  return { change, fixed: fixed.map(brief), falseAlarm, unsure: notSure.map(brief), notFound: notFound.map(brief), notRetested: notRetested.map(brief), corrected: corrected.map((b) => ({ ...brief(b), what: b.what })), counts, runs: earlier.length, age, firstTime };
 }

@@ -36,6 +36,10 @@ export interface RunControl {
   exclude?: string[];
   /** More pages of the same site to test even if no link points there. */
   extraUrls?: string[];
+  /** Round 12 (Lucky 1): the whole site, this page only, this page and its direct links, or everything under this path. */
+  scope?: import("./scope.js").Scope;
+  /** Round 12 (Lucky 5): the site's purpose; "auto" works it out. */
+  sitePurpose?: import("./scope.js").SitePurpose | "auto";
   checkLinks?: boolean;
   parallel?: number;
 
@@ -151,6 +155,16 @@ const choice = (...pairs: [string, string][]) => pairs.map(([value, label]) => (
 
 export const CONTROL_FIELDS: ControlField[] = [
   // crawl
+  {
+    id: "scope", section: "crawl", label: "What to test", kind: "select", products: WEB, normal: "The whole site",
+    hint: "The score, its caps and the release decision are for this scope. The trend compares only tests with the same scope.",
+    choices: choice(["site", "The whole site"], ["page", "This page only"], ["links", "This page and its direct links"], ["path", "Everything under this path"]),
+  },
+  {
+    id: "sitePurpose", section: "crawl", label: "Site purpose", kind: "select", products: WEB, normal: "Work it out from the site",
+    hint: "A showcase or internal tool gets search advice as information only, and a higher page weight limit.",
+    choices: choice(["auto", "Work it out from the site"], ["marketing", "Public marketing site"], ["app", "Web app (people sign in)"], ["showcase", "Showcase or demo gallery"], ["internal", "Internal tool (not for search)"]),
+  },
   { id: "maxPages", section: "crawl", label: "Most pages", kind: "number", min: 1, max: MAX_PAGES, products: WEB, hint: "The project's own number when left empty. Up to 20,000." },
   { id: "maxDepth", section: "crawl", label: "Most clicks from the start page", kind: "number", min: 0, max: 20, products: WEB, hint: "0 tests only the start page and the extra pages below.", normal: "No limit" },
   { id: "include", section: "crawl", label: "Only addresses with", kind: "list", products: WEB, hint: "One per line: /shop/ or */product/*. The start page is always tested." },
@@ -335,6 +349,8 @@ export function cleanControl(input: unknown): RunControl {
     }
   });
   set("extraUrls", extra?.length ? extra : undefined);
+  set("scope", oneOf(i.scope, ["site", "page", "links", "path"] as const));
+  set("sitePurpose", oneOf(i.sitePurpose, ["auto", "marketing", "app", "showcase", "internal"] as const));
   set("checkLinks", bool(i.checkLinks));
   set("parallel", num(i.parallel, 1, 16));
   set("desktop", size(i.desktop, 800, 3840));

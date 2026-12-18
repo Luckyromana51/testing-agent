@@ -290,9 +290,9 @@ describe("round 2: real bug cards and ranking", () => {
     const d = f({ rule: "d", title: "D" });
     // Round 7 (Lucky): C counts as fixed, and D as back, only after 2 clean tests in a row.
     const once = compareRuns(run([a, b, d]), [run([a, c]), run([d])]);
-    assert.deepEqual(once?.counts, { new: 1, still: 2, cameBack: 0, fixed: 0, notFound: 1, notRetested: 0, falseAlarms: 0, unsure: 0, corrected: 0 });
+    assert.deepEqual(once?.counts, { new: 1, newPage: 0, still: 2, cameBack: 0, fixed: 0, notFound: 1, notRetested: 0, falseAlarms: 0, unsure: 0, corrected: 0 });
     const cmp = compareRuns(run([a, b, d]), [run([a]), run([a, c]), run([d])]);
-    assert.deepEqual(cmp?.counts, { new: 1, still: 1, cameBack: 1, fixed: 1, notFound: 0, notRetested: 0, falseAlarms: 0, unsure: 0, corrected: 0 });
+    assert.deepEqual(cmp?.counts, { new: 1, newPage: 0, still: 1, cameBack: 1, fixed: 1, notFound: 0, notRetested: 0, falseAlarms: 0, unsure: 0, corrected: 0 });
     assert.equal(cmp?.change.get(issueKey(d)), "came-back");
   });
   it("cleans testssl's '--' out of titles and details", () => {
@@ -328,7 +328,7 @@ describe("round 3, 1: stable bug IDs and run history", () => {
     // Today the same three lines are one "weak TLS" bug.
     const now = run([f({ rule: "testssl:LUCKY13", title: "Possible LUCKY13 weakness", severity: "low" }), f({ rule: "testssl:BREACH", title: "Possible BREACH weakness", severity: "low" })]);
     const cmp = compareRuns(now, [before]);
-    assert.deepEqual(cmp?.counts, { new: 0, still: 1, cameBack: 0, fixed: 0, notFound: 0, notRetested: 0, falseAlarms: 0, unsure: 0, corrected: 0 });
+    assert.deepEqual(cmp?.counts, { new: 0, newPage: 0, still: 1, cameBack: 0, fixed: 0, notFound: 0, notRetested: 0, falseAlarms: 0, unsure: 0, corrected: 0 });
   });
   it("keeps the history of a site when its project (and its tests) are deleted", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "glv-hist-"));
@@ -343,7 +343,7 @@ describe("round 3, 1: stable bug IDs and run history", () => {
       assert.equal(hist.length, 1);
       const cmp = compareRuns(now, hist);
       // Round 7: B is gone after one clean test: "Not found this time", fixed after the next one.
-      assert.deepEqual(cmp?.counts, { new: 1, still: 1, cameBack: 0, fixed: 0, notFound: 1, notRetested: 0, falseAlarms: 0, unsure: 0, corrected: 0 });
+      assert.deepEqual(cmp?.counts, { new: 1, newPage: 0, still: 1, cameBack: 0, fixed: 0, notFound: 1, notRetested: 0, falseAlarms: 0, unsure: 0, corrected: 0 });
       assert.equal(snapshotOf(now)?.host, "shop.test");
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -27,6 +27,7 @@ import { chosenSystem, detectSystem, profileOf } from "../app/systems.js";
 import type { RoleSession } from "./journeys.js";
 import { categoriesFor } from "../products.js";
 import { isCrawlable, isDemoPath, linkedAddress, normaliseUrl, sameSite, siteOf } from "./urls.js";
+import { applyPurpose, detectPurpose, inScope, isVariant, pageImportance, PURPOSE_WORD, scopeKey, scopeLabel, VARIANT_SAMPLE, variantKey } from "../scope.js";
 import { scoreFindings } from "./score.js";
 import { recheckSpeed } from "../agents/web/speed.js";
 import { bugPictures } from "../agents/web/shot.js";
@@ -526,6 +527,9 @@ async function scanPage(
     result.title = (await page.title()).slice(0, 200);
     const text = String(await page.evaluate("document.body ? document.body.innerText : ''").catch(() => ""));
     result.textKey = createHash("sha1").update(text.replace(/\s+/g, " ").trim().slice(0, 20_000)).digest("hex").slice(0, 16);
+    // Round 12 (Lucky 5): a page that asks search engines not to index it gets search advice as information only.
+    const robots = `${String(await page.evaluate("(function () { var m = document.querySelector('meta[name=robots i], meta[name=googlebot i]'); return m ? m.getAttribute('content') || '' : ''; })()").catch(() => ""))} ${res?.headers()["x-robots-tag"] ?? ""}`;
+    result.noindex = /noindex/i.test(robots);
     // The site's own API calls with parameters, for the attack tools (a one-page app keeps them there).
     const calls = apiCallsOf(signals.responses, new URL(url).hostname);
     if (calls.length) result.apiCalls = calls;
@@ -765,6 +769,13 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
       // Not an address: cleanControl already refused it.
     }
   }
+  // Round 12 (Lucky 2): views of one page (?os=ios, ?os=android): the first is tested fully, a few more
+  // are a sample, the rest are counted and left out.
+  const viewsOf = new Map<string, string[]>();
+  const variantOf = new Map<string, string>();
+  let variantsLeft = 0;
+  let scopeOut = 0;
+  for (const u of queue) viewsOf.set(variantKey(u), [...(viewsOf.get(variantKey(u)) ?? []), u]);
   const linkSources = new Map<string, string>();
   const linkedAs = new Map<string, string>();
   if (linkedAddress(opts.url) !== startUrl) linkedAs.set(startUrl, linkedAddress(opts.url));
@@ -844,6 +855,21 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
           outOfScope++;
           continue;
         }
+        // Round 12 (Lucky 1): this page only, its direct links, or everything under its path.
+        if (!inScope(link, startUrl, control.scope, next)) {
+          scopeOut++;
+          continue;
+        }
+        const vk = variantKey(link);
+        const views = viewsOf.get(vk) ?? [];
+        if (views.some((v) => isVariant(v, link))) {
+          if (views.length > VARIANT_SAMPLE) {
+            variantsLeft++;
+            continue;
+          }
+          variantOf.set(link, views[0]);
+        }
+        viewsOf.set(vk, [...views, link]);
         depth.set(link, next);
         queue.push(link);
       }
@@ -1159,6 +1185,9 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
     }
     if (hashTwins.length) notes.push(`${hashTwins.length} link${hashTwins.length === 1 ? "" : "s"} with a # showed the same page as one already tested, so ${hashTwins.length === 1 ? "it was" : "they were"} counted once: ${hashTwins.slice(0, 4).join("; ")}.`);
     if (outOfScope) notes.push(`${outOfScope} linked page${outOfScope === 1 ? " was" : "s were"} left out by master control's depth limit or address lists.`);
+    if (scopeOut) notes.push(`Scope: ${scopeLabel(control.scope, startUrl)}. ${scopeOut} linked page${scopeOut === 1 ? " is" : "s are"} outside it and ${scopeOut === 1 ? "was" : "were"} not tested; the score, its caps and the release decision are for this scope only.`);
+    const sampled = done.filter((d) => variantOf.has(d.requested) || variantOf.has(d.result.url)).length;
+    if (sampled || variantsLeft) notes.push(`Views of the same page with other address parameters (like ?os=ios and ?os=android) count as one page: the first was tested fully, ${sampled} more ${sampled === 1 ? "was" : "were"} sampled${variantsLeft ? `, and ${variantsLeft} more ${variantsLeft === 1 ? "was" : "were"} left out` : ""}.`);
     const slowLoads = done.map((d) => d.result.loadNote).filter((n): n is string => !!n);
     if (slowLoads.length) notes.push(slowLoads.length === 1 ? slowLoads[0] : `${slowLoads.length} pages did not finish their full load (with every ad and picture) in time, so they were checked once their own content had loaded: ${slowLoads.slice(0, 4).map((n) => n.split(": ")[0]).join(", ")}.`);
     const skippedPages = done.filter((d) => d.result.skipped).length;
@@ -1176,6 +1205,13 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
     for (const d of done) findings.push(...d.findings);
     // A script or image that every page loads is reported once, on the first page that has it.
     for (const [agent, n] of keepFirstSightings(findings)) runner.uncount(agent, n);
+    for (const d of done) {
+      const dp = depth.get(d.requested) ?? depth.get(d.result.url);
+      if (dp !== undefined) d.result.depth = dp;
+      d.result.importance = pageImportance(d.result.url, startUrl, dp);
+      const of = variantOf.get(d.requested) ?? variantOf.get(d.result.url);
+      if (of) d.result.variantOf = of;
+    }
     pages.push(...done.map((d) => d.result));
     if (signedIn && opts.onSession) {
       // The outside tools (Lighthouse, ZAP...) test the signed-in pages with the same session,
@@ -1296,13 +1332,17 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
   for (let i = findings.length - 1; i >= 0; i--) {
     if (!categories.includes(findings[i].category)) findings.splice(i, 1);
   }
+  // Round 12 (Lucky 5): the site's purpose (the owner's choice, else from the address and noindex).
+  const purposeKind = detectPurpose({ chosen: control.sitePurpose, startUrl, pages, signedIn: Boolean(opts.login) });
+  const purposeChanged = applyPurpose(findings, purposeKind, new Set(pages.filter((p) => p.noindex).map((p) => variantKey(p.url))));
+  if (purposeKind !== "marketing" || purposeChanged) notes.push(`Site purpose: ${PURPOSE_WORD[purposeKind]}${control.sitePurpose && control.sitePurpose !== "auto" ? " (chosen in master control)" : " (worked out from the address and the pages; change it in master control)"}.${purposeChanged ? ` ${purposeChanged} finding${purposeChanged === 1 ? " was" : "s were"} adjusted for it (search advice on a showcase, internal or noindex page is information only; page weight limits follow the purpose).` : ""}`);
   // Round 6 (Lucky): a High or Critical that says the test could not act, or a page observation no
   // second check confirmed, is not a bug: it goes to "Needs manual check", out of the score.
   const pageAgentIds = new Set(WEB_AGENTS.filter((a) => a.stage !== "site").map((a) => a.id));
   gateSevere(findings, (f) => Boolean(f.agent && pageAgentIds.has(f.agent) && f.agent !== "web.speed"));
   const manual = splitManual(findings);
   const agentStats = runner.finalStats();
-  const score = scoreFindings(findings, pages.length, categories, agentStats);
+  const score = scoreFindings(findings, pages.length, categories, agentStats, { pages, purpose: purposeKind });
   // Pages a firewall kept the browser out of: "Could not test", with the reason, not a bug.
   const blockedPages = pages.filter((p) => p.blocked);
   if (blockedPages.length) score.incomplete = [...(score.incomplete ?? []), ...blockedPages.map((p) => `${p.url}: ${p.blocked}. Allow GLV's server address in the firewall, or test a copy without the bot check.`)];
@@ -1311,6 +1351,8 @@ export async function scanSite(input: ScanOptions): Promise<ScanResult> {
   return {
     ...(signInState ? { signIn: signInState } : {}),
     startUrl,
+    scope: { kind: control.scope ?? "site", label: scopeLabel(control.scope, startUrl), key: scopeKey(control.scope, startUrl) },
+    purpose: { kind: purposeKind, label: PURPOSE_WORD[purposeKind], chosen: Boolean(control.sitePurpose && control.sitePurpose !== "auto") },
     startedAt,
     finishedAt: new Date().toISOString(),
     pages,

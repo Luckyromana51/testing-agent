@@ -155,6 +155,13 @@ export interface PageResult {
    */
   moving?: { desktop?: Box[]; phone?: Box[] };
   error?: string;
+  /** Round 12 (Lucky 4): clicks from the start page, and how much the page counts (0.3 to 1). */
+  depth?: number;
+  importance?: number;
+  /** Round 12 (Lucky 5): the page asks search engines not to index it (meta robots or X-Robots-Tag). */
+  noindex?: boolean;
+  /** Round 12 (Lucky 2): another view of a page already tested (the same path, other parameters). */
+  variantOf?: string;
 }
 
 /** A page's picture compared with its approved picture. */
@@ -349,6 +356,10 @@ export interface ScanResult {
   /** Round 10: the version of the tool's checks this test ran with (corrections.ts). */
   checksVersion?: number;
   startUrl: string;
+  /** Round 12 (Lucky 1, 3): what this test covered; the trend compares only tests with the same key. */
+  scope?: { kind: import("./scope.js").Scope; label: string; key: string };
+  /** Round 12 (Lucky 5): the site's purpose, which sets how search advice and page weight are judged. */
+  purpose?: { kind: import("./scope.js").SitePurpose; label: string; chosen: boolean };
   startedAt: string;
   finishedAt: string;
   pages: PageResult[];

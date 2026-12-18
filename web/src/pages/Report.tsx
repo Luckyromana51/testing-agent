@@ -303,6 +303,24 @@ export function Report({ id }: { id: string }) {
         </section>
       )}
 
+      {(result.scope || result.purpose) && (
+        <section className="card muted small scope-line">
+          {result.scope && (
+            <>
+              Scope: <b>{result.scope.label}</b>
+              {result.scope.kind !== "site" ? " (the score, its caps and the release decision are for this scope only)" : ""}
+            </>
+          )}
+          {result.scope && result.purpose ? " · " : ""}
+          {result.purpose && (
+            <>
+              Site purpose: <b>{result.purpose.label}</b>
+              {result.purpose.chosen ? "" : " (worked out from the site; change it in master control)"}
+            </>
+          )}
+        </section>
+      )}
+
       <FirstThings run={run} groups={groups} unit={unit} onAll={() => setTab("issues")} />
 
       <section className="scores">
@@ -328,7 +346,7 @@ export function Report({ id }: { id: string }) {
                     <span className="score-num">–</span>
                   </div>
                   <div className="bar" />
-                  <div className="score-card-sub">Not tested</div>
+                  <div className="score-card-sub">{/^Not applicable/i.test(notTested[c] ?? "") ? "Not scored" : "Not tested"}</div>
                 </div>
               );
             }

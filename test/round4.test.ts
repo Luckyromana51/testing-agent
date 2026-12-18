@@ -216,7 +216,7 @@ describe("round 4, 8: device profiles, one ID, bug age and the score trend", () 
     const html = reportHtml(r, "Shop", "GLV", { earlier: [snap("r2", 70), snap("r1", 66)], issues: [{ id: "i1", key: "SHOP-7", projectId: "p1", fingerprint: groupFindings([a])[0].key, title: "A", status: "open", severity: "high", firstSeen: "", lastSeen: "", runs: 1 } as never] });
     assert.match(html, /Open for 3 runs/);
     assert.doesNotMatch(html, /· SHOP-7/);
-    assert.match(html, /Score trend<\/b> over the last 3 tests: 66 → 70 → \d+/);
+    assert.match(html, /Score trend<\/b> over the last 3 tests with the same scope: 66 → 70 → \d+/);
   });
   it("draws no trend line for the first test of a site", () => {
     assert.equal(scoreTrend([], 80), "");

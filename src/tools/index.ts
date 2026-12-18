@@ -1,3 +1,4 @@
+import { applyPurpose, variantKey } from "../scope.js";
 import { classifyReason } from "../outcomes.js";
 import { onlyDemoFiles, onlyInfraCookies } from "../infra-noise.js";
 import { aiTesterTool } from "./ai-tester.js";
@@ -635,12 +636,14 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
   const ownCategories = input.choices.map((c) => toolById(c.id)).filter((t): t is Tool => Boolean(t?.ownCategory)).map((t) => t.category);
   const categories = [...new Set([...Object.keys(result.scores), ...Object.keys(result.notTested ?? {}), ...ownCategories])] as Category[];
   const findings = [...own, ...added.filter((f) => categories.includes(f.category))];
+  // Round 12 (Lucky 5): the tools' search advice (Lighthouse SEO...) follows the site's purpose too.
+  if (result.purpose) applyPurpose(findings, result.purpose.kind, new Set(result.pages.filter((p) => p.noindex).map((p) => variantKey(p.url))));
   // Round 6: the AI tester's High and Critical need a second, different method too; what it could not
   // do or confirm goes to "Needs manual check" with the scan's own items.
   gateSevere(findings, (f) => f.agent === "tool.ai-tester");
   const manual = [...(result.manual ?? []), ...splitManual(findings)];
   const agentStats = [...(result.agentStats ?? []), ...stats];
-  const { notTested, incomplete, ...score } = scoreFindings(findings, result.pages.length, categories, agentStats);
+  const { notTested, incomplete, ...score } = scoreFindings(findings, result.pages.length, categories, agentStats, { pages: result.pages, purpose: result.purpose?.kind });
   const { notTested: _n, incomplete: _i, cap: _c, manual: _m, ...rest } = result;
   return {
     ...rest,

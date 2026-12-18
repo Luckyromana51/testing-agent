@@ -51,7 +51,7 @@ export function BugsTab({ runId, hasProject }: { runId: string; hasProject: bool
             {data.since ? (
               <span className="muted">
                 {" "}
-                Since the last test of this site{data.lastTestAt ? ` (${new Date(data.lastTestAt).toLocaleDateString("en-IN", { dateStyle: "medium" })})` : ""}: {data.since.new} new, {data.since.still} still open, {data.since.cameBack} came back, {data.since.fixed} fixed (after 2 clean tests)
+                Since the last test of this site{data.lastTestAt ? ` (${new Date(data.lastTestAt).toLocaleDateString("en-IN", { dateStyle: "medium" })})` : ""}: {data.since.new} new{data.since.newPage ? ` (${data.since.newPage} on pages tested for the first time)` : ""}, {data.since.still} still open, {data.since.cameBack} came back, {data.since.fixed} fixed (after 2 clean tests)
                 {data.since.notFound ? `, ${data.since.notFound} not found this time (fixed after one more clean test)` : ""}
                 {data.since.notRetested ? `, ${data.since.notRetested} not re-tested (this test did not open their page)` : ""}
                 {data.since.falseAlarms ? `, ${data.since.falseAlarms} removed (marked as a false alarm)` : ""}
@@ -215,7 +215,7 @@ function BugCard({ b, runId, canMark, onChange }: { b: Bug; runId: string; canMa
       <button className="bug-head" onClick={() => setOpen(!open)}>
         <span className={`sev-badge ${b.severity}`}>{SEV[b.severity]}</span>
         <span className="bug-title">{b.title}</span>
-        {b.change === "new" && <span className="change-tag new">New</span>}
+        {b.change === "new" && <span className="change-tag new">{b.newPage ? "New (page tested for the first time)" : "New (page tested before)"}</span>}
         {b.change === "came-back" && <span className="change-tag back">Came back</span>}
         {b.change === "still" && <span className="change-tag still">Still open</span>}
         {b.quickWin && <span className="change-tag quick">Quick win</span>}

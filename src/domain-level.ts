@@ -39,7 +39,7 @@ export function shareDomainBugs(result: ScanResult, others: SiteSnapshot[]): Sca
   if (!where) return result;
   const findings = result.findings.filter((f) => !isDomainRule(f.rule));
   const categories = Object.keys(result.scores) as Category[];
-  const { notTested: _n, incomplete: _i, ...score } = scoreFindings(findings, result.pages.length, categories, result.agentStats ?? []);
+  const { notTested: _n, incomplete: _i, ...score } = scoreFindings(findings, result.pages.length, [...new Set([...categories, ...(Object.keys(result.notTested ?? {}) as Category[])])], result.agentStats ?? [], { pages: result.pages, purpose: result.purpose?.kind });
   const titles = [...new Set(mine.map((f) => f.title))];
   return {
     ...result,

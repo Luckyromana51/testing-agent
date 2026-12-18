@@ -1,3 +1,4 @@
+import { resultScopeKey } from "./scope.js";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { chromium } from "playwright";
@@ -68,6 +69,13 @@ export interface ReportOptions {
 
 const CONFIDENCE_WORD = { high: "High", medium: "Medium", low: "Low" } as const;
 
+/** Round 12 (Lucky 2): "12 pages (3 variants)": views of one page with other parameters are counted apart. */
+export function pagesLine(pages: { url: string; variantOf?: string }[], isWeb = true): string {
+  const variants = pages.filter((p) => p.variantOf).length;
+  const n = pages.length - variants;
+  return `${n} ${isWeb ? (n === 1 ? "page" : "pages") : n === 1 ? "item" : "items"}${variants ? ` (${variants} variant${variants === 1 ? "" : "s"})` : ""}`;
+}
+
 /** Round 9 (Lucky: "a release summary with coverage, not tested and why, risks, and a Go / No-go recommendation"). */
 export function releaseSection(s: ReleaseSummary): string {
   const COV = { tested: "✓ Tested", partly: "Partly", "not-tested": "Not tested" } as const;
@@ -78,7 +86,7 @@ export function releaseSection(s: ReleaseSummary): string {
   const trace = (s.trace ?? []).map((t) => `<tr><td>${esc(cut(t.requirement, 160))}</td><td>${esc(cut(t.test, 160))}</td><td class="st ${t.result === "passed" ? "passes" : t.result === "failed" ? "fails" : "not-tested"}">${RESULT[t.result]}</td></tr>`).join("");
   const SIGN = { done: "☑", open: "☐", owner: "☐" } as const;
   const sign = (s.signOff ?? []).map((x) => `<li>${SIGN[x.state]} ${esc(x.item)}${x.state === "open" ? " <b>(open)</b>" : x.state === "owner" ? " Name: ____________ Date: ________" : ""}</li>`).join("");
-  return `<section class="release ${s.decision}"><h2>Release summary: <span class="decision">${DECISION_WORD[s.decision]}</span></h2><p><b>${esc(s.headline)}</b> This is a recommendation; the owner decides.</p><ul>${s.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+  return `<section class="release ${s.decision}"><h2>Release summary: <span class="decision">${DECISION_WORD[s.decision]}</span></h2><p><b>${esc(s.headline)}</b> This is a recommendation; the owner decides.</p>${s.scope ? `<p class="muted"><b>Scope:</b> ${esc(s.scope)}</p>` : ""}<ul>${s.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
 <details open><summary><b>Coverage</b></summary><table><tr><th>Area</th><th>Result</th><th>Detail</th></tr>${cov}</table></details>
 ${nt ? `<details><summary><b>Not tested and why (${s.notTested.length})</b></summary><ul>${nt}</ul></details>` : ""}
 ${risks ? `<details open><summary><b>Risks</b></summary><table><tr><th>Risk</th><th>Level</th><th>Status</th><th>Confidence</th></tr>${risks}</table></details>` : ""}
@@ -150,7 +158,7 @@ const partsTable = (b: Bug) =>
     : "";
 
 const tags = (b: Bug) =>
-  `${b.change && b.change !== "still" ? `<span class="tag ${b.change === "new" ? "new" : "back"}">${CHANGE_WORD[b.change]}</span>` : b.change === "still" ? '<span class="tag still">Still open</span>' : ""}${b.quickWin ? '<span class="tag">Quick win</span>' : ""}${b.envDependent ? '<span class="tag env">Environment dependent</span>' : ""}${b.underLoad ? '<span class="tag env">Measured under load</span>' : ""}${b.openRuns ? `<span class="tag still">Open for ${b.openRuns} runs</span>` : ""}`;
+  `${b.change && b.change !== "still" ? `<span class="tag ${b.change === "new" ? "new" : "back"}">${b.change === "new" ? (b.newPage ? "New (page tested for the first time)" : "New (page tested before)") : CHANGE_WORD[b.change]}</span>` : b.change === "still" ? '<span class="tag still">Still open</span>' : ""}${b.quickWin ? '<span class="tag">Quick win</span>' : ""}${b.envDependent ? '<span class="tag env">Environment dependent</span>' : ""}${b.underLoad ? '<span class="tag env">Measured under load</span>' : ""}${b.openRuns ? `<span class="tag still">Open for ${b.openRuns} runs</span>` : ""}`;
 
 function bugBlock(b: Bug, dir?: string, picture = true): string {
   const pic = picture ? inline(dir, b.screenshot) : null;
@@ -245,8 +253,12 @@ export function falseAlarmList(r: NonNullable<Run["result"]>, issues: Issue[], f
 }
 
 /** The score over the last tests of the site, oldest first, as a small line and numbers. */
-export function scoreTrend(earlier: (Run | SiteSnapshot)[], now: number): string {
-  const past = earlier
+export function scoreTrend(earlier: (Run | SiteSnapshot)[], now: number, scope?: string): string {
+  // Round 12 (Lucky 3: "compare the trend only across runs with the same scope").
+  // A site record from before round 12 has no scope: those tests always covered the whole site.
+  const keyOf = (e: Run | SiteSnapshot) => ("bugs" in e ? (e.scope ?? (scope?.startsWith("site|") ? scope : undefined)) : resultScopeKey(e.result));
+  const same = scope ? earlier.filter((e) => keyOf(e) === scope) : earlier;
+  const past = same
     .map((e) => ("bugs" in e ? e.score : e.result?.overallScore))
     .filter((x): x is number => typeof x === "number")
     .slice(0, 7)
@@ -259,7 +271,8 @@ export function scoreTrend(earlier: (Run | SiteSnapshot)[], now: number): string
   const hi = Math.max(...all) + 2;
   const pts = all.map((v, i) => `${((i / (all.length - 1)) * (w - 6) + 3).toFixed(1)},${(h - 3 - ((v - lo) / (hi - lo || 1)) * (h - 6)).toFixed(1)}`).join(" ");
   const diff = now - past[past.length - 1];
-  return `<div class="trend"><svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Score trend"><polyline fill="none" stroke="#2563eb" stroke-width="2" points="${pts}"/></svg><span><b>Score trend</b> over the last ${all.length} tests: ${all.join(" → ")} (${diff > 0 ? `up ${diff}` : diff < 0 ? `down ${-diff}` : "no change"} since the last test).</span></div>`;
+  const other = earlier.length - same.length;
+  return `<div class="trend"><svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Score trend"><polyline fill="none" stroke="#2563eb" stroke-width="2" points="${pts}"/></svg><span><b>Score trend</b> over the last ${all.length} tests with the same scope: ${all.join(" → ")} (${diff > 0 ? `up ${diff}` : diff < 0 ? `down ${-diff}` : "no change"} since the last one).${other ? ` ${other} earlier test${other === 1 ? "" : "s"} of this site with another scope ${other === 1 ? "is" : "are"} left out.` : ""}</span></div>`;
 }
 
 export function reportHtml(run: Run, projectName: string, brand = process.env.REPORT_BRAND || "GLV Infotech Solutions", opts: ReportOptions = {}): string {
@@ -299,7 +312,7 @@ export function reportHtml(run: Run, projectName: string, brand = process.env.RE
     : "";
   const lastDate = earlier[0] ? new Date("at" in earlier[0] ? earlier[0].at : earlier[0].createdAt).toLocaleDateString("en-IN", { dateStyle: "medium" }) : "";
   const since = cmp
-    ? ` · since the last test of this site${lastDate ? ` (${esc(lastDate)})` : ""}: <b>${cmp.counts.new} new</b>, <b>${cmp.counts.still} still open</b>, <b>${cmp.counts.cameBack} came back</b>, <b>${cmp.counts.fixed} fixed</b> (not found in 2 tests in a row)${cmp.counts.notFound ? `, <b>${cmp.counts.notFound} not found this time</b> (fixed if the next test agrees)` : ""}${cmp.counts.notRetested ? `, <b>${cmp.counts.notRetested} not re-tested</b> (this test did not open their pages)` : ""}${cmp.counts.falseAlarms ? `, <b>${cmp.counts.falseAlarms} removed</b> (marked as a false alarm)` : ""}${cmp.counts.corrected ? `, <b>${cmp.counts.corrected} removed (false alarm)</b>: the tool's check was corrected, nothing was fixed on the site` : ""}${cmp.counts.unsure ? `, <b>${cmp.counts.unsure} could not be confirmed this time</b> (in "Needs manual check", not counted as fixed)` : ""} (matched by bug ID)`
+    ? ` · since the last test of this site${lastDate ? ` (${esc(lastDate)})` : ""}: <b>${cmp.counts.new} new</b>${cmp.counts.newPage ? ` (${cmp.counts.newPage} on page${cmp.counts.newPage === 1 ? "" : "s"} tested for the first time)` : ""}, <b>${cmp.counts.still} still open</b>, <b>${cmp.counts.cameBack} came back</b>, <b>${cmp.counts.fixed} fixed</b> (not found in 2 tests in a row)${cmp.counts.notFound ? `, <b>${cmp.counts.notFound} not found this time</b> (fixed if the next test agrees)` : ""}${cmp.counts.notRetested ? `, <b>${cmp.counts.notRetested} not re-tested</b> (this test did not open their pages)` : ""}${cmp.counts.falseAlarms ? `, <b>${cmp.counts.falseAlarms} removed</b> (marked as a false alarm)` : ""}${cmp.counts.corrected ? `, <b>${cmp.counts.corrected} removed (false alarm)</b>: the tool's check was corrected, nothing was fixed on the site` : ""}${cmp.counts.unsure ? `, <b>${cmp.counts.unsure} could not be confirmed this time</b> (in "Needs manual check", not counted as fixed)` : ""} (matched by bug ID)`
     : " · first test of this site";
   const manualCount = r.manual?.length ?? 0;
   const marked = falseAlarmList(r, issues, cmp?.falseAlarm);
@@ -348,21 +361,21 @@ export function reportHtml(run: Run, projectName: string, brand = process.env.RE
     .filter((x) => x.pic)
     .map(({ t, pic }) => `<figure class="taskshot"><img class="shot" src="${pic}" alt="${esc(t.title)}"><figcaption><b>✗ ${esc(t.title)}</b><br><span class="muted">${esc(cut(t.checked, 240))}</span></figcaption></figure>`)
     .join("");
-  const trend = scoreTrend(earlier, shown.overall);
+  const trend = scoreTrend(earlier, shown.overall, resultScopeKey(r));
   const loaded = r.findings.filter((f) => f.underLoad && f.severity === "info").length;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(projectName)} test report</title>
 <style>${STYLE}</style></head><body>
-<header><div><div class="brand">${esc(brand)}</div><h1>${esc(projectName)}</h1><div class="muted">${esc(r.startUrl)} · tested ${esc(date)}</div></div>
+<header><div><div class="brand">${esc(brand)}</div><h1>${esc(projectName)}</h1><div class="muted">${esc(r.startUrl)} · tested ${esc(date)}</div>${r.scope || r.purpose ? `<div class="muted">${r.scope ? `Scope: <b>${esc(r.scope.label)}</b>` : ""}${r.scope && r.purpose ? " · " : ""}${r.purpose ? `Site purpose: <b>${esc(r.purpose.label)}</b>` : ""}</div>` : ""}</div>
 <div class="overall"><div><div class="big" style="color:${tone(shown.overall)}">${shown.overall}</div><div class="muted">overall score out of 100${partial.size ? " (partial)" : ""}</div></div></div></header>
 ${r.signIn && !r.signIn.ok ? `<div class="signin-failed"><b>Sign-in failed: signed-in checks not run.</b> ${esc(cut(r.signIn.error ?? "", 300))} Only the public pages were tested; the signed-in pages, screens and checks are "Could not test", and the score is partial.</div>` : ""}
 <div class="scores">${scoreCards}</div>
 ${trend}
 ${capLine}
 ${releaseSection(releaseSummary(r, bugs, opts.plan))}
-<p class="muted"><b>How the score works:</b> each area starts at 100. Every distinct bug takes points off once, whatever the number of pages it is on: Critical 25, High 10, Medium 4, Low 1, from half for one page up to the full amount when it is on every page. The overall score is the average of the areas that could be tested, and a verified Critical bug (re-tested, high confidence) caps it at 69. Results that depend on the test machine are shown but not counted.${partial.size ? ` "Partial" means some checks of that area should have run but could not (see "What was not tested"); optional connections never make a score partial.` : ""}</p>
+<p class="muted"><b>How the score works:</b> each area starts at 100. Every distinct bug takes points off once, whatever the number of pages it is on: Critical 25, High 10, Medium 4, Low 1, from half for one page up to the full amount when it is on every page. The overall score is the average of the areas that could be tested. A bug on the start page or a main task page counts fully; one on a page deep in the site counts less. A verified Critical bug (re-tested, high confidence) caps the score at 69 when it is on an important page (the start page, a main task page or a page one click away) or on a quarter of the site. Results that depend on the test machine are shown but not counted.${partial.size ? ` "Partial" means some checks of that area should have run but could not (see "What was not tested"); optional connections never make a score partial.` : ""}</p>
 <h2>Bugs found</h2>
 <div class="sevs">${(["critical", "high", "medium", "low"] as const).map((s) => `<div class="sevbox ${s}"><b>${count[s]}</b>${SEV_WORD[s]}</div>`).join("")}</div>
-<p>${r.pages.length} ${isWeb ? "pages" : "items"} tested · ${esc(ranLine(outcomes.counts))} · <b>${bugs.length} bug${bugs.length === 1 ? "" : "s"}</b>, each counted once with the pages it is on${manualCount ? ` · <b>${manualCount} need${manualCount === 1 ? "s" : ""} a manual check</b> (not bugs, not in the score; see "Needs manual check")` : ""}${since}.</p>
+<p>${pagesLine(r.pages, isWeb)} tested · ${esc(ranLine(outcomes.counts))} · <b>${bugs.length} bug${bugs.length === 1 ? "" : "s"}</b>, each counted once with the pages it is on${manualCount ? ` · <b>${manualCount} need${manualCount === 1 ? "s" : ""} a manual check</b> (not bugs, not in the score; see "Needs manual check")` : ""}${since}.</p>
 <h2>In short</h2><p>${esc(run.ai?.summary ?? plainSummary(r, isWeb ? "page" : "item", notTested.length))}</p>
 ${top ? `<h2>Fix these 5 first</h2><ol class="top">${top}</ol>` : ""}
 ${marked.length ? `<p class="muted"><b>Removed (${marked.length}): marked as a false alarm by your team and left out:</b> ${marked.slice(0, 10).map((m) => `${esc(m.title)}${m.reason ? ` (${esc(cut(m.reason, 120))})` : ""}`).join("; ")}${marked.length > 10 ? ` and ${marked.length - 10} more` : ""}</p>` : ""}

@@ -108,6 +108,7 @@ const SIMPLE_HIDDEN: ProjectTab[] = ["growth", "fixes", "watch", "trends", "test
 export function ProjectView({ id, meta, user }: { id: string; meta: Meta; user: User }) {
   const { data, error, reload } = usePoll(() => api.project(id), [id], 3000, (d) => d.project.busy);
   const [actionError, setActionError] = useState("");
+  const [scope, setScope] = useState<"" | "page" | "links" | "path">("");
   const [saved, setSaved] = useState(false);
   const [allRuns, setAllRuns] = useState(false);
   const simple = useSimple();
@@ -204,12 +205,19 @@ export function ProjectView({ id, meta, user }: { id: string; meta: Meta; user: 
             ● Watch live
           </a>
         )}
+        {/* Round 12 (Lucky 1): what this test covers; the score, caps and release decision follow it. */}
+        <select className="scope-pick" value={scope} onChange={(e) => setScope(e.target.value as typeof scope)} title="What this test covers" aria-label="What to test" disabled={p.busy}>
+          <option value="">{p.control?.scope && p.control.scope !== "site" ? "As set in master control" : "The whole site"}</option>
+          <option value="page">This page only</option>
+          <option value="links">This page and its direct links</option>
+          <option value="path">Everything under this path</option>
+        </select>
         <button
           className="btn primary"
           disabled={p.busy}
           onClick={async () => {
             try {
-              const run = await api.retest(p.id);
+              const run = scope ? await api.startControlled(p.id, { ...(p.control ?? {}), scope }) : await api.retest(p.id);
               go(`#/run/${run.id}`);
             } catch (err) {
               setActionError((err as Error).message);

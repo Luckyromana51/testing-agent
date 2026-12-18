@@ -183,7 +183,7 @@ export function readsWrong(expected: string, title: string): boolean {
   // only the same words again (give or take "the") read wrong.
   if (!e || e === t || (t.length > 12 && e.replace(/^the /, "") === t.replace(/^the /, ""))) return true;
   if (/\b(no|not) (no|not|does|did|do)\b|\bnot not\b|\bdoes not (link|links)…|\bno does\b/i.test(expected)) return true;
-  if (/(^|\s)[a-z][A-Z]{2,}/.test(expected)) return true;
+  if (/(^|\s)(?!gRPC|iOS|macOS|tvOS|watchOS|iPadOS)[a-z][A-Z]{2,}/.test(expected)) return true;
   if (/^No .*\b(missing|absent)\.?$/i.test(expected)) return true;
   if (/^No (sub|cross|font|no)\b/.test(expected)) return true;
   // Round 12 (Lucky 17): "requests does not be refused", "Main content area is marked is in place",
@@ -434,6 +434,8 @@ export interface BugPart {
 }
 
 export interface Bug {
+  /** Round 12 (Lucky 3): a New bug on pages no earlier test opened: "New (page tested for the first time)". */
+  newPage?: boolean;
   /** The stable bug ID (B-1A2B3C): a fingerprint of the rule, page template and element. */
   id: string;
   /** The grouping key of this version (also the false-alarm key). */
@@ -852,7 +854,7 @@ export function bugList(run: Pick<Run, "id" | "result">, issues: Issue[] = [], e
   const cmp = compareRuns(run, earlier, hidden);
   const groups = groupFindings((run.result?.findings ?? []).filter((f) => f.severity !== "info")).filter((g) => !hidden.hides({ key: g.key, rules: rulesOfGroup(g) }));
   return groups
-    .map((g) => bugOf(g, byKey.get(g.key), run.id, run.result?.pages, cmp?.change.get(g.key), cmp?.age.get(g.key)))
+    .map((g) => ({ ...bugOf(g, byKey.get(g.key), run.id, run.result?.pages, cmp?.change.get(g.key), cmp?.age.get(g.key)), ...(cmp?.firstTime.has(g.key) ? { newPage: true } : {}) }))
     .sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity) || a.priority.localeCompare(b.priority) || b.pages.length - a.pages.length);
 }
 
@@ -905,7 +907,7 @@ export function effectiveScore(run: Pick<Run, "result">, issues: Issue[] = []): 
   const r = run.result!;
   const hidden = falseAlarms(issues);
   if (!hidden.size || !r.findings.some((f) => hidden.hidesFinding(f, issueKey(f)))) return { overall: r.overallScore, scores: r.scores, cap: r.cap };
-  const s = scoreFindings(r.findings.filter((f) => !hidden.hidesFinding(f, issueKey(f))), r.pages.length, Object.keys(r.scores) as Category[], r.agentStats ?? []);
+  const s = scoreFindings(r.findings.filter((f) => !hidden.hidesFinding(f, issueKey(f))), r.pages.length, [...new Set([...Object.keys(r.scores), ...Object.keys(r.notTested ?? {})])] as Category[], r.agentStats ?? [], { pages: r.pages, purpose: r.purpose?.kind });
   return { overall: s.overallScore, scores: s.scores, cap: s.cap };
 }
 

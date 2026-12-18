@@ -152,7 +152,11 @@ describe("round 12: wrong or weak findings (Lucky 6, 8, 9, 11, 13, 17)", () => {
     walk("src");
     const rules = new Set<string>();
     for (const file of files) for (const m of readFileSync(file, "utf8").matchAll(/rule:\s*["'`]([a-z0-9][\w:./-]*)["'`]/g)) rules.add(m[1]);
-    assert.ok(rules.size > 500, `found ${rules.size} rules`);
+    // Rules declared in tables and helpers (add(items, "nav:menu-missing", ...), { "download:wrong-name": {...} }).
+    const NOT_RULES = /^(https?|data|blob|about|file|mailto|tel|javascript|chrome|wss?|ftp|urn|node|display|opacity|visibility|og|twitter|no|plan|pkg|appium):|^\d|^chaos:delay$/;
+    for (const file of files.filter((x) => /src\/(agents|tools|tester|runner|engines|mobile|seo)\//.test(x)))
+      for (const m of readFileSync(file, "utf8").matchAll(/["'`]([a-z0-9]+(?:-[a-z0-9]+)*:[a-z0-9]+(?:[-.][a-z0-9]+)*)["'`]/g)) if (!NOT_RULES.test(m[1])) rules.add(m[1]);
+    assert.ok(rules.size > 900, `found ${rules.size} rules`);
     const missing = [...rules].filter((r) => !expectedFor(r, r, "", ""));
     assert.deepEqual(missing, []);
     for (const r of rules) {
@@ -234,5 +238,101 @@ describe("round 12: the sort task and the keyboard form task in a real browser (
     } finally {
       await browser.close();
     }
+  });
+});
+
+describe("round 12: scope and counting (Lucky 1 to 5)", () => {
+  const f = (over: Partial<Finding>): Finding => ({ id: Math.random().toString(36).slice(2), category: "accessibility", severity: "critical", confidence: "high", title: "t", detail: "d", pageUrl: "https://demo.test/", rule: "r", ...over });
+
+  it("1: scope keeps this page, its direct links, or its path", async () => {
+    const { inScope, scopeLabel, scopeKey, pathPrefix } = await import("../src/scope.js");
+    const start = "https://demo.test/mobile/apps?os=ios";
+    assert.equal(pathPrefix(start), "/mobile/apps");
+    assert.equal(inScope("https://demo.test/about", start, "page", 1), false);
+    assert.equal(inScope("https://demo.test/about", start, "links", 1), true);
+    assert.equal(inScope("https://demo.test/about/team", start, "links", 2), false);
+    assert.equal(inScope("https://demo.test/mobile/apps/noor", start, "path", 3), true);
+    assert.equal(inScope("https://demo.test/software", start, "path", 1), false);
+    assert.equal(inScope("https://demo.test/anything", start, "site", 5), true);
+    assert.match(scopeLabel("page", start), /This page only \(\/mobile\/apps\?os=ios\)/);
+    assert.equal(scopeLabel("path", start), "Everything under /mobile/apps");
+    assert.notEqual(scopeKey("page", start), scopeKey("site", start));
+    assert.notEqual(scopeKey("site", "https://demo.test/software"), scopeKey("site", "https://demo.test/mobile/apps"));
+  });
+
+  it("2: ?os=ios and ?os=android are views of one page; tracking parameters are not views", async () => {
+    const { isVariant, variantKey } = await import("../src/scope.js");
+    assert.equal(isVariant("https://demo.test/mobile/apps?os=ios", "https://demo.test/mobile/apps?os=android"), true);
+    assert.equal(isVariant("https://demo.test/mobile/apps", "https://demo.test/mobile/apps?os=android"), true);
+    assert.equal(isVariant("https://demo.test/a?utm_source=x", "https://demo.test/a"), false);
+    assert.equal(isVariant("https://demo.test/a?os=ios", "https://demo.test/b?os=ios"), false);
+    assert.equal(variantKey("https://demo.test/a/?os=ios#top"), "https://demo.test/a");
+    const { pagesLine } = await import("../src/report-html.js");
+    assert.equal(pagesLine([{ url: "a" }, { url: "b" }, { url: "c", variantOf: "b" }]), "2 pages (1 variant)");
+  });
+
+  it("4: two Criticals on one deep gallery page do not cap the score; one on the start page does", async () => {
+    const { scoreFindings } = await import("../src/runner/score.js");
+    const { pageImportance } = await import("../src/scope.js");
+    const start = "https://demo.test/";
+    const urls = [start, "https://demo.test/software", "https://demo.test/contact", ...Array.from({ length: 17 }, (_, i) => `https://demo.test/gallery/demo-${i}`)];
+    const pages = urls.map((url, i) => ({ url, importance: pageImportance(url, start, i === 0 ? 0 : i < 3 ? 1 : 3) }));
+    assert.equal(pages[0].importance, 1);
+    assert.equal(pages[2].importance, 1, "a contact page is a main task page");
+    assert.equal(pages[5].importance, 0.3);
+    const deep = [f({ rule: "axe:aria-hidden-focus", pageUrl: "https://demo.test/gallery/demo-4" }), f({ rule: "axe:button-name", pageUrl: "https://demo.test/gallery/demo-4" })];
+    const a = scoreFindings(deep, pages.length, ["accessibility", "performance"], [], { pages });
+    assert.equal(a.cap, undefined, `no cap: ${a.overallScore}`);
+    const b = scoreFindings([f({ rule: "axe:button-name", pageUrl: start })], pages.length, ["accessibility", "performance"], [], { pages });
+    assert.ok(b.cap, "a Critical on the start page caps the score");
+    // Without page importance (old results) it caps as before.
+    assert.ok(scoreFindings(deep, pages.length, ["accessibility", "performance"]).cap);
+    // The same bug weighs less on a deep page than on the start page.
+    const low = scoreFindings([f({ severity: "medium", pageUrl: "https://demo.test/gallery/demo-4" })], pages.length, ["accessibility"], [], { pages });
+    const high = scoreFindings([f({ severity: "medium", pageUrl: start })], pages.length, ["accessibility"], [], { pages });
+    assert.ok(low.scores.accessibility! > high.scores.accessibility!);
+  });
+
+  it("5: a showcase gets search advice as information, relaxed gallery checks and a higher weight limit", async () => {
+    const { applyPurpose, detectPurpose } = await import("../src/scope.js");
+    assert.equal(detectPurpose({ startUrl: "https://demo.glvinfotechsolutions.com/software", pages: [] }), "showcase");
+    assert.equal(detectPurpose({ startUrl: "https://glv.test/", pages: [], signedIn: true }), "app");
+    assert.equal(detectPurpose({ startUrl: "https://glv.test/", pages: [{ url: "a", noindex: false }] }), "marketing");
+    assert.equal(detectPurpose({ chosen: "marketing", startUrl: "https://demo.glv.test/", pages: [] }), "marketing");
+    const list = [
+      f({ category: "seo", severity: "medium", rule: "seo:description-missing" }),
+      f({ category: "seo", severity: "low", rule: "geo:no-llms-txt" }),
+      f({ category: "functional", severity: "low", rule: "nav:menu-inconsistent" }),
+      f({ category: "performance", severity: "medium", rule: "heavy-page", evidence: "Downloaded while loading: 7.2 MB in 90 files" }),
+      f({ category: "performance", severity: "high", rule: "heavy-page", evidence: "Downloaded while loading: 14.0 MB in 120 files" }),
+      f({ category: "accessibility", severity: "high", rule: "axe:button-name" }),
+    ];
+    applyPurpose(list, "showcase");
+    assert.equal(list.filter((x) => x.category === "seo").every((x) => x.severity === "info"), true);
+    assert.equal(list.find((x) => x.rule === "nav:menu-inconsistent")!.severity, "info");
+    assert.equal(list.filter((x) => x.rule === "heavy-page").length, 1, "7.2 MB is fine for a showcase, 14 MB is not");
+    assert.equal(list.find((x) => x.rule === "axe:button-name")!.severity, "high", "accessibility is never relaxed");
+    // A noindex page on a marketing site: search advice there is information too.
+    const m = [f({ category: "seo", severity: "medium", rule: "seo:description-missing", pageUrl: "https://glv.test/thanks" })];
+    applyPurpose(m, "marketing", new Set(["https://glv.test/thanks"]));
+    assert.equal(m[0].severity, "info");
+    const { scoreFindings } = await import("../src/runner/score.js");
+    const s = scoreFindings(list, 3, ["seo", "accessibility", "performance"], [], { purpose: "showcase" });
+    assert.equal(s.scores.seo, undefined, "search is not scored on a showcase");
+    assert.match(s.notTested?.seo ?? "", /^Not applicable: a showcase/);
+  });
+
+  it("3: the score trend joins only tests with the same scope, and New says whether the page is new", async () => {
+    const { scoreTrend } = await import("../src/report-html.js");
+    const snap = (score: number, scope: string) => ({ runId: String(score), at: "2026-12-1" + score % 10, host: "demo.test", product: "website", bugs: [], score, scope });
+    const html = scoreTrend([snap(71, "site|demo.test/software"), snap(55, "site|demo.test/mobile/apps"), snap(70, "site|demo.test/software")], 74, "site|demo.test/software");
+    assert.match(html, /70 → 71 → 74/);
+    assert.match(html, /1 earlier test of this site with another scope is left out/);
+    const { compareHistory } = await import("../src/history.js");
+    const bug = (id: string, page: string) => ({ id, key: id, title: id, severity: "medium" as const, rules: [`r@${page}`], pages: [page] });
+    const cmp = compareHistory([bug("B-1", "demo.test/new-page"), bug("B-2", "demo.test/old-page")], [{ runId: "e", at: "x", host: "demo.test", product: "website", bugs: [], pages: ["demo.test/old-page"], agents: [] }]);
+    assert.ok(cmp!.firstTime.has("B-1"));
+    assert.ok(!cmp!.firstTime.has("B-2"));
+    assert.equal(cmp!.counts.newPage, 1);
   });
 });

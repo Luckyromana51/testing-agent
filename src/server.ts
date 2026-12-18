@@ -1,3 +1,4 @@
+import { resultScopeKey } from "./scope.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { lateHits, oobBase, recordOobHit } from "./oob.js";
 import { draftJourney } from "./runner/plain.js";
@@ -514,8 +515,9 @@ export async function createApp(opts: AppOptions) {
     return {
       project: projectSummary(p),
       runs: runs.map(runSummary),
+      // Round 12 (Lucky 3): the score line joins only tests with the same scope as the newest one.
       trend: runs
-        .filter((r) => r.status === "done" && r.result)
+        .filter((r, _i, all) => r.status === "done" && r.result && resultScopeKey(r.result) === resultScopeKey(all.find((x) => x.status === "done" && x.result)?.result))
         .map((r) => ({ runId: r.id, at: r.createdAt, score: r.result!.overallScore, diff: r.diff }))
         .reverse(),
       agents: agentsFor(p.type, stores.settings.get().agents).map(describeAgent),

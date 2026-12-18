@@ -406,7 +406,7 @@ export interface BugsInfo {
   };
   /** When the last earlier test of the site ran, for the "since the last test" line. */
   lastTestAt: string | null;
-  since: { new: number; still: number; cameBack: number; fixed: number; notFound?: number; notRetested?: number; falseAlarms?: number; unsure?: number; corrected?: number; runs: number } | null;
+  since: { new: number; newPage?: number; still: number; cameBack: number; fixed: number; notFound?: number; notRetested?: number; falseAlarms?: number; unsure?: number; corrected?: number; runs: number } | null;
   score: { overall: number; scores: Record<string, number>; cap?: { score: number; by: string[] }; partial: string[] };
 }
 
