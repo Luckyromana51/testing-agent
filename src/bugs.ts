@@ -204,6 +204,8 @@ export function readsWrong(expected: string, title: string): boolean {
  */
 export function withoutCount(title: string): string {
   const plural = (t: string) => t.replace(/\b(\d[\d,]*)\s+((?:[a-z-]+\s+){0,2}[a-z-]+)\(s\)/gi, (_m, n: string, w: string) => (n === "1" ? `1 ${w}` : `${n} ${w}s`)).replace(/([a-z])\(s\)/gi, "$1s");
+  // "Text is cut off when spacing is widened (1 place)", "Text is drawn over other text in 3 places".
+  title = title.replace(/\s*\(\d[\d,]* (?:place|item|element|spot)s?\)/gi, "").replace(/ in \d[\d,]* (?:place|spot)s?\b/gi, "");
   const m = /^(\d[\d,]*)\s+(?!(?:ms|s|sec|seconds?|minutes?|min|h|hours?|days?|kb|mb|gb|bytes?|px|%|g|kg|fps|x|times?|of|out|in|to|and|or)\b)([a-z][\w-]*)(.*)$/i.exec(title);
   if (!m) return plural(title);
   const [, , first, rest] = m;

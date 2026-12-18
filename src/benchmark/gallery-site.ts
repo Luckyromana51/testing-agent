@@ -14,7 +14,7 @@ import type { ServerResponse } from "node:http";
 const esc = (x: string) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** The links the home page gives to these pages. */
-export const GALLERY_LINKS = ["/search-bad", "/search-good", "/3d-mouse", "/3d-good", "/controls-dead", "/gallery-3d", "/gallery-sticky", "/console-notices", "/demo/watch-studio", "/apps?os=ios", "/apps?os=android", "/apps?os=web"];
+export const GALLERY_LINKS = ["/search-bad", "/search-good", "/3d-mouse", "/3d-good", "/controls-dead", "/gallery-3d", "/gallery-sticky", "/console-notices", "/demo/watch-studio", "/apps?os=ios", "/apps?os=android", "/apps?os=web", "/seat-hold"];
 
 const SEARCH_FORM = (to: string) =>
   `<main><h1>Search the gallery</h1><p>Find a demo by its name: shop, clinic, watch, school.</p><form role="search" action="${to}" method="get"><input type="search" name="q" aria-label="Search the gallery"><button>Search</button></form></main>`;
@@ -98,6 +98,12 @@ export function galleryPages(head: (title: string, extra?: string) => string, na
     // A demo page that asks search engines not to list it: no description, no share tags.
     "/demo/watch-studio": `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Demo</title></head><body>${nav}<main><h1>Watch studio demo</h1><p>A demo for clients. It is not meant to be found in search.</p></main></body></html>`,
     "/apps": page("Mobile apps", APPS),
+    // The demo's cinema admin: a booking's seat hold counts down from 5:00 and starts again with each
+    // new booking (each visit). A hold by design, not false urgency.
+    "/seat-hold": page(
+      "Cinema admin panel",
+      `<main><h1>Screen 1 · 11:30</h1><p>Doors open · 30 sold · 37% booked</p><p>Booking RH-6871 · Seats E8, E9 held for <span id="hold">05:00</span></p><p><button>Manage screening</button></p></main><script>var s = 300; setInterval(function () { s--; document.getElementById("hold").textContent = String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0"); }, 1000);</script>`,
+    ),
   };
 }
 

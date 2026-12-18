@@ -130,6 +130,7 @@ export const TRAPS: Trap[] = [
   { page: "/3d-good", name: "A 3D view with a keyboard way and a message when WebGL is off", forbid: /^ai-tester:canvas-3d$/, severe: true },
   { page: "/gallery-3d", name: "A full-screen 3D showcase (two canvases, an app box, a side rail) has no pop-up and no covering bar", forbid: /^(ui:intrusive-popup|ui:sticky-cover|a11y:focus-obscured)$/ },
   { page: "/console-notices", name: "Harmless browser notices (vibrate blocked, a ResizeObserver loop, a deprecation) are not console errors", forbid: /^(console-error|js-error|js-exception)$/ },
+  { page: "/seat-hold", name: "A seat hold that counts down from 5:00 with each new booking is not a fake countdown", forbid: /^dark:fake-timer$/, severe: true },
   { page: "/demo/watch-studio", name: "A noindex demo page: search advice (no description, no share tags) is information, not a bug", forbid: /^(seo:(?!noindex$)|geo:|aiseo:|ai-seo:|missing-meta|missing-title|meta-description|lighthouse:seo-)/ },
 ];
 

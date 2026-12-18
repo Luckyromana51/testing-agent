@@ -677,7 +677,8 @@ export function planCases(input: PlanInput): TestCase[] {
       out.push({
         id: id("main-menu"),
         kind: "main-menu",
-        title: `Use the main menu: ${entries.map((x) => x.text).join(", ")}`,
+        // Round 12 (demo run: "Use the main menu: All demos 88, Websites 34"): a label's count is left out.
+        title: `Use the main menu: ${entries.map((x) => x.text.replace(/\s*\(?\d[\d,]*\)?$/, "") || x.text).join(", ")}`,
         why: "The menu is how visitors find their way. Each menu link should open its page, each drop-down should open, and the menu should work on a phone too.",
         url: p.url,
         steps: [

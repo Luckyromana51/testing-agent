@@ -693,6 +693,8 @@ describe("round 12: what the real demo run still showed", () => {
     assert.equal(withoutCount("1 video(s) without captions"), "Videos without captions");
     assert.equal(withoutCount("3 clickable items cannot be reached with the keyboard"), "Clickable items cannot be reached with the keyboard");
     assert.equal(withoutCount("Page has 1 broken link(s)"), "Page has 1 broken link");
+    assert.equal(withoutCount("Text is cut off when spacing is widened (1 place)"), "Text is cut off when spacing is widened");
+    assert.equal(withoutCount("Text is drawn over other text in 3 places on a phone"), "Text is drawn over other text on a phone");
     // Measured values stay.
     assert.equal(withoutCount("5.2 MB page is heavy"), "5.2 MB page is heavy");
     assert.equal(withoutCount("2 of 5 tests failed"), "2 of 5 tests failed");
@@ -705,6 +707,28 @@ describe("round 12: what the real demo run still showed", () => {
     assert.doesNotMatch(plainText(f.steps), /\)\s*:|\(\s*\)|rule\)/);
     const zoom = fixFor({ rule: "a11y:reflow-400", detail: "" });
     assert.match(zoom.steps, /^Make the layout work at 320 px wide/);
+  });
+
+  it("a seat hold that starts again with each booking is a manual check; an offer's restarting countdown stays a bug", async () => {
+    const { startKnownBugSite } = await import("../src/benchmark/site.js");
+    const { fakeTimerAgent, timerKind } = await import("../src/agents/web/dark-patterns.js");
+    assert.equal(timerKind("Screen 1 · 11:30 Doors open 30 sold · 6 admitted 37% booked RH-6871 · E8, E9 4:58 Manage screening | Cinema admin panel"), "hold");
+    assert.equal(timerKind("Your one-time code expires in 04:59 | Sign in"), "hold");
+    assert.equal(timerKind("Offer ends in 09:59 | Limited offer"), "offer");
+    assert.equal(timerKind("Flash sale: 20% off, hurry! 04:59 | Shop"), "offer");
+    assert.equal(timerKind("04:59 | Home"), "unknown");
+    const site = await startKnownBugSite();
+    try {
+      const timerPages = ["/offer", "/seat-hold"].map((p) => new URL(p, site.url).href);
+      const found = (await fakeTimerAgent.run({ browser, site: { timerPages } } as never)) as Finding[];
+      const offer = found.find((f) => f.pageUrl.endsWith("/offer"));
+      const hold = found.find((f) => f.pageUrl.endsWith("/seat-hold"));
+      assert.ok(offer && offer.severity === "high" && !offer.manual, JSON.stringify(offer));
+      assert.ok(hold && hold.manual?.kind === "review", JSON.stringify(hold));
+      assert.match(String(hold.evidence), /Seats E8, E9 held/);
+    } finally {
+      await site.close();
+    }
   });
 
   it("a host the test machine's own proxy refuses is not the site's failed request", async () => {
