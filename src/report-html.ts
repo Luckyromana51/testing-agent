@@ -333,7 +333,7 @@ export function reportHtml(run: Run, projectName: string, brand = process.env.RE
   const tasks = (tester?.tasks ?? []).filter((t) => t.status !== "skipped");
   const TASK_WORD = { passed: "✓ Passed", failed: "✗ Failed", blocked: "Could not test", skipped: "Skipped" } as const;
   // Round 8 (Lucky): the same words as the bug list: a task that needs a person says "Needs manual check".
-  const taskWord = (t: { status: keyof typeof TASK_WORD; manual?: boolean }) => (t.status === "blocked" && t.manual ? "Needs manual check" : TASK_WORD[t.status]);
+  const taskWord = (t: { status: keyof typeof TASK_WORD; manual?: boolean; toolError?: boolean }) => (t.toolError ? "Could not test (tool error)" : t.status === "blocked" && t.manual ? "Needs manual check" : TASK_WORD[t.status]);
   // Round 11 (Lucky B6: "And 8 more tasks…"): every task, one short line each (name and result);
   // what each one checked, with its pictures, is in the appendix.
   const taskRows = tasks
@@ -408,7 +408,7 @@ export function appendixHtml(run: Run, projectName: string, brand = process.env.
   const tester = (r.tools ?? []).find((t) => t.id === "ai-tester");
   const TASK_WORD = { passed: "✓ Passed", failed: "✗ Failed", blocked: "Could not test", skipped: "Skipped" } as const;
   // Round 8 (Lucky): the same words as the bug list: a task that needs a person says "Needs manual check".
-  const taskWord = (t: { status: keyof typeof TASK_WORD; manual?: boolean }) => (t.status === "blocked" && t.manual ? "Needs manual check" : TASK_WORD[t.status]);
+  const taskWord = (t: { status: keyof typeof TASK_WORD; manual?: boolean; toolError?: boolean }) => (t.toolError ? "Could not test (tool error)" : t.status === "blocked" && t.manual ? "Needs manual check" : TASK_WORD[t.status]);
   const taskRows = (tester?.tasks ?? [])
     .map((t) => {
       const pic = inline(opts.artifactsDir, t.screenshot);

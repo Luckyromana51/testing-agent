@@ -233,7 +233,8 @@ describe("round 10, 7-10: demo gallery, honest history, privacy card, text", () 
   });
 
   it("a host name keeps its small letter", () => {
-    assert.match(expectedFor("x", "surface:exposed-non-production", "demo.glvinfotechsolutions.com is open to everyone") ?? "", /^demo\./);
+    // Round 12: surface:exposed-non-production has a hand-written line now; a made-up one still keeps the host's letters.
+    assert.match(expectedFor("x", "x:host-open", "demo.glvinfotechsolutions.com is open to everyone") ?? "", /^demo\./);
   });
 
   it("files only from a library's /examples/ folder are not the site's bugs", () => {

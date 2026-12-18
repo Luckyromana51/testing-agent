@@ -1,3 +1,4 @@
+import { FIXED_KIND_JS } from "./fixed-kind.js";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { finding } from "../../runner/finding.js";
@@ -128,9 +129,12 @@ export const keyboardAgent: PageAgent = {
         if (r.width && r.height && cx >= 0 && cy >= 0 && cx < innerWidth && cy < innerHeight) {
           var top = document.elementFromPoint(cx, cy);
           if (top && top !== el && !el.contains(top) && !top.contains(el)) {
+            // Round 12: only a header or footer bar, a dialog or an overlay hides a focused item. A
+            // full-screen 3D canvas, an app's root box or a side rail is the page itself.
+            var kindOf = ${FIXED_KIND_JS};
             for (var n = top; n && n !== document.body; n = n.parentElement) {
               var pos = getComputedStyle(n).position;
-              if (pos === "fixed" || pos === "sticky") { obscuredBy = window.__glvDescribe(n); break; }
+              if (pos === "fixed" || pos === "sticky") { if (kindOf(n)) obscuredBy = window.__glvDescribe(n); break; }
             }
           }
         }

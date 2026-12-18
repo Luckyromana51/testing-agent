@@ -123,7 +123,9 @@ function CaseCard({ c, runId }: { c: CaseResult; runId: string }) {
   const [open, setOpen] = useState(c.status === "failed");
   const [big, setBig] = useState<string | null>(null);
   // Round 8 (Lucky): the same words as the bug list.
-  const label = c.status === "passed" ? "Passed" : c.status === "failed" ? "Failed" : c.status === "blocked" ? (/^Needs manual check/i.test(c.actual) ? "Needs manual check" : "Could not test") : "Skipped";
+  // Round 12 (Lucky: "a tool crash shows 'failed' on its picture"): our own program error says so, on the card and its steps.
+  const toolError = c.actual.startsWith("Could not test (tool error)");
+  const label = toolError ? "Could not test (tool error)" : c.status === "passed" ? "Passed" : c.status === "failed" ? "Failed" : c.status === "blocked" ? (/^Needs manual check/i.test(c.actual) ? "Needs manual check" : "Could not test") : "Skipped";
   return (
     <div className={`card case-card case-${c.status}`}>
       <button className="case-head" onClick={() => setOpen(!open)}>
@@ -155,10 +157,10 @@ function CaseCard({ c, runId }: { c: CaseResult; runId: string }) {
           {c.steps.length > 0 && (
             <ol className="case-steps">
               {c.steps.map((s) => (
-                <li key={s.n} className={s.ok ? "" : "bad"}>
+                <li key={s.n} className={s.ok || toolError ? "" : "bad"}>
                   <div>
                     {s.text}
-                    {s.error && <div className="small bad">{s.error}</div>}
+                    {s.error && (toolError && !s.ok ? <div className="small muted">Could not test (tool error): GLV's test stopped here with a program error. Not a bug of the site.</div> : <div className="small bad">{s.error}</div>)}
                     {s.thought && <div className="small muted">Thinking: {s.thought}</div>}
                   </div>
                   {s.screenshot && (

@@ -877,6 +877,22 @@ export function bookingOpened(c: RunData["controls"]): string | undefined {
   return undefined;
 }
 
+/** An email address, a phone number or a WhatsApp link on the page: another way to reach the business. Pure. */
+export const OTHER_CONTACT = /[\w.+-]+@[\w-]+\.[\w.]{2,}|(\+\d{1,3}[\s-]?)?(\(?\d{2,5}\)?[\s-]?){2,4}\d{3,5}\b|whatsapp|wa\.me\/|call us|tel:/i;
+
+/**
+ * Round 12 (Lucky 13: "'no internet' and 'server fails (500)' correctly detected that nothing told the
+ * visitor, but both are Low. A visitor who loses an enquiry without knowing should be Medium, or High
+ * if the form is the only way to contact"). A tool's lost file is Medium. Pure.
+ */
+export function silentLossSeverity(tc: Pick<TestCase, "title">, d: Pick<RunData, "finalText">, tool: boolean): { severity: "medium" | "high"; why: string } {
+  if (tool || !/contact|enquir|inquir|booking|book a|quote|callback|get in touch|message/i.test(tc.title)) return { severity: "medium", why: "" };
+  const phoneOrMail = OTHER_CONTACT.exec(d.finalText ?? "");
+  return phoneOrMail
+    ? { severity: "medium", why: ` The page also gives another way to reach the business ("${phoneOrMail[0].trim().slice(0, 40)}"), so this is Medium.` }
+    : { severity: "high", why: " The page gives no other way to reach the business (no email, phone or WhatsApp), so a lost enquiry is a lost customer: High." };
+}
+
 /**
  * Round 11 (Lucky C1: "Choose @next ...: Cannot read properties of undefined (reading 'find')" is
  * a crash in our code): a program error in the test itself. It is "Could not test (tool error)",
@@ -968,6 +984,8 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       return { status: "failed", actual: `The booking link was clicked, but nothing opened: the same page stayed, with no calendar, booking form or panel.`, severity: "medium" };
     }
     case "main-menu":
+      // Round 12 (Lucky 11): a menu label not seen is for a person to look at, with no High guess.
+      if (failedStep && /^Needs manual check/.test(failedStep.error ?? "")) return { status: "blocked", actual: `${failedStep.error}. Every menu link before it opened its page. Look at the picture of the open menu.`, severity: "low" };
       if (failedStep) return { status: "failed", actual: `${failedStep.text}: ${failedStep.error}` };
       return { status: "passed", actual: `Every menu link opened its page${d.steps.some((s) => /drop-down/.test(s.text)) ? ", each drop-down opened" : ""}, and the menu opened on a phone (${d.steps.filter((s) => s.text.startsWith("Check the page opened")).length} pages checked).` };
     case "upload-convert": {
@@ -1059,9 +1077,12 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       // A tool that works in the browser needs no connection: its file is ready offline too.
       if (tool && (/\b(download|ready|done|converted|merged|finished)\b/i.test(d.messages.join(" ")) || /your (new |merged |converted )?(pdf|file) is ready/i.test(d.finalText))) return { status: "passed", actual: "The tool worked with no connection (it works in your browser), and its result was ready." };
       if (/^chrome-error:/.test(d.finalUrl) || /ERR_INTERNET_DISCONNECTED|no internet|you are offline|you're offline/i.test(d.finalText)) return { status: "passed", actual: 'The browser showed its own "no internet" page, so the visitor can see it was not sent.' };
-      if (crashed) return { status: "failed", actual: `With no connection, the page broke with a JavaScript error and said nothing: ${d.pageErrors[0]}`, severity: "low" };
-      if (has(d.messages, SUCCESS) || /thank(s| you) for (contacting|your (message|enquiry|inquiry))|message (has been |was )?sent/i.test(d.finalText)) return { status: "failed", actual: "With no connection, the page still said the message was sent: the visitor thinks it went, but nothing left the browser.", severity: "medium" };
-      return { status: "failed", actual: "With no connection, nothing told the visitor the message could not be sent: they may think it went.", severity: "low" };
+      // Round 12 (Lucky 13): an enquiry lost without the visitor knowing is Medium, and High when the
+      // form is the only way to reach the business (no email, phone or WhatsApp on the page).
+      const lost = silentLossSeverity(tc, d, tool);
+      if (crashed) return { status: "failed", actual: `With no connection, the page broke with a JavaScript error and said nothing: ${d.pageErrors[0]}.${lost.why}`, severity: lost.severity };
+      if (has(d.messages, SUCCESS) || /thank(s| you) for (contacting|your (message|enquiry|inquiry))|message (has been |was )?sent/i.test(d.finalText)) return { status: "failed", actual: `With no connection, the page still said the message was sent: the visitor thinks it went, but nothing left the browser.${lost.why}`, severity: lost.severity };
+      return { status: "failed", actual: `With no connection, nothing told the visitor the message could not be sent: they may think it went.${lost.why}`, severity: lost.severity };
     }
     case "form-server-error": {
       if (failedStep) return { status: "blocked", actual: `Could not test: ${bare}` };
@@ -1069,12 +1090,13 @@ export function judge(tc: TestCase, d: RunData): Verdict {
         if (tc.id.startsWith("error500tool")) return { status: "skipped", actual: "Not applicable: the tool works in your browser. Its button was pressed, but nothing was sent to the site's server, so a server failure cannot happen here." };
         return { status: "skipped", actual: stoppedSend ? `Not checked: the form sends to another service (${d.stopped[0].replace(/ — .*$/, "")}), whose answer the test does not make up.` : "Not checked: nothing was sent to the site's server (the page works in the browser, or sends in a way the test cannot see)." };
       }
-      if (has(d.messages, SUCCESS) || /thank(s| you) for (contacting|your (message|enquiry|inquiry))|message (has been |was )?sent|converted successfully|download (is )?ready/i.test(d.finalText)) return { status: "failed", actual: "The server failed (500), but the page said it worked: the visitor thinks it went through, and it is lost.", severity: "medium" };
+      const lost = silentLossSeverity(tc, d, tc.id.startsWith("error500tool"));
+      if (has(d.messages, SUCCESS) || /thank(s| you) for (contacting|your (message|enquiry|inquiry))|message (has been |was )?sent|converted successfully|download (is )?ready/i.test(d.finalText)) return { status: "failed", actual: `The server failed (500), but the page said it worked: the visitor thinks it went through, and it is lost.${lost.why}`, severity: lost.severity };
       const told = d.messages.find((m) => REFUSE.test(m) || /went wrong|server|try again|problem|unavailable|sorry/i.test(m));
       if (told) return { status: "passed", actual: `The page said something went wrong: "${told.slice(0, 160)}".` };
       if (/500|internal server error|something went wrong|try again later/i.test(d.finalText.slice(0, 1500))) return { status: "passed", actual: "The page showed the server's error, so the visitor can see it did not work." };
-      if (crashed) return { status: "failed", actual: `The server failed (500), and the page broke with a JavaScript error instead of a message: ${d.pageErrors[0]}`, severity: "low" };
-      return { status: "failed", actual: "The server failed (500), and nothing told the visitor: the page looks as if it is still working.", severity: "low" };
+      if (crashed) return { status: "failed", actual: `The server failed (500), and the page broke with a JavaScript error instead of a message: ${d.pageErrors[0]}.${lost.why}`, severity: lost.severity };
+      return { status: "failed", actual: `The server failed (500), and nothing told the visitor: the page looks as if it is still working.${lost.why}`, severity: lost.severity };
     }
     case "slow-server": {
       // Round 8 (Lucky: "test timeouts"): the server answers late. The page should show it is working, then give the file.
@@ -1211,8 +1233,10 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       // Lucky: "If a request was sent, the form did not refuse it. Show Needs manual check, and add a
       // note: no validation message appeared before sending." Test mode stopped the send, so the
       // site's server never answered: it may still check the details itself.
+      // Round 12 (Lucky 12: "The form sent the details. That already proves nothing stopped the value
+      // before sending"): a Low bug, "no check before sending". The server may still refuse it.
       if (stoppedSend)
-        return { status: "blocked", actual: `Needs manual check: blocked by test mode. The form sent the details (the test stopped the request in the browser: ${sentList[0].replace(/ — .*$/, "")}), so the site's server never answered. Note: no validation message appeared before sending.${d.messages.some((m) => NETWORK_NOISE.test(m)) ? ` The page then said "${d.messages.find((m) => NETWORK_NOISE.test(m))}", which is the browser's own message for the stopped request, not the form's.` : ""} Check by hand that the server refuses it, or run on a test copy with "Send forms" on.` };
+        return { status: "failed", severity: "low", actual: `No check before sending: the form sent the details with the wrong value in them (the test stopped the request in the browser: ${sentList[0].replace(/ — .*$/, "")}), and no message appeared before sending. The site's server may still refuse it; run on a test copy with "Send forms" on to see its answer.${d.messages.some((m) => NETWORK_NOISE.test(m)) ? ` The page then said "${d.messages.find((m) => NETWORK_NOISE.test(m))}", which is the browser's own message for the stopped request, not the form's.` : ""}` };
       // Round 10: the form neither refused it nor sent it: nothing to go on (rule 12: never a bug).
       if (d.form?.found || tc.field?.length) return { status: "blocked", actual: `Needs manual check: after pressing Send, the form showed no message${tc.field?.length && !tc.field.includes("*") ? ` at the field under test (${tc.field.join(", ")})` : ""} and sent nothing the test could see. Check by hand that it asks for a correct value.` };
       return { status: "failed", actual: "Nothing showed what was wrong.", severity: "low" };

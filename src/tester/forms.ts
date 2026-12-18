@@ -695,8 +695,44 @@ const FOCUS_JS = `(function () {
   var form = document.querySelector("[data-glv-form]");
   var dlg = a.closest("[role=dialog], [role=alertdialog], [aria-modal=true], dialog");
   var trapped = dlg && !(form && dlg.contains(form)) ? (dlg.innerText || dlg.getAttribute("aria-label") || "pop-up").replace(/\\s+/g, " ").trim().slice(0, 60) : "";
-  return { f: a.getAttribute("data-glv-f"), send: a.hasAttribute("data-glv-kb-send"), seen: seen, trapped: trapped };
+  // Round 12 (Lucky 12): a custom dropdown's button ("Not sure ▾") in the form.
+  var combo = "";
+  if (!a.hasAttribute("data-glv-f") && form && form.contains(a) && a.matches("[role=combobox], [aria-haspopup=listbox], [aria-haspopup=true], [aria-haspopup=menu]") && a.tagName !== "INPUT" && a.tagName !== "SELECT") {
+    var prev = document.querySelector("[data-glv-kb-combo]");
+    if (prev) prev.removeAttribute("data-glv-kb-combo");
+    a.setAttribute("data-glv-kb-combo", "1");
+    combo = (a.getAttribute("aria-label") || a.innerText || a.getAttribute("title") || "dropdown").replace(/\\s+/g, " ").trim().slice(0, 50);
+  }
+  return { f: a.getAttribute("data-glv-f"), send: a.hasAttribute("data-glv-kb-send"), seen: seen, trapped: trapped, combo: combo };
 })()`;
+
+/**
+ * Round 12 (Lucky 12: "The keyboard-only task could not drive the custom 'Not sure' dropdown. Open
+ * the list and choose an option"): with the dropdown's button focused, opens its list with the arrow
+ * key (then Enter or Space, unless the button would send the form), moves to the next option and
+ * picks it with Enter. True when what the button shows changed.
+ */
+async function keyboardPick(page: Page): Promise<boolean> {
+  const btn = page.locator("[data-glv-kb-combo]").first();
+  const shown = async () => ((await btn.innerText({ timeout: 1000 }).catch(() => "")) || (await btn.getAttribute("aria-label").catch(() => "")) || "").trim();
+  const before = await shown();
+  const sends = (await btn.evaluate((el) => el.tagName === "BUTTON" && !el.getAttribute("type")).catch(() => true)) as boolean;
+  const listOpen = async () => (await page.locator("[role=option]:not([aria-disabled=true]), [role=menuitem], [role=menuitemradio]").filter({ visible: true }).count().catch(() => 0)) > 0;
+  for (const key of sends ? ["ArrowDown", "Alt+ArrowDown"] : ["ArrowDown", "Enter", "Space"]) {
+    await page.keyboard.press(key);
+    await page.waitForTimeout(300);
+    if (await listOpen()) break;
+  }
+  if (!(await listOpen())) return false;
+  // The focused (or first) option is often the placeholder: move one down, then pick it.
+  await page.keyboard.press("ArrowDown");
+  await page.waitForTimeout(150);
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(300);
+  if (await listOpen()) await page.keyboard.press("Escape").catch(() => {});
+  const after = await shown();
+  return Boolean(after) && after !== before;
+}
 
 /**
  * Closes a pop-up that covers the page and holds none of `keep`: Escape first, as a keyboard user
@@ -774,7 +810,7 @@ export async function keyboardForm(page: Page, scope: string | undefined, email:
   let presses = 0;
   for (; presses < maxPresses; presses++) {
     await page.keyboard.press("Tab");
-    const at = (await page.evaluate(FOCUS_JS).catch(() => null)) as { f: string | null; send: boolean; seen: boolean; trapped: string } | null;
+    const at = (await page.evaluate(FOCUS_JS).catch(() => null)) as { f: string | null; send: boolean; seen: boolean; trapped: string; combo: string } | null;
     if (!at) continue;
     if (at.send) {
       send = true;
@@ -786,6 +822,13 @@ export async function keyboardForm(page: Page, scope: string | undefined, email:
       // again. That is the end of the page, not a trap: a trap keeps the keyboard from the form.
       if (at.trapped && !reached.size) throw new Error(`Could not test: the keyboard stays inside a pop-up ("${at.trapped}") and never reaches the form`);
       break;
+    }
+    if (at.f === null && at.combo) {
+      if (reached.has(`combo:${at.combo}`)) continue;
+      reached.add(`combo:${at.combo}`);
+      order.push(at.combo);
+      if (!(await keyboardPick(page))) untyped.push(`${at.combo} (a custom dropdown: the arrow keys, Enter and Space did not open it and choose an option)`);
+      continue;
     }
     const f = at.f === null ? undefined : byIndex.get(Number(at.f));
     if (!f || reached.has(groupOf(f))) continue;

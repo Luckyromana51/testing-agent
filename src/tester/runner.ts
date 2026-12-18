@@ -1183,10 +1183,21 @@ export async function waitStill(page: Page, maxMs = 2500): Promise<void> {
  * any copy a person can see (drawer, overlay, the menu itself), ignoring case, and in the page's
  * accessibility tree. Throws "Needs manual check" when it is not seen.
  */
+/**
+ * Round 12 (Lucky 11: "'All demos 85' was not seen": the counts in menu labels change from day to
+ * day): a menu label is matched by its words, ignoring numbers and count badges ("All demos 86",
+ * "All demos (85)"). Pure, for tests.
+ */
+export function menuLabelPattern(text: string): RegExp {
+  const words = text.replace(/\(?\b\d[\d,.]*\+?\)?/g, " ").replace(/[^\p{L}\p{N}&'’ -]+/gu, " ").trim().split(/\s+/).filter(Boolean);
+  const use = words.length ? words : text.trim().split(/\s+/);
+  const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(use.map(esc).join("[\\s\\d()·•|,+-]*"), "iu");
+}
+
 export async function menuHas(page: Page, text: string): Promise<void> {
   await waitStill(page);
-  const words = text.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
-  const re = new RegExp(words, "i");
+  const re = menuLabelPattern(text);
   const seen = async () => {
     for (const l of [page.getByRole("link", { name: re }), page.getByRole("menuitem", { name: re }), page.getByRole("button", { name: re }), page.getByText(re)]) {
       if ((await l.filter({ visible: true }).count().catch(() => 0)) > 0) return true;
@@ -1198,7 +1209,7 @@ export async function menuHas(page: Page, text: string): Promise<void> {
   // A slow menu: one more look after a moment.
   await page.waitForTimeout(1200);
   if (await seen()) return;
-  throw new Error(`Needs manual check: the menu opened, but "${text}" was not seen in it`);
+  throw new Error(`Needs manual check: the menu opened, but "${text.replace(/\s*\(?\b\d[\d,.]*\+?\)?\s*$/, "")}" was not seen in it`);
 }
 
 export type FieldKind = "name" | "email" | "message" | "phone" | "subject";

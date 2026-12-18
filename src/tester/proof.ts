@@ -213,6 +213,7 @@ export function proofOf(report: TesterReport): { types: TypeProof[]; tasks: Tool
     kind: c.kind,
     status: c.status,
     ...(c.status === "blocked" && /^Needs manual check/i.test(c.actual) ? { manual: true } : {}),
+    ...(c.actual.startsWith(TOOL_ERROR_TEXT) ? { toolError: true } : {}),
     steps: c.steps.length,
     checked: c.actual,
     ...((): { screenshot?: string } => {

@@ -7,6 +7,7 @@ import { classifyReason } from "./outcomes.js";
 import { priorityOf } from "./priority.js";
 import type { Category, Finding, Issue, PageResult, Run, Severity } from "./types.js";
 import { isRawTool, plainLines, plainText } from "./plain.js";
+import { shouldBeOf } from "./should-be.js";
 export { isRawTool, plainLines, plainText };
 
 /*
@@ -89,7 +90,8 @@ const EXPECTED: [RegExp, string][] = [
   [/^doc:/, "The document is accessible: real text, tagged, with a title, a language and alt text on pictures."],
   [/^perf:ttfb$/, "The server starts answering within 0.8 s."],
   [/^perf:cls$/, "Nothing on the page jumps while it loads (CLS under 0.1)."],
-  [/^heavy-page$/, "The page downloads less than 3 MB."],
+  [/^family:page-weight$|^heavy-page$/, "Each page downloads less than 3 MB."],
+  [/^carbon:heavy-page$/, "Each page view produces less than 2 g of CO2 (the page downloads less than about 5 MB)."],
   [/^perf:dom-size$/, "The page has fewer than 3,000 elements."],
   [/^slow-page$/, "The page finishes loading within 10 s."],
   [/^family:slow-load$/, "Pages show their main content within 2.5 s and answer within 0.8 s."],
@@ -184,6 +186,10 @@ export function readsWrong(expected: string, title: string): boolean {
   if (/(^|\s)[a-z][A-Z]{2,}/.test(expected)) return true;
   if (/^No .*\b(missing|absent)\.?$/i.test(expected)) return true;
   if (/^No (sub|cross|font|no)\b/.test(expected)) return true;
+  // Round 12 (Lucky 17): "requests does not be refused", "Main content area is marked is in place",
+  // "is not installed but sends no page view", "does not go to the home page, not your profile",
+  // "anyone cannot open", "no longer does not get", "does not set no minimum".
+  if (/\b(does|do) not be\b|\b(is|are) \w+ (is|are) in place\b|\bno longer (does|do|is|are) not\b|\b(does|do|is|are) not\b[^.]*\bbut\b|\b(does|do) not\b[^.]*, not\b|\banyone cannot\b|\bnot \w+ no\b/i.test(expected)) return true;
   return false;
 }
 
@@ -226,7 +232,7 @@ function positive(title: string): string | undefined {
   for (const [re, make] of early) {
     const m = re.exec(t);
     if (m) {
-      const out = make(m).replace(/\s{2,}/g, " ").replace(/\s+([,.])/g, "$1").trim();
+      const out = make(m).replace(/\s{2,}/g, " ").replace(/\s+([,.])(?=\s|$)/g, "$1").trim();
       if (out) return `${cap(out)}${/[.!?]$/.test(out) ? "" : "."}`;
     }
   }
@@ -265,7 +271,7 @@ function positive(title: string): string | undefined {
   for (const [re, make] of rules) {
     const m = re.exec(t);
     if (m) {
-      const out = make(m).replace(/\s{2,}/g, " ").replace(/\s+([,.])/g, "$1").trim();
+      const out = make(m).replace(/\s{2,}/g, " ").replace(/\s+([,.])(?=\s|$)/g, "$1").trim();
       if (!out) continue;
       return `${cap(out)}${/[.!?]$/.test(out) ? "" : "."}`;
     }
@@ -280,7 +286,7 @@ function shouldOf(detail: string): string | undefined {
 }
 
 export function expectedFor(key: string, rule: string, title = "", detail = ""): string | undefined {
-  const hand = EXPECTED.find(([re]) => re.test(key) || re.test(rule))?.[1];
+  const hand = EXPECTED.find(([re]) => re.test(key) || re.test(rule))?.[1] ?? shouldBeOf(rule);
   if (hand) return hand;
   const made = title ? positive(title) : undefined;
   if (made && !readsWrong(made, title)) return made;
@@ -297,6 +303,7 @@ const FAMILY_FIX: Record<string, string> = {
   "family:csp": "Send one Content-Security-Policy header from the web server or CDN: start with Content-Security-Policy-Report-Only, list the scripts and styles the site really uses, remove 'unsafe-inline' and 'unsafe-eval', then switch it to enforcing.",
   "family:weak-tls": "Set the web server or CDN to Mozilla's \"intermediate\" TLS profile (ssl-config.mozilla.org): TLS 1.2 and 1.3 only, forward-secret AEAD ciphers, no CBC, session tickets rotated or off. This one change fixes all the HTTPS lines found.",
   "family:slow-load": "Start with the largest element in the first screen (usually the hero image): serve it as WebP or AVIF at the size it is shown, preload it and do not lazy-load it. Turn on full-page caching (LiteSpeed Cache on Hostinger) and put the site behind a CDN (Cloudflare's free plan or Hostinger's CDN), then defer or remove scripts that keep the browser busy (Total Blocking Time). Re-test: each line below should pass.",
+  "family:page-weight": "Make the pages lighter: serve pictures as WebP or AVIF at the size they are shown, lazy-load pictures and videos below the first screen, load 3D models and videos only when the visitor opens them, and remove unused scripts and fonts. Re-test: each page should download less than 3 MB.",
   "family:email-dns": "Work through the lines below in the domain's DNS (Hostinger: Domains > DNS / Nameservers; Cloudflare: DNS): move DMARC from p=none to p=quarantine and then p=reject once reports show only your real senders, switch MTA-STS to mode: enforce, turn on DNSSEC and add the DS record at the registrar, and add a CAA record naming your certificate authority (for example 0 issue \"letsencrypt.org\").",
 };
 
@@ -312,6 +319,8 @@ const PARTS: [RegExp, string, string][] = [
   [/^lighthouse:perf-bootup-time$/, "JavaScript run time (simulated phone)", "under 2 s"],
   [/^lighthouse:perf-render-blocking/, "Files that block the first paint", "none"],
   [/^heavy-page$/, "Page weight", "under 3 MB"],
+  [/^lighthouse:perf-total-byte-weight$/, "Page weight (Lighthouse)", "under 3 MB"],
+  [/^carbon:heavy-page$/, "CO2 per view", "under 2 g"],
   [/^perf:dom-size$/, "Elements on the page", "under 3,000"],
   [/^perf:no-cdn$/, "CDN", "files served from a CDN"],
   [/^perf:no-http2$/, "HTTP/2", "on"],
@@ -362,6 +371,23 @@ const toNum = (s: string) => Number(s.replace(/,/g, ""));
 const fmt = (n: number, unit: string) => `${unit === "s" || unit === "MB" ? n.toFixed(1) : Math.round(n).toLocaleString("en-IN")} ${unit}`;
 const secs = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+
+/**
+ * Round 12 (Lucky 9: "merge into one bug with the range and the page list"): when one bug has a
+ * different number on each page (2.90 g, 3.76 g, 3.61 g), the range of the numbers in the evidence.
+ */
+const EVIDENCE_NUM = /(\d[\d,]*(?:\.\d+)?)\s?(g|kg|ms|s|KB|MB|GB|px|fps|%)(?![\w])/;
+export function rangeOf(items: Pick<Finding, "evidence" | "pageUrl">[]): string | undefined {
+  const vals = items.map((f) => EVIDENCE_NUM.exec(f.evidence ?? "")).filter((m): m is RegExpExecArray => Boolean(m));
+  if (vals.length < 2) return undefined;
+  const unit = vals[0][2];
+  const same = vals.filter((m) => m[2] === unit);
+  if (same.length < 2) return undefined;
+  const nums = same.map((m) => ({ n: toNum(m[1]), text: m[1] })).sort((a, b) => a.n - b.n);
+  if (nums[0].n === nums[nums.length - 1].n) return undefined;
+  const pages = new Set(items.map((f) => f.pageUrl)).size;
+  return `From ${nums[0].text} ${unit} to ${nums[nums.length - 1].text} ${unit} on ${pages} page${pages === 1 ? "" : "s"}.`;
+}
 
 /** "typical 4.0 s, worst 14.7 s" when the same bug has different numbers on different pages. */
 function spread(items: Finding[]): { typical: string; worst: string } | null {
@@ -631,6 +657,27 @@ function partsOf(g: IssueGroup): BugPart[] {
   return unique.length < 2 ? [] : unique;
 }
 
+const RANK: Exclude<Severity, "info">[] = ["low", "medium", "high", "critical"];
+
+/**
+ * Round 12 (Lucky 6: "LCP 3.0 s marked High"; "up to 2.5 s good, 2.5 to 4 s Medium, over 4 s High"):
+ * a slow-page bug's severity follows the main-content number on its card (the median of the runs one
+ * page at a time), and the other speed parts (simulated-phone Lighthouse lines, server answer, page
+ * weight) never make it more than Medium. Other bugs keep their group's severity. Pure, for tests.
+ */
+export function speedBugSeverity(g: Pick<IssueGroup, "key" | "severity" | "items">, lcp: Finding[] = g.items.filter((x) => x.rule === "perf:lcp")): Exclude<Severity, "info"> {
+  const own = (g.severity === "info" ? "low" : g.severity) as Exclude<Severity, "info">;
+  if (g.key !== "family:slow-load" && !g.items.every((x) => x.rule === "perf:lcp")) return own;
+  const alone = lcp.filter((f) => f.measure?.alone && f.measure.unit !== "cls");
+  const head: Exclude<Severity, "info"> | undefined = alone.length
+    ? ((m: number) => (m > 4000 ? "high" : m > 2500 ? "medium" : "low"))(median(alone.map((f) => f.measure!.median)))
+    : undefined;
+  const others = g.items.filter((x) => !alone.includes(x) && !(head && x.rule === "perf:lcp"));
+  const capped = others.map((x) => (x.severity === "info" ? "low" : RANK.indexOf(x.severity as Exclude<Severity, "info">) > 1 ? "medium" : x.severity) as Exclude<Severity, "info">);
+  const all = [...(head ? [head] : []), ...capped];
+  return all.length ? all.reduce((a, b) => (RANK.indexOf(b) > RANK.indexOf(a) ? b : a)) : own;
+}
+
 export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: PageResult[], change?: BugChange, age?: number): Bug {
   const rep = representative(g);
   const f: Finding = g.first;
@@ -643,6 +690,7 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
   const pic = pictureOf(g, v, pages);
   const parts = partsOf(g);
   const fam = g.key.startsWith("family:");
+  const sev = speedBugSeverity(g);
   const ch = change;
   // Speed: the median of 3 runs alone leads; numbers from the main test are marked "measured under load".
   const speedItems = g.items.filter((x) => /^(perf:(lcp|ttfb)|slow-page)$/.test(x.rule));
@@ -677,13 +725,16 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
   // A joined bug with one part (only the LCP of the speed family) reads like a single bug.
   const useSpeed = Boolean(speed) && (!fam || !parts.length);
   const foundLines = found?.split("\n").slice(0, 2).join("; ");
+  const range = !parts.length && !useSpeed ? rangeOf(g.items) : undefined;
   const measured = parts.length
     ? undefined
     : useSpeed
       ? speed!.value
-      : foundLines && /(^|[\s(:=,])\d/.test(foundLines)
-        ? foundLines
-        : NUM_UNIT.exec(rep.title)?.[0];
+      : range
+        ? range
+        : foundLines && /(^|[\s(:=,])\d/.test(foundLines)
+          ? foundLines
+          : NUM_UNIT.exec(rep.title)?.[0];
   // One "Should be" per bug: the family's or the rule's, never one per part.
   const joined = fam && parts.length > 0;
   // Round 10 (Lucky: "'Pages load slowly' has a CDN 'Should be'. Show the LCP element and the
@@ -740,8 +791,8 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
     ref: issue?.key,
     issueId: issue?.id,
     title,
-    severity: g.severity as Bug["severity"],
-    priority: priorityOf(g),
+    severity: sev,
+    priority: priorityOf({ ...g, severity: sev }),
     category: f.category,
     pages: g.pages,
     why: firstSentence(fam ? plainText(f.detail) : split.about),

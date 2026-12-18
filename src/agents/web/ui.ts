@@ -1,3 +1,4 @@
+import { FIXED_KIND_JS } from "./fixed-kind.js";
 import { PREVIEW_SELECTOR } from "./preview.js";
 import { finding } from "../../runner/finding.js";
 import { WEB_PRODUCTS } from "../../products.js";
@@ -248,6 +249,7 @@ export const cutTextAgent: PageAgent = {
  */
 const COVER_JS = `(function () {
   var describe = ${DESCRIBE_JS};
+  var fixedKind = ${FIXED_KIND_JS};
   var vw = innerWidth, vh = innerHeight;
   var bars = [], popups = [];
   var spans = [];
@@ -269,14 +271,15 @@ const COVER_JS = `(function () {
     if (bottom - top < 10 || right - left < 0.6 * vw) continue;
     var hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
     if (!hit || (hit !== el && !el.contains(hit))) continue;
+    // Round 12: a full-screen 3D canvas, an app's root box or a side rail is the page, not a cover.
+    var kind = fixedKind(el);
+    if (!kind) continue;
     var text = (el.innerText || "").toLowerCase();
-    var dialog = el.matches("dialog, [role=dialog], [role=alertdialog], [aria-modal=true]") || !!el.querySelector("[role=dialog], [aria-modal=true]");
     var legal = /cookie|consent|gdpr|privacy|age verification|are you (over )?18|kuki/.test(text);
-    if (bottom - top > 0.5 * vh) {
-      if (!legal) popups.push(describe(el) + " covers " + Math.round(100 * (bottom - top) / vh) + "% of the screen");
+    if (kind !== "bar") {
+      if (bottom - top > 0.5 * vh && !legal) popups.push(describe(el) + " covers " + Math.round(100 * (bottom - top) / vh) + "% of the screen");
       continue;
     }
-    if (dialog) continue;
     spans.push([top, bottom]);
     bars.push(describe(el) + ": " + Math.round(bottom - top) + " px");
   }

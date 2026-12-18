@@ -305,9 +305,21 @@ export async function recheckSpeed(
       }
     }
   }
+  // Round 12 (Lucky 6: "LCP 3.0 s was High on 15 pages"): a page not measured alone takes the level
+  // of the clean number of its page type (the number the card shows), not the number taken under load.
+  const cleanOf = new Map<string, number>();
+  for (const [url, values] of alone)
+    for (const [rule, r] of Object.entries(RECHECK)) {
+      const v = values[r.key];
+      if (v.length < 2) continue;
+      const k = `${rule}|${templateOf(url)}`;
+      cleanOf.set(k, Math.max(cleanOf.get(k) ?? 0, median(v)));
+    }
   for (const f of timing) {
     if (f.measure?.alone || drop.has(f)) continue;
     const t = templateOf(f.pageUrl);
+    const clean = cleanOf.get(`${f.rule}|${t}`);
+    if (clean !== undefined && f.rule !== "perf:cls" && speedSeverity(f.rule, clean) !== "info") f.severity = speedSeverity(f.rule, clean);
     // A page of the same kind was fast when measured alone, and none was slow: the slow number was the test's own load.
     if (fastTemplate.get(f.rule)?.has(t) && !slowTemplate.get(f.rule)?.has(t)) {
       drop.add(f);
@@ -448,8 +460,10 @@ export async function speedFindings(page: Page, url: string, result: PageResult,
   if (m.weight > 3_000_000) {
     add(
       "heavy-page",
-      m.weight > 6_000_000 ? "high" : "medium",
-      `Page downloads ${(m.weight / 1_000_000).toFixed(1)} MB`,
+      // Round 12 (Lucky 6: "page weight is its own bug"): no number in the title, so every heavy page
+      // joins one bug; the size is in the evidence, and the card shows the range and the pages.
+      m.weight > 10_000_000 ? "high" : "medium",
+      "Page is heavy to download",
       "Heavy pages are slow on mobile data. Compress images (WebP or AVIF), lazy-load videos, and remove unused scripts.",
     );
     out[out.length - 1].evidence = `Downloaded while loading: ${(m.weight / 1_000_000).toFixed(1)} MB in ${signals?.responses.length ?? "?"} files${heaviest(signals)}`;

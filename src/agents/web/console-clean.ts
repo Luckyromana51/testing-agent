@@ -5,7 +5,7 @@ import { finding } from "../../runner/finding.js";
 import { WEB_PRODUCTS } from "../../products.js";
 import type { Finding } from "../../types.js";
 import type { PageSignals, SiteAgent } from "../types.js";
-import { cspFindings, cspParts } from "./signals.js";
+import { cspFindings, cspParts, HARMLESS_CONSOLE } from "./signals.js";
 
 /*
  * Round 9 (Lucky: "Console and CSP errors are not reported. Chrome shows 5 errors and 3 issues on the
@@ -353,7 +353,11 @@ export const cleanConsoleAgent: SiteAgent = {
       };
       const errSeen = new Map<string, { m: Msg; url: string }>();
       for (const l of logs) for (const m of [...l.errors, ...l.crashes.map((t) => ({ text: t, source: "" }))]) if (!firstKeys.has(messageKey(m.text)) && !errSeen.has(messageKey(m.text))) errSeen.set(messageKey(m.text), { m, url: l.url });
-      const rest = [...errSeen.entries()];
+      // Round 12 (Lucky 8): browser notices that block nothing (vibrate before a tap, ResizeObserver
+      // loops, deprecations) are information, not console errors.
+      const all = [...errSeen.entries()];
+      const notices = all.filter(([, x]) => HARMLESS_CONSOLE.test(x.m.text));
+      const rest = all.filter((e) => !notices.includes(e));
       const add = (rule: string, severity: Finding["severity"], list: [string, { m: Msg; url: string }][], title: string, detail: string) => {
         if (!list.length) return;
         const at = list[0][1].url;
@@ -367,6 +371,7 @@ export const cleanConsoleAgent: SiteAgent = {
         });
       };
       add("console-error", "medium", rest.filter(([, x]) => !third(x.m)), accepted ? "console error(s) after accepting cookies" : "console error(s) on a clean load", `These errors appear ${when}. Visitors get them too, so a tag or feature is broken.`);
+      add("console-notice", "info", notices, "harmless browser notice(s) in the console", `The browser logged these ${when}, but they block nothing (a call refused until the visitor taps, a layout observer that skipped a frame, a feature that changes in a later browser version). Information only.`);
       add("console-error-third-party", "low", rest.filter(([, x]) => third(x.m)), accepted ? "console error(s) from third-party scripts after accepting cookies" : "console error(s) from third-party scripts", `These come from code loaded from other sites (tags, ads, chat) ${when}. They rarely break your page but are worth a look.`);
       // Requests that failed (not the test machine's own network): the site's own are the ones it can fix.
       const failedOwn = [...new Set(logs.flatMap((l) => l.failed.filter((x) => x.includes(origin)).map((x) => `${x}${l.url !== startUrl ? ` (on ${short(l.url)})` : ""}`)))];

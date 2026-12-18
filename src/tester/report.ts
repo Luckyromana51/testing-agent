@@ -69,7 +69,7 @@ function caseFinding(c: CaseResult): Finding {
       pageUrl: c.url,
       evidence: evidence || undefined,
     }),
-    steps: c.steps.map((s) => `${s.text}${s.ok ? "" : ` (failed: ${s.error})`}`),
+    steps: c.steps.map((s) => `${s.text}${s.ok ? "" : c.actual.startsWith(TOOL_ERROR_TEXT) ? ` (${TOOL_ERROR_TEXT})` : ` (failed: ${s.error})`}`),
     expected: c.expected,
     actual: c.actual,
     ...((bad ?? last)?.screenshot ? { screenshot: (bad ?? last)?.screenshot } : {}),
@@ -171,7 +171,7 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 /** The AI tester's own page: every case, its steps with pictures, and the output files. */
 export function testerHtml(r: TesterReport): string {
   const count = (s: string) => r.cases.filter((c) => c.status === s).length;
-  const badge = (s: string, actual = "") => `<span class="b ${s}">${s === "passed" ? "Passed" : s === "failed" ? "Failed" : s === "blocked" ? (/^Needs manual check/i.test(actual) ? "Needs manual check" : "Could not test") : /^Not applicable/i.test(actual) ? "Not applicable" : "Skipped"}</span>`;
+  const badge = (s: string, actual = "") => `<span class="b ${s}">${actual.startsWith(TOOL_ERROR_TEXT) ? TOOL_ERROR_TEXT : s === "passed" ? "Passed" : s === "failed" ? "Failed" : s === "blocked" ? (/^Needs manual check/i.test(actual) ? "Needs manual check" : "Could not test") : /^Not applicable/i.test(actual) ? "Not applicable" : "Skipped"}</span>`;
   const cases = r.cases
     .map(
       (c) => `<details class="case ${c.status}"${c.status === "failed" ? " open" : ""}>
@@ -179,7 +179,7 @@ export function testerHtml(r: TesterReport): string {
 <p class="m">${esc(c.why)}</p>
 <p><b>Expected:</b> ${esc(c.expected)}<br><b>Actual:</b> ${esc(c.actual)}</p>
 <p class="m">Page: <a href="${esc(c.url)}" target="_blank" rel="noreferrer">${esc(c.url)}</a></p>
-${c.steps.length ? `<ol class="steps">${c.steps.map((s) => `<li class="${s.ok ? "" : "bad"}">${esc(s.text)}${s.thought ? `<div class="m">Thinking: ${esc(s.thought)}</div>` : ""}${s.error ? `<div class="err">${esc(s.error)}</div>` : ""}${s.screenshot ? `<a href="${s.screenshot}" target="_blank"><img loading="lazy" src="${s.screenshot}" alt="After step ${s.n}"></a>` : ""}</li>`).join("")}</ol>` : ""}
+${c.steps.length ? `<ol class="steps">${c.steps.map((s) => `<li class="${s.ok ? "" : c.actual.startsWith(TOOL_ERROR_TEXT) ? "tool" : "bad"}">${esc(s.text)}${s.thought ? `<div class="m">Thinking: ${esc(s.thought)}</div>` : ""}${s.error ? (c.actual.startsWith(TOOL_ERROR_TEXT) && !s.ok ? `<div class="m">${TOOL_ERROR_TEXT}: GLV's test stopped here with a program error (${esc(s.error.slice(0, 160))}). Not a bug of the site.</div>` : `<div class="err">${esc(s.error)}</div>`) : ""}${s.screenshot ? `<a href="${s.screenshot}" target="_blank"><img loading="lazy" src="${s.screenshot}" alt="After step ${s.n}"></a>` : ""}</li>`).join("")}</ol>` : ""}
 ${c.outputs.map((o) => `<div class="out"><b>Output:</b> <a href="${o.file}" download>${esc(o.name)}</a> (${o.type.toUpperCase()}${o.pages ? `, ${o.pages} page(s)` : ""}${o.pageSizes ? `, ${esc(o.pageSizes.join(", "))}` : ""})<ul>${o.checks.map((k) => `<li class="${k.ok ? "ok" : "bad"}">${k.ok ? "✓" : "✗"} ${esc(k.text)}</li>`).join("")}</ul>${(o.previews ?? []).map((p) => `<img class="pv" src="${p}" alt="Output page">`).join("")}</div>`).join("")}
 ${c.status === "failed" || c.status === "blocked" ? `<ul class="ev">${caseEvidence(c).map((l) => `<li>${esc(l)}</li>`).join("")}</ul>` : `${c.consoleErrors.length ? `<p class="err">Browser errors: ${esc(c.consoleErrors.slice(0, 5).join(" | "))}</p>` : ""}
 ${c.failedRequests.length ? `<p class="err">Failed calls: ${esc(c.failedRequests.slice(0, 5).join(" | "))}</p>` : ""}`}

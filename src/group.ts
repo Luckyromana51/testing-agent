@@ -3,7 +3,9 @@ import type { Finding, Severity } from "./types.js";
 export const SEVERITY_ORDER: Severity[] = ["critical", "high", "medium", "low", "info"];
 
 /** Numbers with their unit ("6.7 s", "20,480 ms", "25 KiB", "0.18"), which change from run to run. */
-const MEASURE = /\d[\d,]*(\.\d+)?\s*(ms|s|kib|kb|mib|mb|gb|%)?(?![a-z])/gi;
+// Round 12 (Lucky 9: "2.90g / 3.76g / 3.61g CO2 per view gave separate bugs"): a number glued to a
+// unit the list did not know ("2.90g") was cut at its last digit, so each value made its own bug.
+const MEASURE = /\d[\d,]*(\.\d+)?\s*(ms|s|kib|kb|mib|mb|gb|g|kg|px|fps|%)?(?![a-z\d])/gi;
 const BE = /\b(is|are|was|were)\b/g;
 
 /** "places" -> "place", "boxes" -> "box", "items are" -> "item": one problem counted 1 or 8 times reads the same. */
@@ -37,8 +39,11 @@ export const FAMILIES: { key: string; title: string; rules: RegExp; titles?: Reg
     key: "slow-load",
     title: "Pages load slowly",
     // Round 7 (Lucky): "unused JavaScript", "unused CSS" and "Modern HTTP" are causes of the same slow load.
-    rules: /^(perf:(lcp|ttfb|fcp|no-cdn|no-http2|dom-size)|slow-page|heavy-page|lighthouse:perf-(lcp|tbt|fcp|si|mainthread-work-breakdown|bootup-time|server-response-time|render-blocking-resources|render-blocking-insight|unused-javascript|unused-css-rules|uses-http2|modern-http-insight|legacy-javascript|legacy-javascript-insight))$/,
+    // Round 12 (Lucky 6: "report page weight as its own bug"): page weight is no longer a part of it.
+    rules: /^(perf:(lcp|ttfb|fcp|no-cdn|no-http2|dom-size)|slow-page|lighthouse:perf-(lcp|tbt|fcp|si|mainthread-work-breakdown|bootup-time|server-response-time|render-blocking-resources|render-blocking-insight|unused-javascript|unused-css-rules|uses-http2|modern-http-insight|legacy-javascript|legacy-javascript-insight))$/,
   },
+  // Round 12 (Lucky 6 and 9): page weight is its own bug; the carbon estimate comes from the same weight.
+  { key: "page-weight", title: "Pages are heavy to download", rules: /^(heavy-page|carbon:heavy-page|lighthouse:perf-total-byte-weight)$/ },
   { key: "email-dns", title: "Email and DNS hardening", rules: /^(dns:.+|testssl:DNS_CAArecord)$/, titles: /\bCAA\b|\bDMARC\b|\bMTA-STS\b|\bDNSSEC\b/, anyRule: true },
   { key: "csp", title: "The Content-Security-Policy is missing or weak", rules: /^(sec:csp-weak|header:content-security-policy|missing-header:content-security-policy|sec:no-csp|lighthouse:csp-xss)$/, titles: /content.security.policy|\bCSP\b(?!.*violation)/i, anyRule: true },
   { key: "weak-tls", title: "The HTTPS settings still allow old or weak encryption", rules: /^testssl:(cipherlist_|cipher_|FS|BREACH|LUCKY13|SWEET32|BEAST|ROBOT|POODLE|FREAK|LOGJAM|DROWN|RC4|CRIME|TLS_session_ticket|session_ticket|SSLv|TLS1$|TLS1_1|secure_client_renego|renegotiation)/ },

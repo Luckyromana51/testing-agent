@@ -50,10 +50,12 @@ export const carbonAgent: PageAgent = {
         category: "performance",
         rule: "carbon:heavy-page",
         severity: "low",
-        title: `This page emits about ${grams.toFixed(2)}g CO2 per view`,
-        detail: `The page downloads about ${(bytes / 1_000_000).toFixed(1)}MB, roughly ${grams.toFixed(2)}g CO2 per visit (Sustainable Web Design model). Lighter pages are cheaper, faster and greener: compress and lazy-load images, serve modern formats (AVIF/WebP), remove unused JavaScript, and cache at a CDN.`,
+        // Round 12 (Lucky 9): no number in the title, so every heavy page joins one bug; the grams are
+        // in the evidence, and the card shows their range and the list of pages.
+        title: "Heavy page: high carbon footprint per view",
+        detail: `The page downloads about ${(bytes / 1_000_000).toFixed(1)} MB, roughly ${grams.toFixed(2)} g CO2 per visit (Sustainable Web Design model). Lighter pages are cheaper, faster and greener: compress and lazy-load images, serve modern formats (AVIF/WebP), remove unused JavaScript, and cache at a CDN.`,
         pageUrl: ctx.url,
-        evidence: `Transfer weight: ${(bytes / 1_000_000).toFixed(2)}MB`,
+        evidence: `About ${grams.toFixed(2)} g CO2 per view (transfer weight ${(bytes / 1_000_000).toFixed(2)} MB)`,
       }),
     ];
   },

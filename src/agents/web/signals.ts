@@ -15,6 +15,14 @@ const firstOf = (req: Request): string | undefined => {
   return r.url();
 };
 
+/**
+ * Round 12 (Lucky 8): console lines that are notices, not failures: the browser refused a call until
+ * the visitor taps (vibrate, audio), a ResizeObserver loop, deprecations and interventions, and a
+ * Permissions-Policy feature the browser does not know. Pure, for tests.
+ */
+export const HARMLESS_CONSOLE =
+  /Blocked call to navigator\.vibrate|navigator\.vibrate|ResizeObserver loop (limit exceeded|completed with undelivered notifications)|\[Deprecation\]|\bis deprecated\b|deprecated and will be removed|\[Intervention\]|The AudioContext was not allowed to start|play\(\) failed because the user didn't interact|Unrecognized feature: '|Error with Permissions-Policy header: (Unrecognized|Origin trial)|Third-party cookie will be blocked/i;
+
 /** Starts recording console errors, crashes and requests. Call before the page loads. */
 export function listen(page: Page): PageSignals {
   const s: PageSignals = {
@@ -138,7 +146,10 @@ export const jsErrorsAgent: PageAgent = {
     const consoleErrors = s.consoleErrors.filter((c) => !/^Failed to load resource/i.test(c.text));
     const sri = consoleErrors.filter((c) => /integrity/i.test(c.text) && /block/i.test(c.text));
     const csp = consoleErrors.filter((c) => /Content Security Policy/i.test(c.text));
-    const rest = consoleErrors.filter((c) => !sri.includes(c) && !csp.includes(c));
+    // Round 12 (Lucky 8: "'Blocked call to navigator.vibrate because user hasn't tapped' became a
+    // Medium console error"): browser notices that block nothing are information only.
+    const notices = consoleErrors.filter((c) => !sri.includes(c) && !csp.includes(c) && HARMLESS_CONSOLE.test(c.text));
+    const rest = consoleErrors.filter((c) => !sri.includes(c) && !csp.includes(c) && !notices.includes(c));
     const pageOrigin = new URL(url).origin;
     const isThirdParty = (source: string) => {
       try {
@@ -172,6 +183,14 @@ export const jsErrorsAgent: PageAgent = {
         "medium",
         "console error(s)",
         "Errors logged in the browser console often point to broken scripts or missing files.",
+      ),
+      ...group(
+        url,
+        notices.map((c) => c.text),
+        "console-notice",
+        "info",
+        "harmless browser notice(s) in the console",
+        "The browser logged these as errors, but they block nothing: a call it refused until the visitor taps (vibration, sound), a layout observer that skipped a frame, or a feature that will change in a later browser version. Information only, not a bug.",
       ),
       ...group(
         url,

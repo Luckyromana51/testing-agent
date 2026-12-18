@@ -481,10 +481,11 @@ describe("round 11 C6, C7, A15/B6: titles with a number, the console line, a sho
 
   it("titles a slow-load bug with no LCP by its first metric with a number", async () => {
     const { bugList } = await import("../src/bugs.js");
-    const bugs = bugList(run([f({ rule: "heavy-page", title: "Page downloads 3.7 MB" }), f({ rule: "perf:dom-size", severity: "low", title: "Page has 6,018 elements (very large)" })]));
+    // Round 12 (Lucky 6): page weight is its own bug now, so the example uses Total Blocking Time.
+    const bugs = bugList(run([f({ rule: "lighthouse:perf-tbt", title: "Total Blocking Time is 480 ms" }), f({ rule: "perf:dom-size", severity: "low", title: "Page has 6,018 elements (very large)" })]));
     const slow = bugs.find((b) => /^Pages load slowly/.test(b.title));
     assert.ok(slow, bugs.map((b) => b.title).join(" | "));
-    assert.match(slow!.title, /3\.7 MB \(should be under 3 MB\), and 1 more speed problem/);
+    assert.match(slow!.title, /Total Blocking Time is 480 ms \(should be under 200 ms\), and 1 more speed problem/);
   });
 
   it("says what the clean console and CSP check saw", async () => {

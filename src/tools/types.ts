@@ -226,6 +226,8 @@ export interface ToolTask {
   status: "passed" | "failed" | "blocked" | "skipped";
   /** Round 8: for a blocked task, whether the report says "Needs manual check" (rather than "Could not test"), as the bug list does. */
   manual?: boolean;
+  /** Round 12 (Lucky: "a tool crash shows 'failed' on its picture"): our own program error, shown as "Could not test (tool error)". */
+  toolError?: boolean;
   /** Steps done. */
   steps: number;
   /** What was checked, or why it could not be. */

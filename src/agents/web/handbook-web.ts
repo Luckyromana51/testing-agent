@@ -756,27 +756,61 @@ export const reliabilityAgent: SiteAgent = {
         return { status: 0, ms: Date.now() - t, error: (err as Error).message.split("\n")[0] };
       }
     };
+    // Round 12 (Lucky 10: "'Pages sometimes fail when asked for again' (High) was 1 of 10 with no
+    // answer, measured while many pages loaded"): a page that failed is asked 10 more times, one at a
+    // time and after a pause, and the bug is rated by how often it failed in all 20. One miss that
+    // never comes back is noise (information only). A speed jump must show again in a second round.
+    const noise: string[] = [];
+    let worstRate = 0;
+    const isBad = (r: { status: number }) => r.status === 0 || r.status >= 500;
     for (const p of sample) {
       if (site.signal?.aborted) break;
-      const one: { status: number; ms: number }[] = [];
+      const one: { status: number; ms: number; error?: string }[] = [];
       for (let i = 0; i < 5; i++) one.push(await get(p.url));
       const many = await Promise.all(Array.from({ length: 5 }, () => get(p.url)));
       tried += 3;
       const all = [...one, ...many];
-      const bad = all.filter((r) => r.status === 0 || r.status >= 500 || r.status === 429);
-      if (bad.length) flaky.push(`${pathOf(p.url)}: ${bad.length} of 10 failed (${[...new Set(bad.map((b) => (b.status ? `HTTP ${b.status}` : "no answer")))].join(", ")})`);
+      const bad = all.filter(isBad);
+      const limited = many.filter((r) => r.status === 429).length;
+      if (limited) noise.push(`${pathOf(p.url)}: ${limited} of 5 requests sent at the same moment were refused with HTTP 429 (the site's rate limit, not a failure)`);
+      if (bad.length) {
+        await new Promise((r) => setTimeout(r, 2000));
+        const again: { status: number; ms: number; error?: string }[] = [];
+        for (let i = 0; i < 10 && !site.signal?.aborted; i++) again.push(await get(p.url));
+        const bad2 = again.filter(isBad);
+        const total = bad.length + bad2.length;
+        const kinds = [...new Set([...bad, ...bad2].map((b) => (b.status ? `HTTP ${b.status}` : "no answer")))].join(", ");
+        const line = `${pathOf(p.url)}: ${total} of ${all.length + again.length} failed (${kinds}); ${bad.length} of 10 in the first round, ${bad2.length} of ${again.length} when asked again one at a time`;
+        if (!bad2.length && bad.length <= 1) noise.push(`${line}: treated as noise`);
+        else {
+          flaky.push(line);
+          worstRate = Math.max(worstRate, total / (all.length + again.length));
+        }
+      }
       const ms = one.filter((r) => r.status && r.status < 400).map((r) => r.ms);
       const m = median(ms);
       const worst = Math.max(...ms, 0);
-      if (ms.length >= 4 && worst > 1500 && worst > 4 * Math.max(m, 100)) unstable.push(`${pathOf(p.url)}: usually ${m} ms, once ${worst} ms`);
+      if (ms.length >= 4 && worst > 1500 && worst > 4 * Math.max(m, 100)) {
+        // Asked again alone: a jump that does not come back was the test's own load.
+        const again: number[] = [];
+        for (let i = 0; i < 5 && !site.signal?.aborted; i++) {
+          const r = await get(p.url);
+          if (r.status && r.status < 400) again.push(r.ms);
+        }
+        const m2 = median(again);
+        const worst2 = Math.max(...again, 0);
+        if (again.length >= 4 && worst2 > 1500 && worst2 > 4 * Math.max(m2, 100)) unstable.push(`${pathOf(p.url)}: usually ${m} ms, once ${worst} ms; asked again alone: usually ${m2} ms, once ${worst2} ms`);
+        else noise.push(`${pathOf(p.url)}: one answer took ${worst} ms (usually ${m} ms), but asked again alone 5 times it did not happen again: treated as noise`);
+      }
       const mm = median(many.filter((r) => r.status && r.status < 400).map((r) => r.ms));
       if (m && mm > 2000 && mm > 3 * Math.max(m, 150)) crowd.push(`${pathOf(p.url)}: ${m} ms alone, ${mm} ms with 5 at once`);
     }
     countCases(tried, flaky.length + unstable.length + crowd.length);
     const out: Finding[] = [];
     const where = sample[0].url;
-    if (flaky.length) out.push(finding({ category: "functional", rule: "rel:intermittent-errors", severity: "high", title: "Pages sometimes fail when asked for again", detail: "The same page answered normally and then with an error (or not at all) a moment later. Visitors hit this at random, which is hard to reproduce: check the server's error log at these times, the PHP or Node worker limits, and the database connection pool.", pageUrl: where, evidence: list(flaky) }));
-    if (unstable.length) out.push(finding({ category: "performance", rule: "rel:unstable-speed", severity: "low", title: "Page speed jumps from one request to the next", detail: "Most answers are quick, but one took four times longer or more. Uneven speed usually means a cache that expires, a slow database query now and then, or a server that is short of memory.", pageUrl: where, evidence: list(unstable) }));
+    if (flaky.length) out.push(finding({ category: "functional", rule: "rel:intermittent-errors", severity: worstRate >= 0.25 ? "high" : worstRate >= 0.1 ? "medium" : "low", title: "Pages sometimes fail when asked for again", detail: "The same page answered normally and then with an error (or not at all) a moment later, and it happened again when the page was asked for 10 more times, one at a time. Visitors hit this at random, which is hard to reproduce: check the server's error log at these times, the PHP or Node worker limits, and the database connection pool. The level follows how often it failed: High at 1 in 4 or more, Medium at 1 in 10 or more, Low below that.", pageUrl: where, evidence: list(flaky) }));
+    if (unstable.length) out.push(finding({ category: "performance", rule: "rel:unstable-speed", severity: "low", title: "Page speed jumps from one request to the next", detail: "Most answers are quick, but one took four times longer or more, and it happened again when the page was asked for alone. Uneven speed usually means a cache that expires, a slow database query now and then, or a server that is short of memory.", pageUrl: where, evidence: list(unstable) }));
+    if (noise.length) out.push(finding({ category: "performance", rule: "rel:noise", severity: "info", title: "A single slow or failed answer that did not happen again", detail: "Information only: when asked again alone, the page answered normally every time.", pageUrl: where, evidence: list(noise) }));
     if (crowd.length) out.push(finding({ category: "performance", rule: "rel:slow-with-five", severity: "medium", title: "The site slows down with only 5 visitors at once", detail: "Five requests at the same moment took more than three times as long as one. The server handles one request at a time somewhere (too few PHP-FPM or Node workers, a lock in the database, or no page cache). A load test with the client's permission shows where it breaks.", pageUrl: where, evidence: list(crowd) }));
     return out;
   },
