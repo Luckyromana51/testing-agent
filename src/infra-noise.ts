@@ -42,6 +42,15 @@ export function isOwnBlock(text: string): boolean {
 }
 
 /**
+ * Round 12 (real demo run: "static.cloudflareinsights.com failed (net::ERR_TUNNEL_CONNECTION_FAILED)"):
+ * the test machine's own proxy refusing a host is the machine's network, not the site's. A visitor's
+ * browser has no such proxy. A host that does not resolve or refuses is still the site's problem.
+ */
+export function isMachineProxy(text: string): boolean {
+  return /ERR_(TUNNEL_CONNECTION_FAILED|PROXY_[A-Z_]+)/.test(text);
+}
+
+/**
  * Waits (up to 20 s) for Cloudflare's "Just a moment..." bot check to finish by itself, as it does
  * for a real browser. Returns false when it is still showing.
  */

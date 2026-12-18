@@ -107,7 +107,9 @@ const EXPECTED: [RegExp, string][] = [
   [/^family:weak-tls$/, "The server offers only TLS 1.2 and 1.3 with modern ciphers."],
   [/^testssl:/, "The server's HTTPS setup passes this testssl.sh check."],
   [/^family:lookalike$|^lookalike:/, "No one else owns domains that look like the site's."],
-  [/^family:focus-visible$|focus/, "Every link, button and field shows a clear outline when it is reached with the keyboard."],
+  // Round 12 (real demo run): a bare "focus" here gave "shows a clear outline" to aria-hidden-focus and to
+  // a focused item hidden under a sticky bar. Only the focus-outline rules get this line.
+  [/^family:focus-visible$|^(a11y:focus-not-visible|screen:no-focus)$/, "Every link, button and field shows a clear outline when it is reached with the keyboard."],
   [/^family:small-text$|small-text|tiny-font/, "Body text is at least 16 px on a phone."],
   [/^dns:dmarc-none$/, "DMARC is set to p=quarantine or p=reject, so forged email is stopped."],
   [/^dns:no-dmarc$/, "The domain publishes a DMARC record."],
@@ -194,6 +196,21 @@ export function readsWrong(expected: string, title: string): boolean {
 }
 
 /** "Privacy notice does not explain X" -> "The privacy notice explains X": the expected result from the bug's own words. */
+/**
+ * Round 12 (Lucky 9: "keep numbers out of titles"; real demo run: "1 request(s) failed to load",
+ * "3 focused items are hidden behind a fixed bar"): a bug's title says what is wrong, not how many
+ * times one page showed it. The count stays in the Actual line and the evidence. Measured values
+ * ("5.2 MB page", "LCP 6.5 s") are kept: only a leading count of things goes.
+ */
+export function withoutCount(title: string): string {
+  const plural = (t: string) => t.replace(/\b(\d[\d,]*)\s+((?:[a-z-]+\s+){0,2}[a-z-]+)\(s\)/gi, (_m, n: string, w: string) => (n === "1" ? `1 ${w}` : `${n} ${w}s`)).replace(/([a-z])\(s\)/gi, "$1s");
+  const m = /^(\d[\d,]*)\s+(?!(?:ms|s|sec|seconds?|minutes?|min|h|hours?|days?|kb|mb|gb|bytes?|px|%|g|kg|fps|x|times?|of|out|in|to|and|or)\b)([a-z][\w-]*)(.*)$/i.exec(title);
+  if (!m) return plural(title);
+  const [, , first, rest] = m;
+  const word = /\(s\)$/.test(first) ? first.replace(/\(s\)$/, "s") : first;
+  return plural(`${word.charAt(0).toUpperCase()}${word.slice(1)}${rest}`);
+}
+
 function positive(title: string): string | undefined {
   // Counts and brackets are about this test, not the expected result: "40 tap target(s) are small" -> "Tap targets are not small".
   let t = title
@@ -286,7 +303,10 @@ function shouldOf(detail: string): string | undefined {
 }
 
 export function expectedFor(key: string, rule: string, title = "", detail = ""): string | undefined {
-  const hand = EXPECTED.find(([re]) => re.test(key) || re.test(rule))?.[1] ?? shouldBeOf(rule);
+  // A family's own line first, then the rule's own hand-written line, then the table by rule, and only
+  // then by the title's words (a key is "rule|title words", so a broad word must not beat the rule's line).
+  const byFamily = key.startsWith("family:") ? EXPECTED.find(([re]) => re.test(key))?.[1] : undefined;
+  const hand = byFamily ?? shouldBeOf(rule) ?? EXPECTED.find(([re]) => re.test(rule))?.[1] ?? EXPECTED.find(([re]) => re.test(key))?.[1];
   if (hand) return hand;
   const made = title ? positive(title) : undefined;
   if (made && !readsWrong(made, title)) return made;
@@ -722,7 +742,7 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
     const sp = spread(g.items);
     title = sp ? rep.title.replace(NUM_UNIT, `typical ${sp.typical}, worst ${sp.worst}`) : rep.title;
   }
-  title = plainText(title);
+  title = withoutCount(plainText(title));
   const seenOn = g.pages.length > 1 ? ` Seen on ${g.pages.length} pages${template ? " (the same element each time: it is in the site template, so one fix fixes them all)" : ""}.` : "";
   // A joined bug with one part (only the LCP of the speed family) reads like a single bug.
   const useSpeed = Boolean(speed) && (!fam || !parts.length);

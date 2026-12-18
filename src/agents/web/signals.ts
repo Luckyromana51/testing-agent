@@ -1,5 +1,5 @@
 import type { Page, Request } from "playwright";
-import { isInfraUrl, isOwnBlock } from "../../infra-noise.js";
+import { isInfraUrl, isMachineProxy, isOwnBlock } from "../../infra-noise.js";
 import { mixedContentFinding } from "../../runner/checks/security.js";
 import { toManual } from "../../manual-checks.js";
 import { finding } from "../../runner/finding.js";
@@ -68,7 +68,7 @@ export function listen(page: Page): PageSignals {
     if (isInfraUrl(req.url())) return; // Cloudflare's own files (Round 7)
     const reason = req.failure()?.errorText ?? "failed";
     if (reason.includes("ERR_ABORTED")) return; // navigation away, not a real failure
-    if (isOwnBlock(reason)) {
+    if (isOwnBlock(reason) || isMachineProxy(reason)) {
       // The test's own block (safe mode, a blocked address): not the site's failure.
       if (ownBlocked.size < 50) ownBlocked.add(req.url());
       return;

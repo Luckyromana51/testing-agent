@@ -610,3 +610,108 @@ describe("round 12: a send that test mode stopped (Lucky 12)", () => {
     assert.ok(cases.some((c) => (c as { soft?: boolean }).soft), cases.map((c) => c.title).join("\n"));
   });
 });
+
+/**
+ * Round 12, the real run on demo.glvinfotechsolutions.com/software (34 pages, showcase): what it
+ * still showed after the four waves, each fixed and kept fixed here.
+ */
+describe("round 12: what the real demo run still showed", () => {
+  let browser: Browser;
+  before(async () => {
+    browser = await chromium.launch();
+  });
+  after(async () => {
+    await browser.close();
+  });
+
+  /** /noor-atelier: a fixed 3D stage under the page, its text layer on top with pointer-events: none. */
+  const NOOR = `<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Noor Atelier</title>
+<style>body{margin:0;font:16px system-ui;color:#fff;background:#000} #stage{position:fixed;inset:0;z-index:0} #stage canvas{display:block;width:100%;height:100%}
+#ui{position:relative;z-index:2;pointer-events:none;padding:24px} #ui a,#ui button{pointer-events:auto}</style></head>
+<body><div id="stage"><canvas></canvas></div><div id="ui"><main><h1>Noor Atelier</h1><p>${words(40)}</p><p>${words(30)}</p><p><button>Explore the collection</button></p></main></div></body></html>`;
+
+  it("a 3D stage under text that lets drags through is not a pop-up covering the page", async () => {
+    const page = await browser.newPage({ viewport: PHONE });
+    try {
+      await page.setContent(NOOR);
+      const found = (await coverAgent.run({ page, url: "https://demo.test/noor-atelier" } as never)) as Finding[];
+      assert.deepEqual(found.filter((f) => f.rule === "ui:intrusive-popup").map((f) => f.evidence), []);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("two tested views that end on the same address are compared with the approved picture once", async () => {
+    const { mkdtemp } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const path = await import("node:path");
+    const { compareVisuals } = await import("../src/runner/visual.js");
+    const dir = await mkdtemp(path.join(tmpdir(), "glv-visual-"));
+    const context = await browser.newContext({ viewport: { width: 800, height: 600 } });
+    try {
+      const page = await context.newPage();
+      await page.setContent("<h1 style='font:40px system-ui'>Park</h1>");
+      await page.screenshot({ path: path.join(dir, "a.jpg"), type: "jpeg" });
+      await page.setContent("<h1 style='font:40px system-ui'>Park</h1><div style='position:fixed;right:0;bottom:0;width:400px;height:500px;background:#123'>Assistant</div>");
+      await page.screenshot({ path: path.join(dir, "b.jpg"), type: "jpeg" });
+      await page.close();
+      // /park and /park?assistant=1, which rewrites its own address to /park.
+      const pages = [
+        { url: "https://demo.test/park", status: 200, screenshot: "a.jpg" },
+        { url: "https://demo.test/park", status: 200, screenshot: "b.jpg" },
+      ];
+      const found = await compareVisuals(context, pages as never, dir, path.join(dir, "baselines"));
+      assert.deepEqual(found.map((f) => f.title), []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("every axe rule has its own hand-written Should be, and only focus-outline rules say 'clear outline'", async () => {
+    const axe = (await import("axe-core")).default as unknown as { getRules: () => { ruleId: string }[] };
+    const { expectedFor } = await import("../src/bugs.js");
+    const { shouldBeOf } = await import("../src/should-be.js");
+    const ids = axe.getRules().map((r) => `axe:${r.ruleId}`);
+    assert.ok(ids.length > 90, String(ids.length));
+    assert.deepEqual(ids.filter((r) => !shouldBeOf(r)), []);
+    const outline = /shows a clear outline/;
+    for (const rule of [...ids, "a11y:focus-obscured", "a11y:focus-blur", "a11y:keyboard-trap"]) {
+      // The bug's key is "rule|title words": a title about focus must not change the rule's own line.
+      const e = expectedFor(`${rule}|3 focused item are hidden behind a fixed bar`, rule, "3 focused items are hidden behind a fixed bar", "");
+      assert.ok(e && !outline.test(e), `${rule}: ${e}`);
+    }
+    assert.match(expectedFor("family:focus-visible", "a11y:focus-not-visible") ?? "", outline);
+    assert.match(expectedFor("axe:aria-hidden-focus|x", "axe:aria-hidden-focus") ?? "", /hidden from screen readers can be reached with Tab/);
+    assert.match(expectedFor("a11y:focus-obscured|x", "a11y:focus-obscured") ?? "", /never hides the item that has keyboard focus/);
+    assert.match(expectedFor("axe:color-contrast-enhanced|x", "axe:color-contrast-enhanced") ?? "", /7:1/);
+  });
+
+  it("bug titles carry no leading count, and '(s)' becomes a real plural", async () => {
+    const { withoutCount } = await import("../src/bugs.js");
+    assert.equal(withoutCount("1 request(s) failed to load"), "Requests failed to load");
+    assert.equal(withoutCount("3 focused items are hidden behind a fixed bar"), "Focused items are hidden behind a fixed bar");
+    assert.equal(withoutCount("1 video(s) without captions"), "Videos without captions");
+    assert.equal(withoutCount("3 clickable items cannot be reached with the keyboard"), "Clickable items cannot be reached with the keyboard");
+    assert.equal(withoutCount("Page has 1 broken link(s)"), "Page has 1 broken link");
+    // Measured values stay.
+    assert.equal(withoutCount("5.2 MB page is heavy"), "5.2 MB page is heavy");
+    assert.equal(withoutCount("2 of 5 tests failed"), "2 of 5 tests failed");
+  });
+
+  it("the Deque fix line has no stray bracket, and the 400% zoom fix says what to do", async () => {
+    const { fixFor } = await import("../src/fixes.js");
+    const { plainText } = await import("../src/plain.js");
+    const f = fixFor({ rule: "axe:region", detail: "All page content should be contained by landmarks (https://dequeuniversity.com/rules/axe/4.10/region?application=axeAPI)." });
+    assert.doesNotMatch(plainText(f.steps), /\)\s*:|\(\s*\)|rule\)/);
+    const zoom = fixFor({ rule: "a11y:reflow-400", detail: "" });
+    assert.match(zoom.steps, /^Make the layout work at 320 px wide/);
+  });
+
+  it("a host the test machine's own proxy refuses is not the site's failed request", async () => {
+    const { isMachineProxy } = await import("../src/infra-noise.js");
+    assert.ok(isMachineProxy("https://static.cloudflareinsights.com/beacon.min.js (net::ERR_TUNNEL_CONNECTION_FAILED)"));
+    assert.ok(isMachineProxy("net::ERR_PROXY_CONNECTION_FAILED"));
+    assert.ok(!isMachineProxy("net::ERR_NAME_NOT_RESOLVED"));
+    assert.ok(!isMachineProxy("net::ERR_CONNECTION_REFUSED"));
+  });
+});

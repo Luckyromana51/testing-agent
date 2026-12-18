@@ -873,7 +873,8 @@ export function fixFor(f: Pick<Finding, "rule" | "detail">): Fix {
   const tool = toolFix(f.rule, f.detail);
   if (tool) return tool;
   if (f.rule.startsWith("axe:")) {
-    const link = f.detail.match(/https:\/\/dequeuniversity\.com\S+/)?.[0];
+    // Round 12 (real demo run: "for this accessibility rule):"): the link stops before a closing bracket or full stop.
+    const link = f.detail.match(/https:\/\/dequeuniversity\.com[^\s)]+/)?.[0]?.replace(/[.,;]+$/, "");
     return {
       steps: `Follow Deque's step-by-step guide for this accessibility rule${link ? ` (${link})` : ""}: it shows passing and failing code examples.`,
       effort: "minutes",

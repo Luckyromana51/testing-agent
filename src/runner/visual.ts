@@ -172,6 +172,10 @@ export async function compareVisuals(
   let fresh = 0;
   let changedPages = 0;
   const page = await context.newPage();
+  // Round 12 (demo gallery): /park?assistant=1 opens the assistant and rewrites its own address to
+  // /park, so two tested views share one address. The second is not "changed since approved": each
+  // address is compared once per test.
+  const compared = new Set<string>();
   try {
     for (const [i, p] of pages.entries()) {
       if (p.error || (p.status ?? 0) >= 400) continue;
@@ -179,6 +183,8 @@ export async function compareVisuals(
         const shot = view === "desktop" ? p.screenshot : p.mobileScreenshot;
         if (!shot) continue;
         const key = baselineKey(p.url, view);
+        if (compared.has(key)) continue;
+        compared.add(key);
         const base = path.join(baselineDir, `${key}.jpg`);
         const now = path.join(artifactsDir, shot);
         let result: VisualResult;

@@ -32,6 +32,12 @@ export const FIXED_KIND_JS = `(function (el) {
   if (tall > 0.5 * vh && wide >= 0.6 * vw) {
     var texts = document.querySelectorAll("h1, h2, main p, article p, p");
     var hid = 0, seen = 0;
+    // Round 12 (demo gallery): text drawn over a 3D stage often has pointer-events: none, so that a
+    // drag reaches the canvas. The browser's hit test then skips the text and "finds" the stage under
+    // it. While asking what is drawn on top, every element takes part in the hit test.
+    var force = document.createElement("style");
+    force.textContent = "*, *::before, *::after { pointer-events: auto !important; }";
+    (document.head || document.documentElement).appendChild(force);
     for (var i = 0; i < texts.length && seen < 40; i++) {
       var t = texts[i];
       if (el.contains(t) || t.contains(el)) continue;
@@ -43,6 +49,7 @@ export const FIXED_KIND_JS = `(function (el) {
       var hit = document.elementFromPoint(x, y);
       if (hit && (hit === el || el.contains(hit))) hid++;
     }
+    force.remove();
     if (hid > 0 && hid >= Math.ceil(seen / 2)) return "overlay";
     return "";
   }
