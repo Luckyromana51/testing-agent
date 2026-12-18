@@ -163,9 +163,9 @@ describe("online store checks", () => {
     assert.ok(!rules(result).has("seo:duplicate-title"), JSON.stringify(result.findings.filter((f) => f.rule === "seo:duplicate-title")));
   });
 
-  it("rates a missing alt text High, so it does not cap the score", () => {
+  it("rates a missing alt text Medium (round 11: no task is blocked), so it never caps the score", () => {
     const alt = result.findings.find((f) => f.rule === "axe:image-alt");
-    assert.equal(alt?.severity, "high");
+    assert.equal(alt?.severity, "medium");
   });
 });
 

@@ -5,6 +5,7 @@ import { finding } from "../../runner/finding.js";
 import { PUBLIC_WEB_PRODUCTS, WEB_PRODUCTS } from "../../products.js";
 import type { Finding } from "../../types.js";
 import type { PageAgent } from "../types.js";
+import { toManual } from "../../manual-checks.js";
 
 export const seoAgent: PageAgent = {
   id: "web.seo",
@@ -63,17 +64,80 @@ export const mobileAgent: PageAgent = {
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
     );
     if (overflow > 5) {
-      out.push(
-        finding({
-          category: "mobile",
-          rule: "mobile-overflow",
-          severity: "medium",
-          title: `Page scrolls sideways on phones (${overflow}px too wide)`,
-          detail: "Some element is wider than a 390px phone screen. Check fixed widths, large images and tables.",
-          pageUrl: url,
-        }),
-      );
+      // Round 8 (Lucky: "page scrolls sideways came back after it was fixed"): measured again alone,
+      // 3 times on a fresh phone-sized page, nothing clicked; the middle number counts. Runs that
+      // disagree go to "needs confirmation" instead of the bug list.
+      const runs = await overflowRuns(page, url);
+      const mid = runs.length ? [...runs].sort((a, b) => a - b)[Math.floor(runs.length / 2)] : overflow;
+      const wide = runs.filter((x) => x > 5).length;
+      if (runs.length >= 2 && wide === 0) return [...out, ...(await restOfMobile(page, url))];
+      const culprit = await widestElement(page);
+      const f = finding({
+        category: "mobile",
+        rule: "mobile-overflow",
+        severity: "medium",
+        title: `Page scrolls sideways on phones (${mid}px too wide)`,
+        detail: `Some element is wider than a 390px phone screen.${culprit ? ` The widest: ${culprit}.` : ""} Check fixed widths, large images and tables.`,
+        pageUrl: url,
+        evidence: `Measured alone 3 times at 390 x 844 (fresh page, nothing clicked): ${runs.length ? runs.map((x) => `${x}px`).join(", ") : "not measured again"}; during the main test: ${overflow}px.${culprit ? ` Widest element: ${culprit}.` : ""}`,
+      });
+      f.steps = [`Open ${url} on a phone (or a browser window 390 px wide)`, "Swipe the page left and right", "See whether the page moves sideways"];
+      f.expected = "The page fits the phone's width: it does not move sideways.";
+      f.actual = `The page is ${mid}px wider than the screen (middle of ${runs.length || 1} measurement${runs.length === 1 ? "" : "s"}).`;
+      if (runs.length >= 2) {
+        f.measure = { values: runs, median: mid, limit: 5, alone: true };
+        f.reproduced = { tries: runs.length, failed: wide };
+      }
+      if (runs.length >= 2 && wide < runs.length) toManual(f, "needs-confirmation", `The 3 measurements disagree (${runs.map((x) => `${x}px`).join(", ")}): the page scrolled sideways in ${wide} of ${runs.length}. A person should check it on a phone before it counts as a bug.`, f.steps);
+      out.push(f);
     }
+    return [...out, ...(await restOfMobile(page, url))];
+  },
+};
+
+/** Round 8: how far the page is too wide, measured 3 times on fresh phone-sized pages (nothing clicked). */
+async function overflowRuns(page: import("playwright").Page, url: string): Promise<number[]> {
+  const out: number[] = [];
+  for (let i = 0; i < 3; i++) {
+    const p = await page.context().newPage().catch(() => undefined);
+    if (!p) break;
+    try {
+      await p.setViewportSize({ width: 390, height: 844 });
+      await p.goto(url, { waitUntil: "load", timeout: 30_000 });
+      await p.waitForTimeout(1200);
+      out.push(Math.max(0, Math.round(await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth))));
+    } catch {
+      /* a failed load is not a measurement */
+    } finally {
+      await p.close().catch(() => {});
+    }
+  }
+  return out;
+}
+
+/** The element that sticks out furthest on the right, described the way a developer finds it. */
+async function widestElement(page: import("playwright").Page): Promise<string> {
+  return (await page
+    .evaluate(`(function () {
+      var w = document.documentElement.clientWidth, best = null, right = w + 5;
+      var els = document.querySelectorAll("body *");
+      for (var i = 0; i < els.length && i < 4000; i++) {
+        var r = els[i].getBoundingClientRect();
+        if (r.width < 2 || r.height < 2) continue;
+        if (r.right > right) { right = r.right; best = els[i]; }
+      }
+      if (!best) return "";
+      var d = best.tagName.toLowerCase() + (best.id ? "#" + best.id : "") + (typeof best.className === "string" && best.className.trim() ? "." + best.className.trim().split(/\s+/).slice(0, 2).join(".") : "");
+      var t = (best.innerText || best.getAttribute("alt") || best.getAttribute("src") || "").replace(/\s+/g, " ").trim().slice(0, 40);
+      return d + (t ? ' ("' + t + '")' : "") + ", " + Math.round(right - w) + "px past the right edge";
+    })()`)
+    .catch(() => "")) as string;
+}
+
+/** The rest of the phone checks: small text and tap targets. */
+async function restOfMobile(page: import("playwright").Page, url: string): Promise<Finding[]> {
+  const out: Finding[] = [];
+  {
     // Text smaller than 12px on a phone is hard to read. Count visible text blocks only.
     const tiny = (await page.evaluate(`(function () {
       var n = 0, samples = [];
@@ -107,11 +171,33 @@ export const mobileAgent: PageAgent = {
     // axe's WCAG 2.2 target-size rule, run at phone width. Unlike a plain size count it skips
     // links inside sentences and small targets that have enough space around them.
     out.push(...(await tapTargetFindings(page, url)));
-    return out;
-  },
-};
+  }
+  return out;
+}
 
 // ---------------------------------------------------------------------------------------------
+
+/**
+ * Round 9 (Lucky: "Automating an undefined lifecycle stage" is a heading, not a bug): a value that
+ * looks like code output, never the word inside a sentence. `text` is the text node, `whole` the
+ * whole text of the element it sits in. Pure, for tests.
+ */
+export function codeLikeValue(text: string, whole: string): boolean {
+  const t = text.trim();
+  const w = whole.replace(/\s+/g, " ").trim();
+  if (/\[object Object\]/.test(t)) return true;
+  // A whole element (a price, a name, a count) that says only undefined, NaN or null.
+  if (/^(undefined|NaN|null)$/.test(w)) return true;
+  // Money or a percentage that failed to calculate: "$NaN", "₹ NaN", "NaN%", "Rs. undefined".
+  if (/(?:[$₹€£]|\bRs\.?|\bINR)\s?(NaN|undefined)\b|\bNaN\s?%/.test(t)) return true;
+  // Two empty values in a row ("undefined undefined" for a first and last name), or "NaN NaN".
+  if (/\b(undefined|NaN)\s+(undefined|NaN)\b/.test(t)) return true;
+  // A short label with an empty value: "Total: NaN", "Name: undefined".
+  if (/^[^.!?]{1,30}:\s*(undefined|NaN|null)$/.test(w)) return true;
+  // A value glued into a template: "Hello undefined,", "undefined items", "NaN days" in a short element.
+  if (w.length <= 30 && /^(hello|hi|dear|welcome)\s+undefined\b|^(undefined|NaN)\s+(items?|days?|hours?|results?|products?|left)\b/i.test(w)) return true;
+  return false;
+}
 
 /** Text left over from development: lorem ipsum, {{template}} tags, "undefined" and "NaN". */
 export const contentAgent: PageAgent = {
@@ -140,11 +226,13 @@ export const contentAgent: PageAgent = {
         if (!parent.getClientRects().length) continue;
         parts.push(t);
         size += t.length + 1;
-        if (bad.length < 10 && (/^(undefined|null|NaN)$/.test(t) || /\\[object Object\\]/.test(t) || /(^|[\\s$₹€£])NaN(\\s|%|$)/.test(t) || /(^|\\s)undefined(\\s|$)/.test(t) && t.length < 40))
-          bad.push(t.slice(0, 80));
+        if (bad.length < 20 && /undefined|NaN|null|\\[object/.test(t))
+          bad.push({ text: t.slice(0, 120), whole: (parent.innerText || t).slice(0, 200) });
       }
       return { text: parts.join("\\n"), bad: bad };
-    })()`)) as { text: string; bad: string[] };
+    })()`)) as { text: string; bad: { text: string; whole: string }[] };
+    // Round 9: only values that look like code output count, never the word inside a sentence.
+    const broken = facts.bad.filter((b) => codeLikeValue(b.text, b.whole)).map((b) => b.whole.replace(/\s+/g, " ").slice(0, 80));
 
     const out: Finding[] = [];
     const add = (rule: string, severity: Finding["severity"], title: string, detail: string, evidence?: string) =>
@@ -158,13 +246,13 @@ export const contentAgent: PageAgent = {
     if (token) {
       add("content:template-tag", "medium", "Unfilled template tag on the page", "A placeholder such as {{name}} is shown instead of real data. The template or the data behind it is broken.", token[0]);
     }
-    if (facts.bad.length) {
+    if (broken.length) {
       add(
         "content:broken-value",
         "medium",
         'The page shows "undefined", "NaN" or "[object Object]"',
         "A value failed to load or calculate and the raw programming value is shown to visitors. This often hits prices, totals and names.",
-        facts.bad.join("\n"),
+        [...new Set(broken)].slice(0, 5).map((b) => `Shown: "${b}"`).join("\n"),
       );
     }
     const now = new Date();
@@ -194,17 +282,23 @@ export const formsAgent: PageAgent = {
         var f = forms[i];
         var actionAttr = f.getAttribute("action");
         var fields = f.querySelectorAll("input, select, textarea");
-        var unnamed = 0, password = false, emailAsText = [];
+        var unnamed = 0, unnamedList = [], password = false, emailAsText = [];
+        // Forms sent by a script (page builders, React, HubSpot, Contact Form 7 with Ajax) read the
+        // fields themselves, so a missing name may not lose anything.
+        var scripted = !!(f.getAttribute("onsubmit") || f.matches("[data-ajax], [data-react], .elementor-form, .wpcf7-form, .hs-form, .hbspt-form, .wpforms-form, .gform_wrapper form, [x-data], [data-action]"));
         for (var j = 0; j < fields.length; j++) {
           var el = fields[j];
           var type = (el.getAttribute("type") || "text").toLowerCase();
           if (/^(submit|button|reset|image|hidden)$/.test(type)) continue;
           if (type === "password") password = true;
-          if (!el.getAttribute("name")) unnamed++;
+          // Fields a browser would not send anyway (disabled, hidden honeypots, fields of another
+          // form) are not counted; the rest are listed so the exact element can be checked.
+          var gone = el.disabled || (el.getAttribute("form") && el.getAttribute("form") !== f.id) || !(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+          if (!el.getAttribute("name") && !gone) { unnamed++; if (unnamedList.length < 6) unnamedList.push(el.tagName.toLowerCase() + "[type=" + type + "]" + (el.id ? "#" + el.id : "") + (el.getAttribute("placeholder") ? ' placeholder="' + el.getAttribute("placeholder").slice(0, 40) + '"' : "") + (el.getAttribute("aria-label") ? ' aria-label="' + el.getAttribute("aria-label").slice(0, 40) + '"' : "")); }
           var hint = ((el.getAttribute("name") || "") + " " + (el.id || "") + " " + (el.getAttribute("placeholder") || "") + " " + (el.getAttribute("autocomplete") || "")).toLowerCase();
           if (el.tagName === "INPUT" && type === "text" && /e-?mail/.test(hint)) emailAsText.push(el.getAttribute("name") || el.id || "email");
         }
-        out.push({ action: actionAttr ? f.action : "", hasAction: !!actionAttr && !/^(#|javascript:)/i.test(actionAttr), method: (f.getAttribute("method") || "get").toLowerCase(), unnamed: unnamed, fields: fields.length, password: password, emailAsText: emailAsText, id: f.id || f.getAttribute("name") || ("form " + (i + 1)) });
+        out.push({ action: actionAttr ? f.action : "", hasAction: !!actionAttr && !/^(#|javascript:)/i.test(actionAttr), method: (f.getAttribute("method") || "get").toLowerCase(), unnamed: unnamed, unnamedList: unnamedList, scripted: scripted, fields: fields.length, password: password, emailAsText: emailAsText, id: f.id || f.getAttribute("name") || ("form " + (i + 1)) });
       }
       return out;
     })()`)) as {
@@ -212,6 +306,8 @@ export const formsAgent: PageAgent = {
       hasAction: boolean;
       method: string;
       unnamed: number;
+      unnamedList: string[];
+      scripted: boolean;
       fields: number;
       password: boolean;
       emailAsText: string[];
@@ -231,7 +327,16 @@ export const formsAgent: PageAgent = {
         add("security", "sec:form-over-http", "high", "Form sends data over plain HTTP", "The page is secure but the form posts to an http:// address, so what visitors type is sent unencrypted. Change the form action to https://.", `${f.id}: ${f.action}`);
       }
       if (f.hasAction && f.method === "post" && f.unnamed > 0) {
-        add("functional", "forms:unnamed-fields", "medium", `${f.unnamed} form field(s) have no name and will not be sent`, "Browsers only submit fields that have a name attribute, so whatever visitors type in these is lost.", f.id);
+        add(
+          "functional",
+          "forms:unnamed-fields",
+          f.scripted ? "low" : "medium",
+          `${f.unnamed} form field(s) have no name and will not be sent`,
+          f.scripted
+            ? "These fields have no name attribute. The form looks like it is sent by a script, which may read them anyway: send a test entry and check it arrives complete before changing anything."
+            : "Browsers only submit fields that have a name attribute, so whatever visitors type in these is lost. Send a test entry to confirm, then add a name to each field.",
+          `Form "${f.id}" → ${f.action}\nFields with no name: ${f.unnamedList.join("; ")}`,
+        );
       }
       if (f.emailAsText.length) {
         add("mobile", "forms:email-type", "low", "Email field uses a plain text box", 'Use <input type="email"> so phones show the @ keyboard and the browser checks the address.', f.emailAsText.join(", "));

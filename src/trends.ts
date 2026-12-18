@@ -1,3 +1,4 @@
+import { resultScopeKey } from "./scope.js";
 import { issueKey } from "./group.js";
 import type { Category, Issue, Run } from "./types.js";
 
@@ -33,8 +34,11 @@ export interface FlakyIssue {
 }
 
 export function trendPoints(runs: Run[]): TrendPoint[] {
+  // Round 12 (Lucky 3): only tests with the same scope as the newest one make one line.
+  const doneRuns = runs.filter((r) => r.status === "done" && r.result).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const scope = resultScopeKey(doneRuns[0]?.result);
   return runs
-    .filter((r) => r.status === "done" && r.result)
+    .filter((r) => r.status === "done" && r.result && resultScopeKey(r.result) === scope)
     .map((r) => {
       const res = r.result!;
       const seconds = r.startedAt && r.finishedAt ? Math.round((new Date(r.finishedAt).getTime() - new Date(r.startedAt).getTime()) / 1000) : null;

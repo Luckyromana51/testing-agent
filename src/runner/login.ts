@@ -3,6 +3,7 @@ import type { Login } from "../types.js";
 import { codeInEmail, secondsLeft, totp } from "../app/totp.js";
 import { newVars, parseSteps, runStep, waitForEmail } from "./journeys.js";
 import { validateTarget } from "./urls.js";
+import { messagesSeen, proveSignedIn, REFUSED, TOAST_WATCH } from "./verify-login.js";
 
 /** Fields that usually hold the user name or email, best guesses first. */
 const USER_FIELDS = [
@@ -82,7 +83,8 @@ async function explain(page: Page, fallback: string): Promise<LoginError> {
     );
   }
   const message = await firstVisible(page, [MESSAGE]);
-  const said = message ? (await message.innerText().catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 200) : "";
+  const toast = (await messagesSeen(page)).find((m) => REFUSED.test(m));
+  const said = (toast ?? (message ? await message.innerText().catch(() => "") : "")).replace(/\s+/g, " ").trim().slice(0, 200);
   const invisible = await page.locator('.grecaptcha-badge, script[src*="recaptcha/api.js?render="], script[src*="recaptcha/enterprise.js"]').count().catch(() => 0);
   const hint = invisible ? " The page uses Google's invisible reCAPTCHA, which often refuses automated browsers without saying so: use a test account or server without it, or finish the sign-in by hand in the live view." : " Check the user name and password in the login settings.";
   return new LoginError(`${fallback}${said ? ` The page says: "${said}".` : ""}${hint}`);
@@ -95,6 +97,8 @@ export interface SignedIn {
   loginPath: string;
   /** The two-step code typed, when the site asked for one. */
   code?: string;
+  /** How the test knows the sign-in worked ("the user name shows on the page"), checked in this run. */
+  proof?: string;
 }
 
 export interface SignInOptions {
@@ -129,6 +133,8 @@ export async function signIn(
   }
   const loginUrl = validateTarget(login.loginUrl);
   const page = await context.newPage();
+  // Short messages (toasts) that come and go are recorded, so a refusal is never missed.
+  await page.addInitScript(TOAST_WATCH).catch(() => {});
   const startedAt = new Date().toISOString();
   const stopCast = await opts.onPage?.(page).catch(() => undefined);
   try {
@@ -145,8 +151,9 @@ export async function signIn(
         await settle(page);
         await confirmSignedIn(page, login);
       }
-      log(`Signed in with the sign-in steps; the site opened ${page.url().split("?")[0]}`);
-      return { landedUrl: page.url(), loginPath: new URL(loginUrl).pathname, ...(code ? { code } : {}) };
+      const proof = await prove(context, page, login, new URL(loginUrl).pathname);
+      log(`Signed in with the sign-in steps and checked (${proof}); the site opened ${page.url().split("?")[0]}`);
+      return { landedUrl: page.url(), loginPath: new URL(loginUrl).pathname, proof, ...(code ? { code } : {}) };
     }
     const res = await page.goto(loginUrl, { waitUntil: "load", timeout: 30_000 }).catch((err: Error) => {
       throw new LoginError(`Could not open the sign-in page: ${err.message.split("\n")[0]}`);
@@ -215,8 +222,9 @@ export async function signIn(
       await confirmSignedIn(page, login, root !== page.mainFrame());
       log("Finished by hand in the live view");
     }
-    log(`Signed in; the site opened ${page.url().split("?")[0]}`);
-    return { landedUrl: page.url(), loginPath: new URL(loginUrl).pathname, ...(code ? { code } : {}) };
+    const proof = await prove(context, page, login, new URL(loginUrl).pathname);
+    log(`Signed in and checked (${proof}); the site opened ${page.url().split("?")[0]}`);
+    return { landedUrl: page.url(), loginPath: new URL(loginUrl).pathname, proof, ...(code ? { code } : {}) };
   } finally {
     await stopCast?.().catch(() => {});
     await page.close().catch(() => {});
@@ -235,6 +243,7 @@ async function afterSubmit(page: Page, root: Frame, before: string): Promise<"mo
     if (page.url() !== before || root.isDetached()) return "moved";
     if (!(await firstVisible(root, [PASSWORD]).catch(() => undefined))) return "moved";
     if (await firstVisible(page, [MESSAGE, ONE_TIME_CODE, CAPTCHA]).catch(() => undefined)) return "said";
+    if ((await messagesSeen(page)).some((m) => REFUSED.test(m))) return "said";
     if (root !== page.mainFrame() && (await firstVisible(root, [MESSAGE]).catch(() => undefined))) return "said";
     await page.waitForTimeout(500);
   }
@@ -356,5 +365,14 @@ async function confirmSignedIn(page: Page, login: Login, framed = false, nothing
         throw new LoginError(`${stuck}${said ? ` The page says: "${said.replace(/\s+/g, " ").trim().slice(0, 200)}".` : ""} Check the user name and password in the login settings.`);
       }
     }
+  }
+}
+
+/** Proves the sign-in in this run (see verify-login.ts), as a LoginError when it did not work. */
+async function prove(context: BrowserContext, page: Page, login: Login, loginPath: string): Promise<string> {
+  try {
+    return (await proveSignedIn(context, page, login, page.url(), loginPath)).how;
+  } catch (err) {
+    throw new LoginError((err as Error).message);
   }
 }

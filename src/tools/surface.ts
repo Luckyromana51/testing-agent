@@ -1,7 +1,8 @@
 import net from "node:net";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { isPrivateHost, registrableDomain, systemDns, type DnsLookup } from "../agents/web/domain.js";
+import { isPrivateHost, platformNote, platformOf, registrableDomain, systemDns, type DnsLookup } from "../agents/web/domain.js";
+import { PROOF_DNS, PROOF_PATH } from "../permission.js";
 import { WEB_PRODUCTS } from "../products.js";
 import type { Severity } from "../types.js";
 import { runProcess, which } from "./process.js";
@@ -58,6 +59,12 @@ export const TAKEOVER: { service: string; cname: RegExp; body?: RegExp; nxdomain
 ];
 
 /** Names that usually mean a server nobody looks after any more. */
+/** A demo, gallery or showcase host with no sign-in form: often public on purpose (a sales demo gallery). Pure, for tests. */
+export function publicDemo(s: { name: string; title?: string; body?: string }): boolean {
+  if (/type=["']?password/i.test(s.body ?? "")) return false;
+  return /^(demo|demos|showcase|gallery|portfolio|examples?|playground)\d*\./i.test(s.name) || (/^(sandbox|beta)\d*\./i.test(s.name) && /\b(demo|gallery|showcase|examples?|try (it|our))\b/i.test(`${s.title ?? ""} ${(s.body ?? "").slice(0, 20_000)}`));
+}
+
 const FORGOTTEN = /^(dev|development|staging|stage|stg|test|testing|qa|uat|demo|sandbox|preprod|pre|beta|alpha|old|legacy|backup|bak|temp|tmp|phpmyadmin|pma|jenkins|ci|grafana|kibana|db|mysql|internal|intranet)\d*\./;
 /** Pages that show a server was set up and never finished, or leaks its files. */
 const DEFAULT_PAGES: [RegExp, string][] = [
@@ -84,8 +91,8 @@ export interface SubdomainFacts {
 }
 
 /** Pure: what is wrong with one subdomain. */
-export function subdomainProblems(s: SubdomainFacts): { rule: string; severity: Severity; title: string; detail: string; evidence: string }[] {
-  const out: { rule: string; severity: Severity; title: string; detail: string; evidence: string }[] = [];
+export function subdomainProblems(s: SubdomainFacts): { rule: string; severity: Severity; title: string; detail: string; evidence: string; steps?: string[]; expected?: string; actual?: string }[] {
+  const out: { rule: string; severity: Severity; title: string; detail: string; evidence: string; steps?: string[]; expected?: string; actual?: string }[] = [];
   const target = s.cname[s.cname.length - 1]?.toLowerCase().replace(/\.$/, "") ?? "";
   for (const t of TAKEOVER) {
     if (!target || !t.cname.test(target)) continue;
@@ -120,13 +127,31 @@ export function subdomainProblems(s: SubdomainFacts): { rule: string; severity: 
       evidence: `https://${s.name}/ → ${s.status} ${s.title ?? ""}`.trim(),
     });
   } else if (FORGOTTEN.test(`${s.name}.`) && s.status !== undefined && s.status < 400) {
-    out.push({
-      rule: "surface:exposed-non-production",
-      severity: "medium",
-      title: `${s.name} is open to everyone`,
-      detail: "Staging, test, old and admin servers are often out of date and less protected than the live site, and they can hold real data. Put them behind a login, VPN or IP allow-list, and stop search engines indexing them.",
-      evidence: `https://${s.name}/ → ${s.status} ${s.title ?? ""}`.trim(),
-    });
+    const opened = `https://${s.name}/ answers ${s.status}${s.title ? ` with the page "${s.title.slice(0, 80)}"` : ""}, without asking for a login`;
+    if (publicDemo(s)) {
+      // Round 10 (Lucky: "demo.glvinfotechsolutions.com ... is a public gallery ... The fix text ('a
+      // staging, test or admin host is reachable') does not fit a public gallery").
+      out.push({
+        rule: "surface:demo-host",
+        severity: "low",
+        title: `${s.name} is open to everyone: a demo site, check it is meant to be public`,
+        detail: `${s.name} looks like a public demo or gallery, which is often public on purpose. If it is, press "Mark as intended public" and it is left out of the next tests. If it is not, put it behind a login. Either way, its demos should hold no real customer data, use no real payment keys, and be kept up to date like the live site.`,
+        evidence: opened,
+        steps: [`Open https://${s.name}/ in a private window`, "See that it opens without asking for a login", "Decide: is this demo meant to be public?"],
+        expected: "A demo that is public on purpose holds no real data and is kept up to date; one that is not meant to be public asks for a login.",
+        actual: `${opened}.`,
+      });
+    } else
+      out.push({
+        rule: "surface:exposed-non-production",
+        severity: "medium",
+        title: `${s.name} is open to everyone`,
+        detail: "Staging, test, old and admin servers are often out of date and less protected than the live site, and they can hold real data. Put them behind a login, VPN or IP allow-list, and stop search engines indexing them.",
+        evidence: opened,
+        steps: [`Open https://${s.name}/ in a private window`, "See that it opens without asking for a login"],
+        expected: `${s.name} asks for a login, or is not reachable from the internet.`,
+        actual: `${opened}.`,
+      });
   }
   return out;
 }
@@ -252,8 +277,17 @@ export const surfaceTool: Tool = {
     if (isPrivateHost(host)) {
       return { findings: [], summary: ["The site is on a private address: it has no public subdomains to check"], tested: "Nothing: private address" };
     }
+    const platform = platformOf(host);
+    if (platform) throw new Error(platformNote(host, platform, "the names around it"));
     const domain = registrableDomain(host);
-    ctx.log(`Attack surface: finding subdomains of ${domain}`);
+    // The subdomain search looks up and opens names across the whole domain: only for a domain the
+    // client has shown they own, never someone else's.
+    if (!(ctx.ownedDomains ?? []).includes(domain)) {
+      throw new Error(
+        `Not connected: the subdomains of ${domain} are searched only once the client proves they own it. Add a permission (or the owner unlock) on the project page, then put its line in ${PROOF_PATH} on ${domain} or in a DNS TXT record at ${PROOF_DNS}.${domain}, and press "Check proof". Until then only ${host} itself is tested.`,
+      );
+    }
+    ctx.log(`Attack surface: finding subdomains of ${domain} (ownership proven)`);
     const { facts, sources, names } = await discover(domain, ctx, systemDns(), { certLogs: ctx.options.certLogs !== "off", limit: Number(ctx.options.limit) || 500 });
     const findings: ToolFinding[] = [];
     for (const s of facts) {

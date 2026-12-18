@@ -1,0 +1,8 @@
+# Answer key: OWASP Juice Shop, the attacks. Only with the owner unlock on your own local copy
+# (never on someone else's site). Source: data/static/challenges.yml.
+
+/rest/user/login: SQL injection in the email field signs in as the admin (' OR 1=1--)
+/rest/products/search: SQL injection in the q parameter (the search answers a database error)
+/#/search: DOM XSS, the search box shows HTML from the address (q parameter)
+/api/Users: a new user can be registered as admin by sending role admin (mass assignment)
+/rest/basket/1: another user's basket can be read by changing the number (broken access control)

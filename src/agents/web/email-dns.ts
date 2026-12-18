@@ -2,7 +2,8 @@ import { finding } from "../../runner/finding.js";
 import { WEB_PRODUCTS } from "../../products.js";
 import type { Finding, Severity } from "../../types.js";
 import type { SiteAgent, SiteContext } from "../types.js";
-import { isPrivateHost, registrableDomain, systemDns, type DnsLookup } from "./domain.js";
+import { NotTestedError } from "../../runner/coverage.js";
+import { isPrivateHost, platformNote, platformOf, registrableDomain, systemDns, type DnsLookup } from "./domain.js";
 import { getText } from "./geo.js";
 
 /**
@@ -160,6 +161,8 @@ async function emailDnsSiteFindings({ origin, browser, log }: SiteContext, looku
     log("Email and DNS security: the site is on a private address, so there is no public DNS to check");
     return [];
   }
+  const platform = platformOf(host);
+  if (platform) throw new NotTestedError(platformNote(host, platform, "its DNS and email records"));
   const domain = registrableDomain(host);
   let res;
   try {

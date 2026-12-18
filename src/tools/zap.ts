@@ -232,10 +232,14 @@ const POLICY = "glv-attack";
 export function readZapActive(alerts: ZapAlert[]): ToolFinding[] {
   const groups = new Map<string, ZapAlert>();
   for (const a of alerts) {
-    if (!RISK[a.risk] || a.confidence === "Low" || a.confidence === "False Positive") continue;
+    if (!RISK[a.risk] || a.confidence === "False Positive") continue;
+    // A low-confidence guess is never a finding of its own; one with a cross-tool key is kept as a
+    // second opinion for the same problem from another tool (confirmOnly).
+    if (a.confidence === "Low" && !(ZAP_KEYS[a.pluginId] && a.param)) continue;
     const page = a.url.split(/[?#]/)[0];
     const key = `${a.pluginId}|${page}|${a.param ?? ""}`;
-    if (!groups.has(key)) groups.set(key, a);
+    const had = groups.get(key);
+    if (!had || (had.confidence === "Low" && a.confidence !== "Low")) groups.set(key, a);
   }
   return [...groups.values()].map((a) => {
     const page = a.url.split(/[?#]/)[0];
@@ -255,6 +259,7 @@ export function readZapActive(alerts: ZapAlert[]): ToolFinding[] {
       pageUrl: page,
       evidence: [a.method && a.url ? `${a.method} ${a.url}` : a.url, a.param ? `parameter: ${a.param}` : "", a.evidence ? `seen: ${a.evidence}` : ""].filter(Boolean).join("\n").slice(0, 1000),
       ...(kind && a.param ? { key: `${kind}:${page}:${a.param}` } : {}),
+      ...(a.confidence === "Low" ? { confirmOnly: true } : {}),
     };
   });
 }
@@ -314,7 +319,8 @@ async function activeScan(ctx: ToolContext): Promise<ToolOutput> {
   signal.throwIfAborted();
   const minutes = Math.min(Number(ctx.options.minutes) || 20, ctx.permit!.maxMinutes);
   const strength = ["LOW", "MEDIUM", "HIGH"].includes(ctx.options.strength) ? ctx.options.strength : "MEDIUM";
-  const urls = [...new Set([ctx.startUrl, ...ctx.urls])].filter((u) => /^https?:/.test(u) && !new RegExp(ZAP_EXCLUDE, "i").test(u)).slice(0, MAX_URLS);
+  // The pages, then the site's own API calls with parameters (a one-page app keeps them there).
+  const urls = [...new Set([ctx.startUrl, ...ctx.urls, ...(ctx.apiUrls ?? [])])].filter((u) => /^https?:/.test(u) && !new RegExp(ZAP_EXCLUDE, "i").test(u)).slice(0, MAX_URLS);
   const origins = [...new Set(urls.map((u) => new URL(u).origin))];
   const rule = `glv-session-${Date.now()}`;
   await call("/JSON/core/action/newSession/", { overwrite: "true" }, signal);
@@ -330,8 +336,12 @@ async function activeScan(ctx: ToolContext): Promise<ToolOutput> {
     // GLV's scan policy: the chosen strength, medium alert threshold, and the outside-callback and memory rules off.
     await call("/JSON/ascan/action/removeScanPolicy/", { scanPolicyName: POLICY }).catch(() => {});
     await call("/JSON/ascan/action/addScanPolicy/", { scanPolicyName: POLICY, alertThreshold: "MEDIUM", attackStrength: strength }, signal);
-    // No catch: if ZAP will not switch these rules off, the scan must not start with them on.
-    await call("/JSON/ascan/action/disableScanners/", { ids: ZAP_ACTIVE_OFF.join(","), scanPolicyName: POLICY }, signal);
+    // No catch: if ZAP will not switch these rules off, the scan must not start with them on. A rule
+    // this ZAP does not have is off already: ZAP refuses the whole list ("Does Not Exist") if one is
+    // missing (practice run: ZAP 2.17 without the beta rules has no 40046 or 40031).
+    const { scanners } = await call<{ scanners?: { id: string }[] }>("/JSON/ascan/view/scanners/", { scanPolicyName: POLICY }, signal);
+    const off = Array.isArray(scanners) ? ZAP_ACTIVE_OFF.filter((id) => scanners.some((s) => s.id === id)) : ZAP_ACTIVE_OFF;
+    if (off.length) await call("/JSON/ascan/action/disableScanners/", { ids: off.join(","), scanPolicyName: POLICY }, signal);
     // Polite and bounded: two threads per host, a short pause between requests, and a time limit.
     await call("/JSON/ascan/action/setOptionThreadPerHost/", { Integer: "2" }, signal);
     await call("/JSON/ascan/action/setOptionDelayInMs/", { Integer: "100" }, signal);
@@ -384,10 +394,13 @@ async function activeScan(ctx: ToolContext): Promise<ToolOutput> {
     const slim = alerts.map(({ pluginId, name, risk, confidence, url, param, evidence, cweid, method }) => ({ pluginId, name, risk, confidence, url, param, evidence, cweid, method }));
     await writeFile(path.join(ctx.outDir, "tool-zap-active.json"), JSON.stringify(slim, null, 2));
     const findings = readZapActive(alerts);
+    const own = findings.filter((f) => !f.confirmOnly).length;
+    const seconds = findings.length - own;
     return {
       findings,
       summary: [
-        `${findings.length} problem${findings.length === 1 ? "" : "s"} rated low or worse`,
+        `${own} problem${own === 1 ? "" : "s"} rated low or worse`,
+        ...(seconds ? [`${seconds} low-confidence hit${seconds === 1 ? "" : "s"} used only to confirm the same problem from another tool`] : []),
         `Attack strength ${strength.toLowerCase()}, ${ZAP_ACTIVE_OFF.length} rules that call outside servers or exhaust memory switched off`,
       ],
       reports: [{ file: "tool-zap-active.json", label: "ZAP active scan alerts (JSON)" }],

@@ -33,7 +33,8 @@ import { forgotPasswordAgent, lockoutAgent, massAssignAgent, salesforceGuestAgen
 import { formFillAgent } from "../app/forms.js";
 import { appInstallAgent } from "./web/pwa.js";
 import { linkGraphAgent, thinContentAgent, urlsAgent } from "./web/seo-site.js";
-import { jsErrorsAgent, mixedContentAgent, resourcesAgent } from "./web/signals.js";
+import { hangingRequestsAgent, jsErrorsAgent, mixedContentAgent, resourcesAgent } from "./web/signals.js";
+import { cleanConsoleAgent } from "./web/console-clean.js";
 import {
   crawlabilityAgent,
   duplicatesAgent,
@@ -45,6 +46,7 @@ import {
 import { speedAgent } from "./web/speed.js";
 import { consentGateAgent } from "./web/consent.js";
 import { coverAgent, cutTextAgent, overlapAgent, overlapPhoneAgent, readabilityAgent, tabletAgent } from "./web/ui.js";
+import { formFrictionAgent } from "./web/friction.js";
 import { seoAuditAgent } from "../seo/audit.js";
 import { geoAgent, securityTxtAgent } from "./web/geo.js";
 import { cloakingAgent, hackedAgent } from "./web/hacked.js";
@@ -58,6 +60,7 @@ import { hreflangAgent, localSeoAgent, socialPreviewAgent } from "./web/seo-more
 import { jsRenderAgent } from "./web/js-render.js";
 import { aaaAgent, colourVisionAgent } from "./web/a11y-more.js";
 import { visualLayoutAgent } from "./web/visual-layout.js";
+import { HUMAN_CHECK_AGENTS } from "./web/human-checks.js";
 import { frontendProfileAgent } from "./web/frontend-profile.js";
 import { slowCallsAgent } from "./web/slow-calls.js";
 import { a11yEngine2Agent, carbonAgent, hipaaAgent, imageVideoSeoAgent, mediaA11yAgent } from "./web/p3-agents.js";
@@ -79,6 +82,7 @@ export const WEB_AGENTS: WebAgent[] = [
   securityHeadersAgent,
   httpsAgent,
   mixedContentAgent,
+  hangingRequestsAgent,
   exposedFilesAgent,
   wordpressAgent,
   privacyAgent,
@@ -92,6 +96,8 @@ export const WEB_AGENTS: WebAgent[] = [
   screenReaderAgent,
   motionAgent,
   readabilityAgent,
+  // Round 10 (Lucky: usability beyond fixed rules): what an enquiry form asks before it can be sent.
+  formFrictionAgent,
   // Using the site: form limits, random clicking, screen sizes, other browsers, search.
   formFieldsAgent,
   monkeyAgent,
@@ -163,8 +169,14 @@ export const WEB_AGENTS: WebAgent[] = [
   hipaaAgent,
   consentProofAgent,
   pciScriptAgent,
+  // Round 9: the home page again in a fresh browser, as a new visitor and after accepting cookies.
+  cleanConsoleAgent,
   // Testing handbook: back and forward, downloads, caching, cookies, navigation, spelling, reliability.
   ...HANDBOOK_WEB_AGENTS,
+  // "Test like a human" (December 2026): analytics firing, embeds, media, social links, redirects,
+  // error page, field formats, CSRF, HTTP methods, JS secrets, password rules, HTTP/2 + CDN,
+  // outside services, domain expiry, dark mode.
+  ...HUMAN_CHECK_AGENTS,
   // Checks for one kind of product: store pages, and the private pages of web apps, SaaS and CRMs.
   ...PRODUCT_AGENTS,
   // Signed-in apps (CRM, ERP, SaaS...): app calls, lists and tables, ID numbers, CSRF, tokens, and

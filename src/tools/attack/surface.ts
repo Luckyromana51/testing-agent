@@ -42,6 +42,8 @@ export async function buildSurface(ctx: ToolContext, http: AttackHttp): Promise<
 
   const all: ProbeTarget[] = [];
   for (const page of pages) all.push(...addressParams(page));
+  // A one-page app's parameters are in its own API calls (/rest/products/search?q=), not its pages.
+  for (const call of (ctx.apiUrls ?? []).filter(safe)) all.push(...addressParams(call));
   for (const page of pages.slice(0, MAX_PAGES_FETCHED)) {
     if (http.left() <= 0) break;
     try {

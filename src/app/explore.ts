@@ -45,7 +45,9 @@ const sameScreen = (a: string, b: string) => normaliseUrl(a) === normaliseUrl(b)
  * screen for it: the app routes by hash. A # that points at a place on the page (an element with
  * that id) is an anchor, not a screen.
  */
-async function hashRouteClick(page: Page, before: string, now: string): Promise<boolean> {
+const screenText = (page: Page) => page.evaluate("document.body ? document.body.innerText.replace(/\\s+/g, ' ').trim().slice(0, 20000) : ''").catch(() => "") as Promise<string>;
+
+async function hashRouteClick(page: Page, before: string, now: string, beforeText?: string): Promise<boolean> {
   let a: URL, b: URL;
   try {
     a = new URL(before);
@@ -60,7 +62,10 @@ async function hashRouteClick(page: Page, before: string, now: string): Promise<
   const anchor = await page
     .evaluate((x) => Boolean(document.getElementById(x) || document.getElementsByName(x).length), id)
     .catch(() => true);
-  return !anchor;
+  if (anchor) return false;
+  // Round 7 (Lucky): /#home, /#work, /#projects showing the same page are not screens.
+  if (beforeText !== undefined && (await screenText(page)) === beforeText) return false;
+  return true;
 }
 
 /** The menu items now visible on the page, each marked so it can be clicked again. */
@@ -193,11 +198,12 @@ export async function exploreApp(context: BrowserContext, startUrl: string, opts
       const el = page.locator(`[data-glv-x="${it.key}"]`).first();
       if (!(await el.isVisible().catch(() => false))) continue;
       const before = page.url();
+      const beforeText = isHashRouted(origin) ? undefined : await screenText(page);
       const clicked = await el.click({ timeout: 3_000 }).then(() => true, () => false);
       if (!clicked) continue;
       await settle(page);
       const now = page.url();
-      if (!isHashRouted(origin) && (await hashRouteClick(page, before, now))) {
+      if (!isHashRouted(origin) && (await hashRouteClick(page, before, now, beforeText))) {
         markHashRouted(origin);
         log("App explorer: this app changes screens with the address after # (like #work), so each one is tested as its own screen");
         // The screen this click started from was noted before its # counted: note it again with it.

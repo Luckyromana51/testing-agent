@@ -1,7 +1,10 @@
+import { FIXED_KIND_JS } from "./fixed-kind.js";
+import { PREVIEW_SELECTOR } from "./preview.js";
 import { finding } from "../../runner/finding.js";
 import { WEB_PRODUCTS } from "../../products.js";
 import type { Finding } from "../../types.js";
 import type { PageAgent } from "../types.js";
+import { MARK_JS } from "./shot.js";
 import { DESCRIBE_JS } from "./guard.js";
 
 /**
@@ -23,6 +26,7 @@ const MOVING = `'[class*="carousel"], [class*="slider"], [class*="swiper"], [cla
  */
 export const OVERLAP_JS = `(function () {
   var describe = ${DESCRIBE_JS};
+  var MARK = ${MARK_JS};
   var vw = innerWidth;
   var clipCache = new Map();
   var alpha = function (c) { var m = /rgba?\\(([^)]+)\\)/.exec(c); if (!m) return 1; var p = m[1].split(/[ ,\\/]+/).filter(Boolean); return p.length > 3 ? parseFloat(p[3]) : 1; };
@@ -37,6 +41,16 @@ export const OVERLAP_JS = `(function () {
     return o;
   };
   var faded = function (el) { return opacityOf(el) < 0.3 || alpha(getComputedStyle(el).color) < 0.3; };
+  var pinCache = new Map();
+  /** Inside a bar that stays on screen (position: fixed or sticky): page text scrolls under it by design. */
+  var pinned = function (el) {
+    if (!el || el === document.body || el === document.documentElement) return false;
+    if (pinCache.has(el)) return pinCache.get(el);
+    var pos = getComputedStyle(el).position;
+    var v = pos === "fixed" || pos === "sticky" || pinned(el.parentElement);
+    pinCache.set(el, v);
+    return v;
+  };
   /** The part of the page an element may draw on: its ancestors that hide overflow cut it. */
   var clipOf = function (el) {
     if (clipCache.has(el)) return clipCache.get(el);
@@ -65,7 +79,7 @@ export const OVERLAP_JS = `(function () {
     if (!el || /^(SCRIPT|STYLE|NOSCRIPT|OPTION|TEXTAREA|TITLE)$/.test(el.tagName)) continue;
     scanned++;
     if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
-    if (el.closest(${MOVING}) || faded(el)) continue;
+    if (el.closest(${MOVING}) || faded(el) || pinned(el)) continue;
     var clip = clipOf(el);
     var range = document.createRange();
     range.selectNodeContents(node);
@@ -101,7 +115,10 @@ export const OVERLAP_JS = `(function () {
       if (w * h < 0.3 * smaller || w * h < 60) return;
       if (Math.max(p.size, q.size) > 2 * Math.min(p.size, q.size)) return;
       var name = describe(q.el) + "  overlaps  " + describe(p.el);
-      if (!pairs.has(name)) pairs.set(name, true);
+      if (!pairs.has(name)) {
+        pairs.set(name, true);
+        if (pairs.size <= 3) { MARK(q.el, "overlap"); MARK(p.el, "overlap"); }
+      }
     });
     for (var x = x0; x <= x1; x++) for (var y = y0; y <= y1; y++) {
       var k = key(x, y);
@@ -124,6 +141,7 @@ const overlapFinding = (pairs: string[], url: string, phone: boolean): Finding[]
           pageUrl: url,
           evidence: list(pairs),
           count: pairs.length,
+          marked: "overlap",
         }),
       ]
     : [];
@@ -164,6 +182,7 @@ export const overlapPhoneAgent: PageAgent = {
  */
 const CUT_JS = `(function () {
   var describe = ${DESCRIBE_JS};
+  var MARK = ${MARK_JS};
   var out = [];
   var els = document.querySelectorAll("button, a, label, h1, h2, h3, h4, h5, h6, th, td, li, dt, dd, [role=button], [role=tab], [role=menuitem], span, div, p");
   var inline = /^(B|I|EM|STRONG|SMALL|SPAN|SVG|IMG|ABBR|CODE|SUB|SUP|MARK|BR|WBR)$/;
@@ -183,7 +202,10 @@ const CUT_JS = `(function () {
     if (el.closest(${MOVING})) continue;
     var wide = hides(cs.overflowX) && el.scrollWidth > el.clientWidth + 3;
     var tall = hides(cs.overflowY) && el.scrollHeight > el.clientHeight + 3 && el.clientHeight < 2.2 * (parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.3);
-    if (wide || tall) out.push(describe(el) + (wide ? "  (cut at the side)" : "  (cut at the bottom)"));
+    if (wide || tall) {
+      out.push(describe(el) + (wide ? "  (cut at the side)" : "  (cut at the bottom)"));
+      if (out.length <= 4) MARK(el, "cut-text");
+    }
   }
   return out;
 })()`;
@@ -212,6 +234,7 @@ export const cutTextAgent: PageAgent = {
         pageUrl: url,
         evidence: list(cut),
         count: cut.length,
+        marked: "cut-text",
       }),
     ];
   },
@@ -226,6 +249,7 @@ export const cutTextAgent: PageAgent = {
  */
 const COVER_JS = `(function () {
   var describe = ${DESCRIBE_JS};
+  var fixedKind = ${FIXED_KIND_JS};
   var vw = innerWidth, vh = innerHeight;
   var bars = [], popups = [];
   var spans = [];
@@ -247,14 +271,15 @@ const COVER_JS = `(function () {
     if (bottom - top < 10 || right - left < 0.6 * vw) continue;
     var hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
     if (!hit || (hit !== el && !el.contains(hit))) continue;
+    // Round 12: a full-screen 3D canvas, an app's root box or a side rail is the page, not a cover.
+    var kind = fixedKind(el);
+    if (!kind) continue;
     var text = (el.innerText || "").toLowerCase();
-    var dialog = el.matches("dialog, [role=dialog], [role=alertdialog], [aria-modal=true]") || !!el.querySelector("[role=dialog], [aria-modal=true]");
     var legal = /cookie|consent|gdpr|privacy|age verification|are you (over )?18|kuki/.test(text);
-    if (bottom - top > 0.5 * vh) {
-      if (!legal) popups.push(describe(el) + " covers " + Math.round(100 * (bottom - top) / vh) + "% of the screen");
+    if (kind !== "bar") {
+      if (bottom - top > 0.5 * vh && !legal) popups.push(describe(el) + " covers " + Math.round(100 * (bottom - top) / vh) + "% of the screen");
       continue;
     }
-    if (dialog) continue;
     spans.push([top, bottom]);
     bars.push(describe(el) + ": " + Math.round(bottom - top) + " px");
   }
@@ -325,10 +350,20 @@ const READ_JS = `(function () {
     var lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.2;
     var lines = Math.round(el.getBoundingClientRect().height / lh);
     if (lines < 3) continue;
-    var perLine = text.length / lines;
-    // Scripts without spaces between words (Chinese, Japanese, Thai) carry more meaning per character.
+    // Round 10 (Lucky: "'Lines too long' is measured in characters on Hindi text. Measure by rendered
+    // width or words"): words a line and the column's width in ems, so Hindi (whose letters carry
+    // vowel signs that count as characters) is measured like any other language.
+    // Scripts without spaces between words (Chinese, Japanese, Thai) are left out: words cannot be counted.
     if (/[\\u0E00-\\u0E7F\\u3040-\\u30FF\\u4E00-\\u9FFF]/.test(text)) continue;
-    if (perLine > 120 && long.length < 20) long.push(describe(el) + ": about " + Math.round(perLine) + " characters a line");
+    var words = text.split(" ").length;
+    var perLine = words / lines;
+    var px = Math.round(el.getBoundingClientRect().width);
+    var widthEm = px / (parseFloat(cs.fontSize) || 16);
+    // Indian scripts (Hindi, Bengali, Tamil...): vowel signs count as characters, so the column's
+    // rendered width decides. Other scripts: characters on each rendered line, as before.
+    var indic = /[\\u0900-\\u0DFF]/.test(text);
+    var chars = text.length / lines;
+    if ((indic ? widthEm > 55 : chars > 120) && long.length < 20) long.push(describe(el) + ": about " + (indic ? "" : Math.round(chars) + " characters and ") + Math.round(perLine) + " words a line, " + px + " px wide, " + Math.round(widthEm) + " times the font size");
   }
   return { long: long, justified: justified };
 })()`;
@@ -336,7 +371,7 @@ const READ_JS = `(function () {
 export const readabilityAgent: PageAgent = {
   id: "ui.readability",
   name: "Reading comfort",
-  description: "Finds paragraphs with lines too long to read easily on a desktop screen (over 120 characters), and justified text, which leaves uneven gaps that make reading hard for people with dyslexia (WCAG 1.4.8).",
+  description: "Finds paragraphs with lines too long to read easily on a desktop screen (over 120 characters on each rendered line; for Hindi and other Indian scripts, a column wider than 55 times the font size, since their vowel signs count as characters), and justified text, which leaves uneven gaps that make reading hard for people with dyslexia (WCAG 1.4.8).",
   category: "accessibility",
   engine: "web",
   products: WEB_PRODUCTS,
@@ -353,7 +388,7 @@ export const readabilityAgent: PageAgent = {
           severity: "low",
           title: `${r.long.length} paragraph${r.long.length === 1 ? " has" : "s have"} lines too long to read easily`,
           detail:
-            "Readers lose their place when lines run past about 80 characters (WCAG 1.4.8 asks for 80 at most). Limit the text column, for example max-width: 70ch on paragraphs.",
+            "Readers lose their place when lines run past about 80 characters, or 12 to 15 words (WCAG 1.4.8 asks for 80 at most). Limit the text column, for example max-width: 70ch on paragraphs.",
           pageUrl: url,
           evidence: list(r.long),
           count: r.long.length,
@@ -397,6 +432,7 @@ const TABLET_JS = `(function () {
   var targets = document.querySelectorAll("a[href], button, input:not([type=hidden]), select, [role=button]");
   for (var i = 0; i < targets.length && out.small.length < 8; i++) {
     var el = targets[i]; if (!shown(el)) continue;
+    try { if (el.closest(${JSON.stringify(PREVIEW_SELECTOR)})) continue; } catch (e) {}
     var r = el.getBoundingClientRect();
     if ((r.width < 24 || r.height < 24) && (el.innerText || "").trim().length < 3 && r.top < innerHeight * 3) out.small.push((el.getAttribute("aria-label") || el.tagName.toLowerCase()) + " " + Math.round(r.width) + "x" + Math.round(r.height));
   }
@@ -413,6 +449,7 @@ export const tabletAgent: PageAgent = {
   products: WEB_PRODUCTS,
   stage: "tablet",
   skipErrorPages: true,
+  recheck: true,
   async run({ page, url }) {
     const out: Finding[] = [];
     const r = (await page.evaluate(TABLET_JS)) as { overflow: number; navLinks: number; toggles: number; hiddenNav: number; small: string[] };
@@ -427,7 +464,7 @@ export const tabletAgent: PageAgent = {
     }
     const pairs = (await page.evaluate(OVERLAP_JS)) as string[];
     if (pairs.length) {
-      out.push(finding({ category: "mobile", rule: "ui:text-overlap-tablet", severity: "medium", title: `Text is drawn over other text in ${pairs.length} place${pairs.length === 1 ? "" : "s"} on a tablet`, detail: "At a tablet's width (820 px) text that fitted on a desktop wraps and runs into other text. Look for fixed heights and position: absolute.", pageUrl: url, evidence: list(pairs), count: pairs.length }));
+      out.push(finding({ category: "mobile", rule: "ui:text-overlap-tablet", severity: "medium", title: `Text is drawn over other text in ${pairs.length} place${pairs.length === 1 ? "" : "s"} on a tablet`, detail: "At a tablet's width (820 px) text that fitted on a desktop wraps and runs into other text. Look for fixed heights and position: absolute.", pageUrl: url, evidence: list(pairs), count: pairs.length, marked: "overlap" }));
     }
     return out;
   },

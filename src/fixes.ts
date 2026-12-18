@@ -1,4 +1,5 @@
 import { MOBILE_FIXES } from "./fixes-mobile.js";
+import { HUMAN_FIXES, humanPatternFix } from "./fixes-human.js";
 import { HANDBOOK_FIXES } from "./fixes-handbook.js";
 import { WEB_AGENT_FIXES } from "./fixes-web.js";
 import { P1_FIXES, p1PatternFix } from "./fixes-p1.js";
@@ -102,6 +103,10 @@ const FIXES: Record<string, Fix> = {
   "console-error-third-party": {
     steps: "Check the widget's settings or update its embed code. Remove widgets you no longer use.",
     effort: "minutes",
+  },
+  "server-error-response": {
+    steps: "Open the server's error log (Hostinger: Websites > Advanced > Error logs, or the app's own log) at the time of the test, find the request that failed, and fix the code or the database query behind it.",
+    effort: "hours",
   },
   "broken-resource": {
     steps: "Fix the file paths in the theme or template, or upload the missing files. Check case: Linux servers treat Logo.png and logo.png as different files.",
@@ -415,6 +420,10 @@ const FIXES: Record<string, Fix> = {
     effort: "hours",
   },
   "slow-page": { steps: "Lazy-load images and videos below the first screen and defer third-party scripts until after load.", effort: "hours" },
+  "perf:dom-size": {
+    steps: "Split long lists and tables into pages (or load more as the visitor scrolls), remove hidden duplicate menus, and simplify deeply nested page-builder sections.",
+    effort: "hours",
+  },
   "heavy-page": {
     steps: "Convert images to WebP or AVIF at the size they are shown, lazy-load videos, and remove unused scripts and fonts.",
     code: [{ label: "HTML", snippet: '<img src="photo.webp" loading="lazy" width="800" height="600" alt="...">' }],
@@ -857,16 +866,17 @@ function toolFix(rule: string, detail: string): Fix | undefined {
 /** The fix for a finding, or a general one built from the finding's own text. */
 export function fixFor(f: Pick<Finding, "rule" | "detail">): Fix {
   if (f.rule === "ios:missing-purpose") return missingPurposeFix(f.detail);
-  const known = FIXES[f.rule] ?? ENGINE_FIXES[f.rule] ?? WEB_AGENT_FIXES[f.rule] ?? MOBILE_FIXES[f.rule] ?? HANDBOOK_FIXES[f.rule] ?? P1_FIXES[f.rule] ?? p1PatternFix(f.rule) ?? P2_FIXES[f.rule] ?? p2PatternFix(f.rule) ?? P3_FIXES[f.rule] ?? p3PatternFix(f.rule) ?? P4_FIXES[f.rule];
+  const known = FIXES[f.rule] ?? ENGINE_FIXES[f.rule] ?? WEB_AGENT_FIXES[f.rule] ?? MOBILE_FIXES[f.rule] ?? HANDBOOK_FIXES[f.rule] ?? P1_FIXES[f.rule] ?? p1PatternFix(f.rule) ?? P2_FIXES[f.rule] ?? p2PatternFix(f.rule) ?? P3_FIXES[f.rule] ?? p3PatternFix(f.rule) ?? P4_FIXES[f.rule] ?? HUMAN_FIXES[f.rule] ?? humanPatternFix(f.rule);
   if (known) return known;
   if (/^(android|ios):secret-/.test(f.rule)) return MOBILE_SECRET;
   if (/^code:secret-/.test(f.rule)) return ROTATE_SECRET;
   const tool = toolFix(f.rule, f.detail);
   if (tool) return tool;
   if (f.rule.startsWith("axe:")) {
-    const link = f.detail.match(/https:\/\/dequeuniversity\.com\S+/)?.[0];
+    // Round 12 (real demo run: "for this accessibility rule):"): the link stops before a closing bracket or full stop.
+    const link = f.detail.match(/https:\/\/dequeuniversity\.com[^\s)]+/)?.[0]?.replace(/[.,;]+$/, "");
     return {
-      steps: `Follow the step-by-step guide for this accessibility rule${link ? ` at ${link}` : ""}. It shows passing and failing code examples.`,
+      steps: `Follow Deque's step-by-step guide for this accessibility rule${link ? ` (${link})` : ""}: it shows passing and failing code examples.`,
       effort: "minutes",
     };
   }
@@ -874,4 +884,4 @@ export function fixFor(f: Pick<Finding, "rule" | "detail">): Fix {
 }
 
 /** Rules that have a written fix (used by tests to keep the list complete). */
-export const FIX_RULES = [...Object.keys(FIXES), ...Object.keys(ENGINE_FIXES), ...Object.keys(WEB_AGENT_FIXES), ...Object.keys(MOBILE_FIXES), ...Object.keys(HANDBOOK_FIXES), ...Object.keys(P1_FIXES), ...Object.keys(P2_FIXES), ...Object.keys(P3_FIXES), ...Object.keys(P4_FIXES)];
+export const FIX_RULES = [...Object.keys(FIXES), ...Object.keys(ENGINE_FIXES), ...Object.keys(WEB_AGENT_FIXES), ...Object.keys(MOBILE_FIXES), ...Object.keys(HANDBOOK_FIXES), ...Object.keys(P1_FIXES), ...Object.keys(P2_FIXES), ...Object.keys(P3_FIXES), ...Object.keys(P4_FIXES), ...Object.keys(HUMAN_FIXES)];

@@ -1,3 +1,6 @@
+import { classifyReason } from "./outcomes.js";
+import { needsLine } from "./handbook-needs.js";
+import type { ToolInfo } from "./tools/types.js";
 import type { Finding, ProductType, ScanResult } from "./types.js";
 
 /**
@@ -27,7 +30,12 @@ export interface HandbookType {
   manual?: string;
 }
 
-export type HandbookStatus = "fails" | "passes" | "platform" | "not-run" | "manual";
+/**
+ * A testing type's result. "not-run": a check of the type should have run but could not;
+ * "not-connected": its checks need an optional connection or permission the project does not have;
+ * "off": none of its checks was part of this test (switched off or not chosen).
+ */
+export type HandbookStatus = "fails" | "passes" | "partial" | "platform" | "not-run" | "not-connected" | "not-applicable" | "off" | "manual";
 
 export interface HandbookRow extends HandbookType {
   status: HandbookStatus;
@@ -38,6 +46,12 @@ export interface HandbookRow extends HandbookType {
   cases: number;
   /** Names of the agents and tools that ran it. */
   ranBy: string[];
+  /** What was really done for it (tasks, steps, what was checked), when a tool keeps a log. */
+  proof?: string;
+  /** Pictures that back the proof. */
+  shots?: string[];
+  /** Round 11 (C-B1): for a type that was not part of this test, what to connect or switch on. */
+  needs?: string;
 }
 
 export interface HandbookReport {
@@ -86,7 +100,7 @@ t("Regression testing", "Check changes did not break what worked.", ALL, { platf
 t("Retesting (confirmation)", "Re-run failed checks to confirm a fix.", ALL, { platform: "Mark an issue fixed and re-test: it closes only when the check passes again." });
 t("Positive testing", "Valid input and normal use must work.", RUN, { agents: ["func.search", "app.tables", "api.availability", "api.contract", "func.form-fields"] });
 t("Negative testing", "Invalid, missing or unexpected input must be handled safely.", RUN, { agents: ["func.form-fields", "api.negative", "api.errors", "func.not-found-page", "web.soft-404"], tools: ["schemathesis"] });
-t("Exploratory testing", "Learn and test the app while exploring it.", ["website", "app", "mobile"], { agents: ["func.monkey"], tools: ["appium"], platform: "The app explorer opens every screen and menu it finds on signed-in apps and phones." });
+t("Exploratory testing", "Learn and test the app while exploring it.", ["website", "app", "mobile"], { agents: ["func.monkey"], tools: ["appium", "ai-tester"], platform: "The app explorer opens every screen and menu it finds on signed-in apps and phones." });
 t("Ad-hoc testing", "Informal checks without a script.", ["website", "app", "mobile"], { agents: ["func.monkey"], manual: "Random clicks and taps are automated; a person's own ad-hoc tests are logged as issues." });
 t("Alpha testing", "Internal testing before release.", ALL, { manual: "Run on a test copy or staging address (mark the project as a test copy)." });
 t("Beta testing", "Real users try a limited release.", ALL, { manual: "Real users take part; the speed snippet (real visitors) and crash reports show how it goes." });
@@ -105,7 +119,7 @@ t("Capacity testing", "The most load that still meets targets.", ["website", "ap
 t("Concurrency testing", "Simultaneous actions, race conditions.", ["website", "app", "api"], { agents: ["rel.repeat", "api.http"], rules: ["rel:slow-with-five", "api:concurrency"] });
 t("Reliability testing", "Consistent operation over time.", ["website", "app", "api"], { agents: ["rel.repeat", "api.http"], platform: "Scheduled tests and the uptime watch repeat the checks every day.", rules: ["rel:*", "api:not-idempotent"] });
 t("Recovery testing", "Restore after crashes and outages.", ["code", "mobile"], { agents: ["code.container"], tools: ["appium"], rules: ["compose:no-restart", "k8s:no-probes", "container:no-healthcheck", "device:state-lost"], manual: "Restoring a real server after an outage is done by the operations team." });
-t("Usability testing", "Easy to learn and efficient to use.", ["website", "app", "mobile"], { agents: ["ui.readability", "ui.cover", "func.navigation", "web.mobile"], manual: "Real users' opinions need a usability session; the agents catch the measurable problems." });
+t("Usability testing", "Easy to learn and efficient to use.", ["website", "app", "mobile"], { agents: ["ui.readability", "ui.cover", "func.navigation", "web.mobile", "ux.form-friction"], tools: ["ai-tester"], rules: ["ux:form-friction", "seo:deep-page"], manual: "Real users' opinions need a usability session; the agents catch the measurable problems." });
 t("Accessibility testing", "Usable by people with disabilities.", ["website", "app", "mobile"], { agents: A11Y, tools: ["mac-voiceover", "appium"], rules: ["axe:*", "a11y:*"] });
 t("Compatibility testing", "Browsers, devices, systems.", ["website", "app", "mobile"], { agents: ["func.browsers", "func.devices", "web.tablet", "web.mobile"], tools: ["mac-safari", "appium"] });
 t("Portability testing", "How easily it moves to another platform.", ["code"], { agents: ["code.container"], rules: ["container:unpinned-image"] });
@@ -120,7 +134,7 @@ t("Decision table testing", "Combinations of business rules.", ["app", "api"], {
 t("State transition testing", "Valid and invalid moves between states.", ["website", "app", "mobile"], { agents: ["app.session", "app.two-step", "func.back-forward"], tools: ["appium"] });
 t("Use case testing", "Tests from user goals.", ["website", "app", "mobile", "api"], { platform: "User journeys, App journeys and API scenarios are written from the use cases." });
 t("Error guessing", "Experience-based likely failures.", RUN, { agents: ["web.content", "content.spelling", "web.exposed-files", "func.not-found-page", "api.errors"] });
-t("Pairwise testing", "Every pair of parameter values once.", ["website", "api"], { manual: "Not automatic yet: list the combinations as journeys or API scenarios." });
+t("Pairwise testing", "Every pair of parameter values once.", ["website", "api"], { tools: ["pairwise"], rules: ["pairwise:*"] });
 t("Combinatorial testing", "Selected combinations of many inputs.", ["website", "api"], { tools: ["schemathesis"], manual: "Schemathesis combines API parameters; for forms, list the combinations as journeys." });
 t("Cause-effect graphing", "Map input conditions to outputs.", ALL, { manual: "A design technique for writing test cases; record the cases as journeys or scenarios." });
 t("Checklist-based testing", "A prepared checklist for consistent coverage.", ALL, { platform: "Each agent is a checklist that runs the same way on every test, and the WCAG tab is the accessibility checklist." });
@@ -269,7 +283,7 @@ t("Backup & restore testing", "Backups complete and restorable.", ["code"], { ma
 t("Data reconciliation testing", "Records and totals match across systems.", ["api"], { manual: "Write API scenarios that compare totals from both systems." });
 
 s("Accessibility testing");
-t("Keyboard accessibility", "Everything works without a mouse.", WEB, { agents: ["a11y.keyboard"] });
+t("Keyboard accessibility", "Everything works without a mouse: every page tabbed through, and a form filled in with the keyboard alone up to its send button.", WEB, { agents: ["a11y.keyboard"], tools: ["ai-tester"], rules: ["ai-tester:keyboard-form"] });
 t("Screen reader testing", "Labels, roles, names and reading order.", ["website", "app", "mobile"], { agents: ["a11y.screen-reader", "web.accessibility"], tools: ["mac-voiceover"] });
 t("Colour contrast testing", "Text and controls have enough contrast.", ["website", "app", "mobile"], { agents: ["web.accessibility"], tools: ["appium"], rules: ["axe:color-contrast", "device:low-contrast", "device:dark-mode-low-contrast"] });
 t("Alt text testing", "Meaningful text for informative images.", WEB, { agents: ["web.accessibility", "web.seo"], rules: ["axe:image-alt", "seo:img-alt"] });
@@ -375,17 +389,18 @@ t("GEO / AI search readiness", "Can AI search find, read and quote the site.", [
 t("PCI DSS", "Card data security.", ["website", "code"], { agents: ["store.checkout", "code.database", "web.https"], rules: ["db:stores-cvv", "db:sensitive-column"] });
 t("ISO/IEC 25010", "Software quality model.", ALL, { platform: "The report's categories (functional, performance, security, accessibility, compatibility) follow its quality attributes." });
 
-s("2026 gap report (wave 2)");
+s("AI, compliance and modern checks");
 t("RAG answer quality", "Correct, sourced answers from the client's own documents, with no made-up facts.", ["website", "app"], { tools: ["ai-eval"], rules: ["aieval:*"] });
 t("AI agent and tool-use safety", "An AI agent cannot run tools, send email or change data beyond what it should.", ["website", "app"], { tools: ["ai-redteam"], rules: ["ai:agency-*"] });
 t("AI regression and drift", "A fixed question set, run over time; alert when answers get worse after a model or prompt change.", ["website", "app"], { tools: ["ai-eval"], rules: ["aieval:regression", "aieval:low-score"] });
 t("MCP server security", "Tool poisoning, over-broad tools and missing auth on MCP servers.", ["api"], { tools: ["mcp-attack"], rules: ["mcp:*"] });
 t("Lookalike / typosquat domains", "Typo domains a phisher could register in your name.", ["website", "app"], { tools: ["lookalike"], rules: ["lookalike:*"] });
-t("Race conditions", "The same once-only action sent at the exact same instant.", ["website", "app", "api"], { tools: ["race"], rules: ["race:*"] });
+t("Race conditions", "The same once-only action sent at the exact same instant.", ["website", "app", "api"], { tools: ["race"], rules: ["race:*", "ai-tester:double-submit"] });
+t("Error handling (pages and tools)", "No connection, a server error (500), a slow server and trying again: the visitor is told, and nothing is lost.", ["website", "app"], { rules: ["ai-tester:form-offline", "ai-tester:form-server-error", "ai-tester:slow-server", "ai-tester:retry-after-error"], manual: "The AI tester (Tested like a human) makes these failures in its own browser when the site has a form or a file tool." });
 t("HTTP smuggling, cache poisoning, host header", "Front-end and back-end read a request differently.", ["website", "app"], { tools: ["glv-attack"], rules: ["attack:request-smuggling", "attack:cache-poisoning", "sec:host-header-*"] });
 t("OAuth / OpenID / SAML flaws", "Redirect tricks, missing state/PKCE, unsigned SAML.", ["website", "app"], { agents: ["sec.oauth"], rules: ["oauth:*", "saml:*"] });
 t("File upload attacks", "Web shells, script in SVG, huge files, EXIF location in photos.", ["website", "app"], { agents: ["app.file-upload", "privacy.photo-exif"], rules: ["app:upload-runs-code", "privacy:photo-*"] });
-t("Business logic (stores)", "Negative prices, fractional or huge quantities, coupon stacking.", ["website"], { tools: ["glv-attack"], rules: ["logic:*"] });
+t("Business logic (stores)", "Negative prices, fractional or huge quantities, coupon stacking.", ["website"], { tools: ["glv-attack"], rules: ["logic:*", "ai-tester:cart-quantity", "ai-tester:cart-coupon"] });
 t("Network vulnerability scan", "Known CVEs on every open service of the client's servers.", ["website", "app", "api"], { tools: ["ports"], rules: ["netscan:*"] });
 t("Cloud account posture", "Public buckets, open security groups, no MFA, logging off (AWS/GCP/Azure).", ["website", "app", "api", "code"], { tools: ["cloud"], rules: ["cloud:*"] });
 t("Server hardening score", "CIS-style audit of Linux servers (firewall, updates, kernel, SSH).", ["website", "app"], { tools: ["conn-ssh"], rules: ["server:*", "certin:*"] });
@@ -399,7 +414,7 @@ t("API breaking-change and lint", "Diff two OpenAPI files for breaking changes; 
 t("API mocks / service virtualisation", "Fake a payment gateway or third-party API for tests.", ["api"], { tools: ["api-mock"] });
 t("Payment gateway test flows", "Razorpay, Stripe, PayU, PayPal, UPI test-mode payment, failure and refund.", ["website", "api"], { tools: ["payments"], rules: ["payments:*"] });
 t("Email template testing", "HTML email in Gmail/Outlook widths, dark mode, links, unsubscribe, spam score.", ["website", "app"], { tools: ["email-render"], rules: ["email:*"] });
-t("Pairwise / combinatorial for forms", "The smallest set of input combinations that covers all value pairs.", RUN, { tools: ["pairwise"], rules: ["pairwise:*"] });
+t("Pairwise / combinatorial for forms", "The smallest set of input combinations that covers all value pairs.", RUN, { tools: ["pairwise"], rules: ["pairwise:*", "ai-tester:form-combos"] });
 t("Export tests as code", "Download journeys as Playwright / Appium files the client keeps.", RUN, { tools: ["export-code"] });
 t("Local SEO", "Consistent name/address/phone, LocalBusiness schema, map, Google Business.", ["website"], { agents: ["seo.local"], rules: ["seo:no-localbusiness-schema", "seo:nap-*", "seo:no-map", "seo:no-gbp-link"] });
 t("hreflang / international SEO", "Return links, valid language codes, x-default.", ["website"], { agents: ["seo.hreflang"], rules: ["seo:hreflang-*"] });
@@ -421,7 +436,7 @@ t("In-app and India browsers", "WhatsApp/Instagram/Facebook webviews, Samsung, O
 t("Consent proof (GDPR/DPDP)", "Trackers before consent, a real Reject button, Reject actually rejects.", ["website", "app"], { agents: ["privacy.consent-proof"], rules: ["privacy:tracker-before-consent", "privacy:reject-not-honoured", "privacy:no-reject-button"] });
 t("PCI DSS 4.0 script controls", "Script inventory and integrity on payment pages (6.4.3, 11.6.1).", ["website"], { agents: ["sec.pci-scripts"], rules: ["pci:*"] });
 
-s("2026 gap report (wave 3)");
+s("Code, infrastructure and store checks");
 t("Model file security", "Unsafe pickle model files (.pkl/.pt) that run code when loaded.", ["code"], { tools: ["model-security"], rules: ["model:*"] });
 t("Infrastructure-as-code checks", "Terraform/CloudFormation/Kubernetes/Dockerfile safety rules.", ["code"], { tools: ["iac"], rules: ["iac:*"] });
 t("Code fuzzing readiness", "Property-based/fuzz testing (fast-check, Hypothesis, Jazzer).", ["code"], { tools: ["code-fuzz"], rules: ["fuzz:*"] });
@@ -450,7 +465,7 @@ t("SOC 2 / ISO 27001 evidence", "Maps GLV's scans to audit controls as an eviden
 t("Backlink index (Common Crawl)", "Who links to the site, from Common Crawl's open web graph.", ["website", "app"], { tools: ["backlinks"], rules: ["backlink:*"] });
 t("Store listing checks", "Data-safety form / privacy labels match the app; size limits.", ["mobile"], { tools: ["store-listing"], rules: ["store:*"] });
 t("In-app purchases & subscriptions", "Billing library, server-side receipt validation, buy/restore/cancel/refund.", ["mobile"], { tools: ["iap"], rules: ["iap:*"] });
-s("2026 gap report (wave 4)");
+s("Specialist checks");
 t("IAST (interactive app testing)", "Taint scan of request input into dangerous sinks, plus a runtime hook for the client's tests.", ["code"], { tools: ["iast"], rules: ["iast:*"] });
 t("Keyword & rank tracking", "Where the client ranks for a keyword, via self-hosted SearXNG or the client's own free Google key.", ["website", "app"], { tools: ["rank-tracking"], rules: ["rank:*"] });
 t("AI answer visibility tracking", "Whether an LLM answer mentions the client, via a local model or the client's own key.", ["website", "app"], { tools: ["ai-visibility"], rules: ["aivis:*"] });
@@ -460,7 +475,23 @@ t("HTML5 games", "Canvas/WebGL game FPS, context health and JS errors in bundled
 t("Push notifications end to end", "Sends a test push through the client's own FCM/APNs and checks the deep link.", ["mobile"], { tools: ["push-send"], rules: ["push:*"] });
 t("Jira / Linear export", "Pushes a findings file into the client's own Jira/Linear, or a CSV.", RUN, { tools: ["tracker-export"], rules: ["tracker:*"] });
 t("Voice-bot / IVR testing", "Speaks prompts (Piper) and transcribes replies (Whisper) to check a voice flow.", ["website", "app", "api"], { tools: ["voice-bot"], rules: ["voice:*"] });
-t("Test management & traceability", "Requirements → test cases → results, release sign-off.", ALL, { manual: "Covered by the manual checklists and the master-control pass/fail gate; extend per enterprise client." });
+t("Test management & traceability", "Requirements → test cases → results, release sign-off.", ALL, { tools: ["ai-tester"], rules: ["ai-tester:requirement"] });
+
+s("Tested like a human");
+t("AI task testing (human-like tester)", "An AI tester explores the site, writes its own test cases, does them in a real browser and checks the result.", WEB, { tools: ["ai-tester"], rules: ["ai-tester:*"] });
+t("File conversion output checks", "Upload real test files, convert, download, and open the output: page count, page order, blank pages, real file type, size.", WEB, { tools: ["ai-tester"], rules: ["ai-tester:upload-*"] });
+t("AI exploratory agent", "Give the agent a goal (\"try to break the sign-up form\") and a step budget; it acts like a curious tester and replays any bug it finds.", WEB, { tools: ["ai-tester"], rules: ["ai-tester:ai-goal"] });
+t("Auto-detected user flows", "Sign-in, wrong password, sign-up, forgot password, contact, newsletter, search, sort, pages, cart to checkout, cookie banner, chat, pop-ups.", WEB, { tools: ["ai-tester"], rules: ["ai-tester:login*", "ai-tester:signup-*", "ai-tester:contact-*", "ai-tester:search*", "ai-tester:cart-*", "ai-tester:cookie-*", "ai-tester:modal", "ai-tester:chat-*", "ai-tester:newsletter", "ai-tester:forgot-*", "ai-tester:pagination", "ai-tester:filters-*"] });
+t("AI visual and usability review", "Each key page seen like a first-time visitor: purpose in 5 seconds, main button, menu, trust signals, broken or confusing layout.", WEB, { tools: ["ai-tester"], rules: ["ux:*"] });
+t("Analytics and conversion tracking", "GA4, Tag Manager and Meta Pixel really send their events after consent; no double counting.", ["website"], { agents: ["track.analytics", "privacy.consent-proof"], rules: ["track:*", "privacy:tracker-before-consent", "privacy:reject-not-honoured"] });
+t("Embeds and media", "Maps, videos and widgets load; video and audio really play.", WEB, { agents: ["func.embeds", "func.media-plays"], rules: ["embed:*", "media:*"] });
+t("Social links and share buttons", "Profile links lead to real profiles; share buttons share this page.", ["website"], { agents: ["func.social-links"], rules: ["social:*"] });
+t("Redirects and error pages", "www and trailing-slash redirects; the error page for a bad address.", ["website"], { agents: ["func.redirects", "func.error-page", "func.not-found-page"], rules: ["redirect:*", "error-page:*"] });
+t("Field format validation", "Date, number, email, phone, PIN and amount fields refuse wrong values.", WEB, { agents: ["func.form-formats"], rules: ["form:accepts-bad-format"] });
+t("Extra web security checks", "CSRF tokens on public forms, risky HTTP methods, secrets in JavaScript, password rules.", WEB, { agents: ["sec.form-csrf", "sec.http-methods", "sec.js-secrets", "sec.password-policy"], rules: ["sec:form-no-csrf", "sec:trace-enabled", "sec:risky-methods", "sec:secret-in-js", "sec:weak-password-rule"] });
+t("HTTP/2, CDN and outside services", "Modern protocol, a CDN in front, and outside services that failed.", WEB, { agents: ["perf.protocol-cdn", "infra.third-party-down"], rules: ["perf:no-http2", "perf:no-cdn", "infra:third-party-failed"] });
+t("Domain expiry", "When the domain name runs out (RDAP).", ["website"], { agents: ["infra.domain-expiry"], rules: ["infra:domain-expiring"] });
+t("Dark mode", "Text stays readable when the visitor's device is in dark mode.", WEB, { agents: ["ui.dark-mode"], rules: ["ui:dark-mode-unreadable"] });
 
 export const HANDBOOK: HandbookType[] = T;
 
@@ -475,27 +506,77 @@ export function moduleOf(product: ProductType): Module {
 
 const matches = (rule: string, pattern: string) => (pattern.endsWith("*") ? rule.startsWith(pattern.slice(0, -1)) : rule === pattern);
 
+/** Why a testing type has no result: a check could not run, an optional connection is missing, or none of its checks was in this test. */
+function whyNotRun(h: HandbookType, stats: NonNullable<ScanResult["agentStats"]>, tools: NonNullable<ScanResult["tools"]>): HandbookStatus {
+  const reasons = [
+    ...stats.filter((s) => (h.agents ?? []).includes(s.id)).map((s) => s.untested ?? s.skipped ?? ""),
+    ...tools.filter((t) => (h.tools ?? []).includes(t.id) && t.status === "untested").map((t) => t.untested ?? ""),
+  ].filter(Boolean);
+  if (!reasons.length) return "off";
+  const kinds = reasons.map(classifyReason);
+  if (kinds.includes("could-not-test")) return "not-run";
+  return kinds.includes("not-connected") ? "not-connected" : "off";
+}
+
+/**
+ * Round 9 (Lucky: "Do not claim coverage that was not tested"): tools that only plan test cases (the
+ * pairwise tool makes a table of combinations) and do not run them on the site.
+ */
+const PLAN_ONLY = new Set(["pairwise"]);
+
+/** Round 11 (C9): rows that are the same testing type under two names (the second holds the proof). */
+const SAME_TYPE: Record<string, string> = {
+  "Pairwise testing": "Pairwise / combinatorial for forms",
+};
+
 /** The handbook, type by type, for one test's result. */
-export function handbookReport(result: ScanResult, product: ProductType): HandbookReport {
+export function handbookReport(result: ScanResult, product: ProductType, toolInfos?: ToolInfo[]): HandbookReport {
   const mod = moduleOf(product);
   const stats = result.agentStats ?? [];
   const ran = new Map(stats.filter((s) => !s.untested && !s.skipped && (s.runs ?? 1) > 0).map((s) => [s.id, s]));
   const tools = new Map((result.tools ?? []).filter((x) => x.status === "done").map((x) => [x.id, x]));
   const live = result.findings.filter((f) => f.severity !== "info");
+  // Rows a tool proves with a log of its own (the AI tester's "Tested like a human" rows).
+  const proofs = new Map([...tools.values()].flatMap((t) => (t.types ?? []).map((p) => [p.type, p] as const)));
   const rows: HandbookRow[] = HANDBOOK.filter((h) => h.modules.includes(mod)).map((h) => {
     const hits: Finding[] = live.filter((f) => (h.rules ?? []).some((r) => matches(f.rule, r)) || (h.agents ?? []).includes(f.agent ?? ""));
-    const by = [...(h.agents ?? []).filter((a) => ran.has(a)).map((a) => ran.get(a)!.name), ...(h.tools ?? []).filter((x) => tools.has(x)).map((x) => tools.get(x)!.name)];
+    const by = [...(h.agents ?? []).filter((a) => ran.has(a)).map((a) => ran.get(a)!.name), ...(h.tools ?? []).filter((x) => tools.has(x) && !PLAN_ONLY.has(x)).map((x) => tools.get(x)!.name)];
+    const planned = (h.tools ?? []).filter((x) => tools.has(x) && PLAN_ONLY.has(x)).map((x) => tools.get(x)!.name);
     const cases = (h.agents ?? []).reduce((n, a) => n + (ran.get(a)?.cases ?? 0), 0);
     let status: HandbookStatus;
     if (hits.length) status = "fails";
     else if (by.length) status = "passes";
+    // Round 9: cases were only planned (a table to run), not run on the site: a person runs them.
+    else if (planned.length) status = "manual";
     else if (h.platform && !h.agents?.length && !h.tools?.length) status = "platform";
-    else if (h.agents?.length || h.tools?.length) status = h.platform ? "platform" : h.manual ? "manual" : "not-run";
+    else if (h.agents?.length || h.tools?.length) status = h.platform ? "platform" : h.manual ? "manual" : whyNotRun(h, stats, result.tools ?? []);
     else if (h.platform) status = "platform";
     else status = "manual";
-    return { ...h, status, findings: hits.reduce((n, f) => n + (f.count ?? 1), 0), problems: [...new Set(hits.map((f) => f.title))].slice(0, 4), cases, ranBy: [...new Set(by)] };
+    const p = proofs.get(h.name);
+    // Round 8 (Lucky): a tool's row that failed but whose bugs all went to "Needs manual check" is not Passed.
+    if (p && !hits.length) status = p.status === "fails" ? "manual" : p.status;
+    return {
+      ...h,
+      status,
+      findings: hits.reduce((n, f) => n + (f.count ?? 1), 0),
+      problems: [...new Set(hits.map((f) => f.title))].slice(0, 4),
+      cases,
+      ranBy: [...new Set(by)],
+      ...(p ? { proof: p.proof, ...(p.shots?.length ? { shots: p.shots } : {}) } : {}),
+      ...(toolInfos && !p && (status === "off" || status === "not-connected") && (h.tools?.length || h.agents?.length) ? { needs: needsLine(h.tools ?? [], h.agents ?? [], toolInfos) } : {}),
+    };
   });
-  const counts = { fails: 0, passes: 0, platform: 0, "not-run": 0, manual: 0 } as Record<HandbookStatus, number>;
+  // Round 11 (C9): the second name of a type shows exactly what its main row shows.
+  for (const r of rows) {
+    const main = SAME_TYPE[r.name] ? rows.find((x) => x.name === SAME_TYPE[r.name]) : undefined;
+    if (!main) continue;
+    r.status = main.status;
+    r.findings = main.findings;
+    r.problems = main.problems;
+    r.ranBy = main.ranBy;
+    if (main.proof) r.proof = main.proof;
+  }
+  const counts = { fails: 0, passes: 0, partial: 0, platform: 0, "not-run": 0, "not-connected": 0, "not-applicable": 0, off: 0, manual: 0 } as Record<HandbookStatus, number>;
   for (const r of rows) counts[r.status]++;
   const cases = stats.reduce((n, s) => n + (s.cases ?? 0), 0);
   const casesFailed = stats.reduce((n, s) => n + (s.casesFailed ?? 0), 0);

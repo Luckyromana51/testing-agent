@@ -31,7 +31,7 @@ export const WEB_AGENT_FIXES: Record<string, Fix> = {
     effort: "hours",
   },
   "a11y:reflow-400": {
-    steps: "At 400% zoom the page is as wide as a 320 px phone. Use the same rules as the phone layout: one column, wrapping text, images with max-width: 100%, and wide tables scrolling inside their own box.",
+    steps: "Make the layout work at 320 px wide (what a desktop shows at 400% zoom) with the phone layout's rules: one column, text that wraps, images with max-width: 100%, and wide tables that scroll inside their own box.",
     code: [{ label: "CSS", snippet: "img, video { max-width: 100%; height: auto; }\n.table-wrap { overflow-x: auto; }" }],
     effort: "hours",
   },

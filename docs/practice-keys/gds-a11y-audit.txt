@@ -1,0 +1,187 @@
+# Answer key: GOV.UK "accessibility tool audit" (github.com/alphagov/accessibility-tool-audit),
+# 142 test pages, each with one planted accessibility barrier, used by GDS to compare checkers.
+# Self-hosted stand-in for Deque's Mars Commuter demo (which has no public copy).
+# Published results in tests.json: axe found 41 as errors, Tenon 46, Siteimprove 41, WAVE 25 (+18 warnings).
+# Where a test page only links to an example page (page title, page language, missing h1, keyboard
+# trap, unorganised content), the barrier is on that example page, so the line names it.
+
+## Content
+/tests/content-content-identified-by-location.html: Content identified by location
+/tests/content-plain-language-is-not-used.html: Plain language is not used
+/tests/content-content-is-not-in-correct-reading-order-in-source-code.html: Content is not in correct reading order in source code
+/example-pages/unorganised_content.html: Content is not organised into well-defined groups or chunks, using headings, lists, and other visual mechanisms
+/tests/content-first-instance-of-abbreviation-not-expanded.html: First instance of abbreviation not expanded
+
+## Page Layout
+/tests/page-layout-wide-page-forces-users-to-scroll-horizontally.html: Wide page forces users to scroll horizontally
+
+## Colour and Contrast
+/tests/colour-and-contrast-colour-alone-is-used-to-convey-content.html: Colour alone is used to convey content
+/tests/colour-and-contrast-small-text-does-not-have-a-contrast-ratio-of-at-least-45-1-so-does-not-meet-aa.html: Small text does not have a contrast ratio of at least 4.5:1 so does not meet AA
+/tests/colour-and-contrast-large-text-does-not-have-a-contrast-ratio-of-at-least-31-so-does-not-meet-aa.html: Large text does not have a contrast ratio of at least 3:1 so does not meet AA
+/tests/colour-and-contrast-small-text-does-not-have-a-contrast-ratio-of-at-least-71-so-does-not-meet-aaa.html: Small text does not have a contrast ratio of at least 7:1 so does not meet AAA
+/tests/colour-and-contrast-large-text-does-not-have-a-contrast-ratio-of-at-least-45-1-so-does-not-meet-aaa.html: Large text does not have a contrast ratio of at least 4.5:1 so does not meet AAA
+/tests/colour-and-contrast-focus-not-visible.html: Focus not visible
+
+## Typography
+/tests/typography-inadequate-line-height-used.html: Inadequate line height used
+/tests/typography-all-caps-text-found.html: All caps text found
+/tests/typography-blink-element-found.html: Blink element found
+/tests/typography-italics-used-on-long-sections-of-text.html: Italics used on long sections of text
+/tests/typography-marquee-element-found.html: Marquee element found
+/tests/typography-long-lines-of-text.html: Long lines of text
+/tests/typography-very-small-text-found.html: Very small text found
+/tests/typography-justified-text-found.html: Justified text found
+
+## Language of content
+/tests/language-of-content-text-language-changed-without-required-change-in-direction.html: Text language changed without required change in direction
+/example-pages/empty.html: html element has an empty lang attribute
+/tests/language-of-content-lang-attribute-not-used-to-identify-change-of-language.html: lang attribute not used to identify change of language
+/tests/language-of-content-text-language-is-in-the-wrong-direction.html: Text language is in the wrong direction
+/example-pages/invalid.html: html element has an invalid value in the lang attribute
+/tests/language-of-content-lang-attribute-used-to-identify-change-of-language-but-with-invalid-value.html: lang attribute used to identify change of language, but with invalid value
+/example-pages/missing.html: html element is missing a lang attribute
+/example-pages/inappropriate.html: html element has lang attribute set to wrong language
+/tests/language-of-content-lang-attribute-used-to-identify-change-of-language-but-with-wrong-language.html: lang attribute used to identify change of language, but with wrong language
+
+## Page Title
+/example-pages/inappropriate.html: Inappropriate page title
+/example-pages/empty.html: Empty page title
+/example-pages/missing.html: Missing page title
+
+## Headings
+/tests/headings-empty-heading.html: Empty heading
+/example-pages/missing.html: Missing H1
+/tests/headings-text-formatting-used-instead-of-an-actual-heading.html: Text formatting used instead of an actual heading
+/tests/headings-headings-not-structured-in-a-hierarchical-manner.html: Headings not structured in a hierarchical manner
+
+## Lists
+/tests/lists-li-element-with-no-parent.html: LI element with no parent
+/tests/lists-list-not-marked-up-as-a-list.html: List not marked up as a list
+/tests/lists-dt-or-dd-elements-that-are-not-contained-within-a-dl-element.html: DT or DD elements that are not contained within a DL element
+/tests/lists-improperly-nested-lists.html: Improperly nested lists
+
+## Tables
+/tests/tables-table-with-column-headers-and-double-row-headers.html: Table with column headers and double row headers
+/tests/tables-table-has-no-scope-attributes.html: Table has no scope attributes
+/tests/tables-table-nested-within-table-header.html: Table nested within table header
+/tests/tables-table-nested-within-table.html: Table nested within table
+/tests/tables-table-has-no-table-headings.html: Table has no table headings
+/tests/tables-table-with-inconsistent-numbers-of-columns-in-rows.html: Table with inconsistent numbers of columns in rows
+/tests/tables-table-that-only-has-th-elements-in-it.html: Table that only has TH elements in it
+/tests/tables-table-is-missing-a-caption.html: Table is missing a caption
+/tests/tables-table-used-for-layout.html: Table used for layout
+/tests/tables-table-has-an-empty-table-header.html: Table has an empty table header
+/tests/tables-table-with-some-empty-cells.html: Table with some empty cells
+
+## Images
+/tests/images-image-has-alt-and-title-that-are-different.html: Image has alt and title that are different
+/tests/images-image-with-presentation-role-has-non-empty-alt.html: Image with presentation role has non-empty alt
+/tests/images-image-with-no-alt-attribute.html: Image with no alt attribute
+/tests/images-background-image-that-conveys-information-does-not-have-a-text-alternative.html: Background image that conveys information does not have a text alternative
+/tests/images-image-has-empty-alt-and-non-empty-title.html: Image has empty alt and non-empty title
+/tests/images-a-distraction-is-present-an-animated-gif.html: A distraction is present, an animated gif
+/tests/images-image-that-conveys-information-has-an-empty-alt-attribute.html: Image that conveys information has an empty alt attribute
+/tests/images-image-that-conveys-information-has-inappropriate-alt-text.html: Image that conveys information has inappropriate alt text
+/tests/images-image-alt-attribute-contains-image-file-name.html: Image alt attribute contains image file name
+/tests/images-image-with-partial-text-alternative.html: Image with partial text alternative
+
+## Multimedia
+/tests/multimedia-embedded-video-file-is-missing-text-alternative.html: Embedded video file is missing text alternative
+/tests/multimedia-flashing-content-doesnt-have-warning.html: Flashing content doesn't have warning
+/tests/multimedia-embedded-audio-file-is-missing-text-alternative.html: Embedded audio file is missing text alternative
+
+## Links
+/tests/links-image-link-with-no-alternative-text.html: Image link with no alternative text
+/tests/links-link-to-javascript-invalid-hypertext-reference.html: Link to javascript, invalid hypertext reference
+/tests/links-uninformative-link-text.html: Uninformative link text
+/tests/links-link-launches-new-window-with-no-warning.html: Link launches new window with no warning
+/tests/links-links-not-separated-by-printable-characters.html: Links not separated by printable characters
+/tests/links-link-text-with-identical-title.html: Link text with identical title
+/tests/links-links-to-a-sound-file-no-transcript.html: Links to a sound file, no transcript
+/tests/links-identifying-links-by-colour-alone.html: Identifying links by colour alone
+/tests/links-link-to-pdf-does-not-include-information-on-file-format-and-file-size.html: Link to PDF does not include information on file format and file size
+/tests/links-link-to-,-invalid-hypertext-reference.html: Link to #, invalid hypertext reference
+/tests/links-blank-link-text.html: Blank link text
+/tests/links-links-with-the-same-text-go-to-different-pages.html: Links with the same text go to different pages
+/tests/links-link-text-does-not-make-sense-out-of-context.html: Link text does not make sense out of context
+/tests/links-adjacent-links-going-to-the-same-destination.html: Adjacent links going to the same destination
+/tests/links-link-contains-only-a-full-stop.html: Link contains only a full stop
+/tests/links-image-link-alt-text-repeats-text-in-the-link.html: Image link alt text repeats text in the link
+/tests/links-link-not-clearly-identifiable-and-distinguishable-from-surrounding-text.html: Link not clearly identifiable and distinguishable from surrounding text
+/tests/links-link-to-a-multimedia-file-no-transcript.html: Link to a multimedia file, no transcript
+/tests/links-non-specific-link-text.html: Non-specific link text
+/tests/links-link-to-an-image-no-text-alternative.html: Link to an image, no text alternative
+
+## Buttons
+/tests/buttons-image-button-has-no-alt-attribute.html: Image button has no alt attribute
+/tests/buttons-empty-button.html: Empty button
+/tests/buttons-uninformative-alt-attribute-value-on-image-button.html: Uninformative alt attribute value on image button
+/tests/buttons-empty-alt-attribute-on-image-button.html: Empty alt attribute on image button
+
+## Forms
+/tests/forms-errors-identified-by-colour-only.html: Errors identified by colour only
+/tests/forms-labels-missing-when-they-would-look-clumsy-for-some-form-controls.html: Labels missing when they would look clumsy for some form controls
+/tests/forms-error-messages-no-suggestion-for-corrections-given-e.g.-required-format.html: Error messages - no suggestion for corrections given, e.g. required format
+/tests/forms-left-aligned-form-labels-with-too-much-white-space.html: Left aligned form labels with too much white space
+/tests/forms-group-of-radio-buttons-not-enclosed-in-a-fieldset.html: Group of radio buttons not enclosed in a fieldset
+/tests/forms-form-element-has-no-label.html: Form element has no label
+/tests/forms-fieldset-without-a-legend.html: Fieldset without a legend
+/tests/forms-empty-legend.html: Empty legend
+/tests/forms-label-element-with-for-attribute-but-not-matching-id=-attribute-of-form-control.html: Label element with for= attribute but not matching id= attribute of form control
+/tests/forms-group-of-check-boxes-not-enclosed-in-a-fieldset.html: Group of check boxes not enclosed in a fieldset
+/tests/forms-empty-label-found.html: Empty label found
+/tests/forms-two-unique-labels-but-identical-for=-attributes.html: Two unique labels, but identical for= attributes
+/tests/forms-errors-identified-with-a-poor-colour-contrast.html: Errors identified with a poor colour contrast
+/tests/forms-non-unique-field-label-found.html: Non-unique field label found
+/tests/forms-missing-labels-in-checkboxes.html: Missing labels in checkboxes
+/tests/forms-field-hint-not-associated-with-input.html: Field hint not associated with input
+/tests/forms-placeholder-no-label.html: Placeholder no label
+/tests/forms-errors-are-not-identified.html: Errors are not identified
+/tests/forms-form-control-that-changes-context-without-warning.html: Form control that changes context without warning
+
+## Navigation
+/tests/navigation-inadequately-sized-clickable-targets-found.html: Inadequately-sized clickable targets found
+
+## Keyboard Access
+/tests/keyboard-access-alert-shows-for-a-short-time.html: Alert shows for a short time
+/tests/keyboard-access-lightbox-close-button-doesnt-receive-focus.html: Lightbox - close button doesn't receive focus
+/tests/keyboard-access-focus-order-in-wrong-order.html: Focus order in wrong order
+/tests/keyboard-access-tabindex-greater-than-0.html: Tabindex greater than 0
+/tests/keyboard-access-keyboard-focus-is-not-indicated-visually.html: Keyboard focus is not indicated visually
+/tests/keyboard-access-keyboard-focus-assigned-to-a-non-focusable-element-using-tabindex0.html: Keyboard focus assigned to a non focusable element using tabindex=0
+/tests/keyboard-access-concertina-items-dont-get-keyboard-focus.html: Concertina items don't get keyboard focus
+/example-pages/keyboardtrap.html: Keyboard trap
+/tests/keyboard-access-dropdown-navigation-only-the-top-level-items-receive-focus.html: Dropdown navigation - only the top level items receive focus
+/tests/keyboard-access-lightbox-esc-key-doesnt-close-the-lightbox.html: Lightbox - ESC key doesn't close the lightbox
+/tests/keyboard-access-link-with-a-rolebutton-does-not-work-with-space-bar.html: Link with a role=button does not work with space bar
+/tests/keyboard-access-tooltips-dont-receive-keyboard-focus.html: Tooltips don't receive keyboard focus
+/tests/keyboard-access-accesskey-attribute-used.html: Accesskey attribute used
+/tests/keyboard-access-lightbox-focus-is-not-moved-immediately-to-lightbox.html: Lightbox - focus is not moved immediately to lightbox
+/tests/keyboard-access-lightbox-focus-is-not-retained-within-the-lightbox.html: Lightbox - focus is not retained within the lightbox
+/tests/keyboard-access-fake-button-is-not-keyboard-accessible.html: Fake button is not keyboard accessible
+
+## Frames
+/tests/frames-iframe-is-missing-a-title-attribute.html: iframe is missing a title attribute
+/tests/frames-iframe-title-attribute-does-not-describe-the-content-or-purpose-of-the-iframe.html: iframe title attribute does not describe the content or purpose of the iframe
+
+## CSS
+/tests/css-content-is-not-readable-and-functional-when-text-is-increased.html: Content is not readable and functional when text is increased
+/tests/css-non-decorative-content-inserted-using-css.html: Non-decorative content inserted using CSS
+/tests/css-visibilityhidden-used-to-visually-hide-content-when-it-should-be-available-to-screenreader.html: visibility:hidden used to visually hide content when it should be available to screenreader
+/tests/css-displaynone-used-to-visually-hide-content-when-it-should-be-available-to-screenreader.html: display:none used to visually hide content when it should be available to screenreader
+/tests/css-page-zoom-boxes-that-dont-expand-with-the-text.html: Page zoom - boxes that don't expand with the text
+
+## HTML
+/tests/html-duplicate-id.html: Duplicate id
+/tests/html-article-element-used-to-mark-up-an-element-thats-not-an-article-blog-post-etc..html: Article element used to mark-up an element that's not an article/blog post etc.
+/tests/html-empty-paragraph.html: Empty paragraph
+/tests/html-deprecated-center-element.html: Deprecated center element
+/tests/html-invalid-aria-role-names.html: Invalid ARIA role names
+/tests/html-object-not-embedded-accessibly-wmode-parameter-not-set-to-window.html: Object not embedded accessibly - wmode parameter not set to window
+/tests/html-spacer-image-found.html: Spacer image found
+/tests/html-inline-style-adds-colour.html: Inline style adds colour
+/tests/html-start-and-close-tags-dont-match.html: Start and close tags don't match
+/tests/html-pre-element-without-code-element-inside-it.html: PRE element without CODE element inside it
+/tests/html-deprecated-font-element.html: Deprecated font element
+

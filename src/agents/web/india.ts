@@ -2,7 +2,9 @@ import { finding } from "../../runner/finding.js";
 import { PUBLIC_WEB_PRODUCTS, WEB_PRODUCTS } from "../../products.js";
 import type { Finding, Severity } from "../../types.js";
 import type { PageAgent, SiteAgent, SiteContext } from "../types.js";
+import { toManual } from "../../manual-checks.js";
 import { getText } from "./geo.js";
+import { openCarefully, textInBrowser } from "./open-check.js";
 
 /**
  * India pack: the Digital Personal Data Protection Act 2023 with the DPDP Rules 2025 (notified
@@ -32,11 +34,20 @@ export function linksOf(html: string, base: string): [string, string][] {
 }
 
 /** What a DPDP privacy notice must tell people (Section 5 of the Act and Rule 3), with how to recognise it. */
-export const DPDP_ITEMS: { id: string; what: string; sign: RegExp; severity: Severity; ref: string }[] = [
+export const DPDP_ITEMS: { id: string; what: string; sign: RegExp; severity: Severity; ref: string; looksFor?: string }[] = [
   { id: "purpose", what: "what personal data is collected and the purpose of each", sign: /\b(purpose|we (collect|use) (your|the following)|personal (data|information) (we|that we) (collect|process))/i, severity: "medium", ref: "Section 5(1)(i), Rule 3(b)" },
   { id: "withdraw", what: "how to withdraw consent, as easily as it was given", sign: /\bwithdraw(al)?\b[^.]{0,80}\bconsent|\bconsent\b[^.]{0,80}\bwithdraw/i, severity: "high", ref: "Section 6(4), Rule 3(c)(i)" },
   { id: "rights", what: "the rights to access, correct, update and erase personal data", sign: /\b(erase|erasure|delete your (data|information|account)|correction|right to (access|correct|update))/i, severity: "medium", ref: "Sections 11 to 13, Rule 3(c)(ii)" },
-  { id: "grievance", what: "a grievance officer or Data Protection Officer with contact details", sign: /\b(grievance (officer|redressal)|data protection officer|\bDPO\b|nodal officer)/i, severity: "high", ref: "Section 8(10), Rule 9 and Rule 14" },
+  // Round 9 (Lucky: the page has a "Privacy questions and grievances" section with a Grievance Officer
+  // contact): any spacing between the words, and a grievances section that gives an email or phone.
+  {
+    id: "grievance",
+    what: "a grievance officer or Data Protection Officer with contact details",
+    sign: /\b(grievance[\s-]+(officer|redressal|contact)|data[\s-]+protection[\s-]+officer|DPO|nodal[\s-]+officer|privacy[\s-]+officer)\b|\bgrievances?\b[^]{0,300}?(@|\bemail\b|\be-mail\b|\bphone\b|\+?\d[\d ()-]{7,}\d)/i,
+    severity: "high",
+    ref: "Section 8(10), Rule 9 and Rule 14",
+    looksFor: '"Grievance Officer", "Grievance redressal", "Data Protection Officer", "DPO", "Nodal officer", or a "grievances" section with an email or phone number',
+  },
   { id: "board", what: "the right to complain to the Data Protection Board of India", sign: /data protection board/i, severity: "medium", ref: "Section 5(1)(iii), Rule 3(c)(iii)" },
   { id: "nominate", what: "the right to nominate someone to act after death or incapacity", sign: /\bnominat(e|ion)\b/i, severity: "low", ref: "Section 14" },
   { id: "retention", what: "how long data is kept and when it is erased", sign: /\b(retain|retention|kept for|store (it|your data) for|delete(d)? after)\b/i, severity: "low", ref: "Section 8(7), Rule 8 (erasure after 3 years for large platforms)" },
@@ -45,6 +56,11 @@ export const DPDP_ITEMS: { id: string; what: string; sign: RegExp; severity: Sev
 ];
 
 /** Pure: which notice items a privacy policy's text is missing. */
+/** Whether a long notice opens with a short summary (at a glance, key points, in short). Pure, for tests. */
+export function hasSummary(text: string): boolean {
+  return /\b(summary|at a glance|key points|in short|in brief|tl;?dr|highlights|quick overview|short version)\b/i.test(text.split(/\s+/).slice(0, 600).join(" "));
+}
+
 export function missingDpdpItems(text: string): typeof DPDP_ITEMS {
   return DPDP_ITEMS.filter((i) => !i.sign.test(text));
 }
@@ -63,8 +79,8 @@ async function dpdpFindings({ browser, origin, pages, log }: SiteContext): Promi
   const out: Finding[] = [];
   const home = await getText(browser.request, `${origin}/`);
   if (!home) throw new Error("The home page could not be read.");
-  const add = (rule: string, severity: Severity, title: string, detail: string, pageUrl: string, evidence?: string) =>
-    out.push(finding({ category: "security", rule, severity, title, detail, pageUrl, evidence }));
+  const add = (rule: string, severity: Severity, title: string, detail: string, pageUrl: string, evidence?: string, card?: Pick<Finding, "steps" | "expected" | "actual">) =>
+    out.push(finding({ category: "security", rule, severity, title, detail, pageUrl, evidence, ...card }));
   // Find the privacy notice: a link on the home page, or a crawled page about privacy.
   const links = linksOf(home.text, home.url);
   const privacyUrl =
@@ -79,11 +95,49 @@ async function dpdpFindings({ browser, origin, pages, log }: SiteContext): Promi
       home.url,
     );
   } else {
-    const notice = await getText(browser.request, privacyUrl, {}, 2_000_000);
-    const text = notice && notice.status < 400 ? strip(notice.text) : "";
-    if (!text) add("dpdp:notice-broken", "high", "The privacy notice link does not open", "The link to the privacy notice is broken, so people cannot read it.", privacyUrl, notice ? `Answered ${notice.status}` : "No answer");
-    else {
-      const missing = missingDpdpItems(text);
+    // Round 6 (Lucky): the page opened fine, but the test got no answer once. Tried again with a
+    // longer wait and in a real browser; broken only when the server answered an error twice.
+    const notice = await openCarefully(browser, privacyUrl);
+    const text = notice.state === "ok" ? notice.text : "";
+    if (notice.state === "error") {
+      out.push({
+        ...finding({
+          category: "security",
+          rule: "dpdp:notice-broken",
+          severity: "high",
+          title: "The privacy notice link does not open",
+          detail: "The link to the privacy notice gives an error page, so people cannot read it.",
+          pageUrl: privacyUrl,
+          evidence: notice.how,
+        }),
+        steps: [`Open the home page: ${home.url}`, `Click the privacy notice link (${privacyUrl})`, `The server answers HTTP ${notice.status} instead of the notice`],
+        expected: "The privacy notice opens.",
+        actual: `The server answered HTTP ${notice.status}, both to a direct request and in a real browser.`,
+        confirmedBy: "The server answered with an error twice: to a direct request and in a real browser",
+        confidence: "high",
+      });
+    } else if (notice.state === "no-answer") {
+      out.push(
+        toManual(
+          finding({ category: "security", rule: "dpdp:notice-broken", severity: "high", title: "Privacy notice link: could not check", detail: "The test could not read the privacy notice.", pageUrl: privacyUrl, evidence: notice.why }),
+          "could-not-test",
+          `Could not check: the privacy notice gave no answer the test could read, after three tries with a longer wait and in a real browser (${notice.why}). That is not proof it is broken, so it is not reported as a bug.`,
+          [`Open ${privacyUrl} in a normal browser`, "Check the privacy notice opens and can be read", "If it is slow or blocked, check the firewall lets GLV's server address through"],
+        ),
+      );
+    }
+    if (text) {
+      // Round 9: an item not in the page's HTML is looked for again in the page as a browser shows it
+      // (sections built by JavaScript, closed accordions). Only items missing from both are reported.
+      let missing = missingDpdpItems(text);
+      let looked = `the page's HTML (${text.split(/\s+/).length} words)`;
+      if (missing.length) {
+        const shown = await textInBrowser(browser, privacyUrl);
+        if (shown) {
+          missing = missing.filter((m) => !m.sign.test(shown));
+          looked += ` and the page as a browser shows it, closed sections included (${shown.split(/\s+/).length} words)`;
+        }
+      }
       for (const m of missing) {
         add(
           `dpdp:notice-no-${m.id}`,
@@ -91,21 +145,43 @@ async function dpdpFindings({ browser, origin, pages, log }: SiteContext): Promi
           `Privacy notice does not explain ${m.what}`,
           `India's DPDP Act needs the notice to tell people ${m.what} (${m.ref}). Add a short, plain-language section on it.`,
           privacyUrl,
+          `Not found (looked in ${privacyUrl}: ${looked})\nLooked for: ${m.looksFor ?? m.what}`,
+          {
+            steps: [`Open the privacy notice: ${privacyUrl}`, `Read it from top to bottom, looking for ${m.what}`, "It is not there"],
+            expected: `The privacy notice explains ${m.what}.`,
+            actual: `The privacy notice does not explain ${m.what}. Looked in ${privacyUrl} (${looked}).`,
+          },
         );
       }
       if (/\bgdpr\b/i.test(text) && !/\b(dpdp|digital personal data protection)\b/i.test(text)) {
         add("dpdp:notice-gdpr-only", "low", "Privacy notice is written for GDPR only", "It names the EU's GDPR but not India's DPDP Act 2023. Indian users have their own rights (nomination, the Data Protection Board) that the notice should name.", privacyUrl);
       }
-      if (text.split(/\s+/).length > 6000) add("dpdp:notice-too-long", "low", "Privacy notice is very long", "Rule 3 asks for a notice that is clear and can be understood on its own. Put a one-screen summary at the top with the purposes, withdrawal and contact.", privacyUrl, `${text.split(/\s+/).length} words`);
+      // Round 10 (Lucky: "Treat 'too long' as a readability issue"): a long notice is a readability
+      // note, and only when it has no short summary near the top.
+      const words = text.split(/\s+/).length;
+      if (words > 6000 && !hasSummary(text))
+        add("dpdp:notice-readability", "low", `Privacy notice is hard to read: ${words.toLocaleString("en-IN")} words with no short summary at the top`, "Readability: DPDP Rule 3 asks for a notice that can be understood on its own. A visitor will not read thousands of words, so put a one-screen summary at the top (what is collected and why, how to withdraw consent, whom to contact).", privacyUrl, `${words} words; no "summary", "at a glance" or "key points" section in the first 600 words (looked in ${privacyUrl})`, {
+          steps: [`Open the privacy notice: ${privacyUrl}`, "Look at the top of the page for a short summary", `There is none, and the notice is ${words.toLocaleString("en-IN")} words long`],
+          expected: "A one-screen summary at the top of the privacy notice, with links to the full sections.",
+          actual: `${words.toLocaleString("en-IN")} words with no short summary at the top.`,
+        });
     }
   }
-  if (!offersIndianLanguage(home.text)) {
+  // Practice-site run: with no privacy notice at all, "only in English" was a second card about a
+  // notice that does not exist (the missing notice is its own bug).
+  if (privacyUrl && !offersIndianLanguage(home.text)) {
     add(
       "dpdp:english-only",
       "low",
-      "Notice only in English",
+      "Privacy notice only in English",
       "DPDP Rule 3 and Section 5(3) give people the option to read the notice in English or any language of the Eighth Schedule. Offer at least Hindi (and the language of your main region).",
       home.url,
+      undefined,
+      {
+        steps: [`Open the home page (${home.url}) and the privacy notice${privacyUrl ? ` (${privacyUrl})` : ""}`, "Look for a language switch, or a link to the notice in Hindi or another Indian language", "There is none: the notice can only be read in English"],
+        expected: "The privacy notice can be read in English and in Hindi or the region's language, or says how to get it in one.",
+        actual: "The privacy notice is offered only in English, with no language switch.",
+      },
     );
   }
   log(`DPDP: privacy notice ${privacyUrl ?? "not found"}`);

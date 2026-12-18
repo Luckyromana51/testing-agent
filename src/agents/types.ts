@@ -22,7 +22,8 @@ export interface AgentInfo {
 
 /** Everything the browser saw while loading one page. */
 export interface PageSignals {
-  consoleErrors: { text: string; source: string }[];
+  /** Round 8: line and column of the message (for a blocked inline script: its place in the page). CSP messages are kept whole (they end with the hash). */
+  consoleErrors: { text: string; source: string; line?: number; column?: number }[];
   pageErrors: string[];
   failedRequests: string[];
   badResponses: string[];
@@ -31,6 +32,12 @@ export interface PageSignals {
   requests: string[];
   /** Every answer the page got, with the headers and size the network inspector reads. */
   responses: NetResponse[];
+  /** Practice-site run (the-internet /slow): requests still waiting, by address, with the time they started. */
+  pending?: Map<string, number>;
+  /** Requests that took 10 s or more to answer. */
+  slow?: { url: string; ms: number }[];
+  /** Round 11 (C4): addresses the page called with POST, PUT... (never re-sent to time them again). */
+  nonGet?: Set<string>;
 }
 
 /** One answer the browser received while loading a page. */
@@ -92,6 +99,12 @@ export interface SiteState {
   rum?: RumSummary;
   /** Pages where the dark-pattern check saw a countdown (the fake-timer check opens them again). */
   timerPages?: string[];
+  /**
+   * Round 9: the console messages of a clean load of the start page (a fresh browser, none of the
+   * test's own helpers), before and after accepting the cookie banner. Errors the main test saw on
+   * that page but the clean load did not are checked again by a person (they may be the test's own).
+   */
+  cleanConsole?: { url: string; before: string[]; after: string[]; accepted: string; beforeCsp?: { text: string; source: string; line?: number; column?: number }[] };
 }
 
 /** One app call with its answer, kept in memory while the test runs. */
@@ -155,6 +168,8 @@ export interface SiteContext {
   pages: PageResult[];
   /** Every link found, mapped to the page it was found on. */
   linkSources: Map<string, string>;
+  /** A link's address as the site wrote it (with its trailing slash), by its normalised key, when they differ. */
+  linkedAs?: Map<string, string>;
   product: ProductType;
   site: SiteState;
   log: (message: string) => void;
@@ -180,6 +195,12 @@ export interface PageAgent extends AgentInfo {
    * at a time after the others; agents that only read the page all run at the same time.
    */
   interacts?: boolean;
+  /**
+   * Its High and Critical findings are tested again before they are reported (Lucky, December
+   * 2026): on a fresh copy of the page in its default state, and again after closing pop-ups. A
+   * finding that is not there both times is dropped, or marked "needs a manual check".
+   */
+  recheck?: boolean;
   run(ctx: PageContext): Promise<Finding[]> | Finding[];
 }
 

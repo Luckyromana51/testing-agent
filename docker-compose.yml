@@ -27,6 +27,10 @@ services:
       ZAP_API_KEY: ${ZAP_API_KEY:-glv-local-zap}
       # Optional modules in their own containers (see the profiles below). Each one is used only
       # when its address is set: add the line to .env after starting its profile.
+      # AI tester brain when there is no Claude key: a local Ollama server (free, on GLV's own server).
+      OLLAMA_URL: ${OLLAMA_URL:-}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-}
+      OLLAMA_VISION_MODEL: ${OLLAMA_VISION_MODEL:-}
       MAILPIT_URL: ${MAILPIT_URL:-}
       MAIL_DOMAIN: ${MAIL_DOMAIN:-}
       K6_INFLUX_URL: ${K6_INFLUX_URL:-}

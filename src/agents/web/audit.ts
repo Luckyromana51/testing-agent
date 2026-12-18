@@ -232,9 +232,22 @@ export const corsAgent: PageAgent = {
   engine: "web",
   products: [...WEB_PRODUCTS],
   stage: "end",
-  run: async ({ url, browser, signals, isFirst }) => {
+  run: async ({ url, browser, signals, isFirst, site }) => {
     const origin = new URL(url).origin;
     const targets = new Set<string>(isFirst ? [url] : []);
+    // Practice-site run (Juice Shop): the page's own call to /rest/admin/application-configuration
+    // answered a visitor who never signed in with the whole app configuration.
+    const admin: string[] = [];
+    if (!site?.loggedIn)
+      for (const r of signals.responses)
+        if ((r.type === "fetch" || r.type === "xhr") && r.status === 200 && /json/i.test(r.headers["content-type"] ?? "") && (r.bytes === 0 || r.bytes > 50)) {
+          try {
+            const u = new URL(r.url);
+            if (u.origin === origin && /\/(admin|administrator|internal|manage(ment)?)(\/|$)/i.test(u.pathname) && !admin.includes(u.origin + u.pathname)) admin.push(u.origin + u.pathname);
+          } catch {
+            // not an address
+          }
+        }
     for (const r of signals.responses) {
       if ((r.type === "fetch" || r.type === "xhr") && r.status < 400) {
         try {
@@ -246,6 +259,28 @@ export const corsAgent: PageAgent = {
       if (targets.size >= 6) break;
     }
     const out: Finding[] = [];
+    // A second check before it is reported: asked again with no cookies at all, it still answers.
+    for (const a of admin.slice(0, 3)) {
+      try {
+        const res = await browser.request.get(a, { timeout: 10_000, maxRedirects: 0, headers: { cookie: "" } });
+        if (res.status() !== 200 || !/json/i.test(res.headers()["content-type"] ?? "")) continue;
+        const body = (await res.text()).slice(0, 300);
+        if (body.length < 50) continue;
+        out.push(
+          finding({
+            category: "security",
+            rule: "sec:admin-api-public",
+            severity: "medium",
+            title: "An admin address answers visitors who are not signed in",
+            detail: `The page calls ${new URL(a).pathname}, an admin address, and it answered a visitor who never signed in (asked again with no cookies, it still answered). Check that it gives away nothing private (settings, keys, other users); otherwise ask for a sign-in and an admin role.`,
+            pageUrl: a,
+            evidence: body.replace(/("(?:[^"]*(?:key|secret|token|password)[^"]*)"\s*:\s*)"[^"]*"/gi, '$1"••••"').slice(0, 200),
+          }),
+        );
+      } catch {
+        // unreachable: nothing to say
+      }
+    }
     for (const t of targets) {
       try {
         const res = await browser.request.get(t, { timeout: 10_000, headers: { Origin: EVIL }, maxRedirects: 0 });
@@ -262,6 +297,20 @@ export const corsAgent: PageAgent = {
               detail: `Asked as if from ${EVIL}, the server answered Access-Control-Allow-Origin: ${acao}${creds ? " with Access-Control-Allow-Credentials: true, so another site can read signed-in visitors' data" : ""}. Allow only your own sites by name (a fixed list), never echo the Origin header.`,
               pageUrl: t,
               evidence: `Access-Control-Allow-Origin: ${acao}${creds ? "\nAccess-Control-Allow-Credentials: true" : ""}`,
+            }),
+          );
+        } else if (acao === "*" && t !== url && /json/i.test(h["content-type"] ?? "") && !out.some((f) => f.rule === "sec:cors-any-origin")) {
+          // Practice-site run (Juice Shop): the site's own API answered every website with "*". Without
+          // cookies that is safe for public data only, so it is a low finding to check, not an alarm.
+          out.push(
+            finding({
+              category: "security",
+              rule: "sec:cors-any-origin",
+              severity: "low",
+              title: "Any website can read this site's API answers (CORS *)",
+              detail: `The page's own API call answered Access-Control-Allow-Origin: * , so a script on any other website can read the answer. Browsers do not send the visitor's cookies with it, so this matters only if the API returns data that is not public (prices for one customer, internal settings, anything behind a token). Allow only your own sites by name if so.`,
+              pageUrl: t,
+              evidence: "Access-Control-Allow-Origin: *",
             }),
           );
         }

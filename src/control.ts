@@ -36,6 +36,10 @@ export interface RunControl {
   exclude?: string[];
   /** More pages of the same site to test even if no link points there. */
   extraUrls?: string[];
+  /** Round 12 (Lucky 1): the whole site, this page only, this page and its direct links, or everything under this path. */
+  scope?: import("./scope.js").Scope;
+  /** Round 12 (Lucky 5): the site's purpose; "auto" works it out. */
+  sitePurpose?: import("./scope.js").SitePurpose | "auto";
   checkLinks?: boolean;
   parallel?: number;
 
@@ -63,6 +67,12 @@ export interface RunControl {
   network?: NetworkProfile;
   /** 1 is the server's own speed; 4 is a mid-range phone. */
   cpuSlowdown?: number;
+  /**
+   * Round 6 (Lucky): cross-check the slow pages and layout jumps with Google's PageSpeed Insights
+   * (free; PAGESPEED_API_KEY in .env raises its limit). Numbers that differ a lot are marked
+   * "needs confirmation" instead of a bug. Off unless switched on.
+   */
+  pageSpeed?: boolean;
 
   // ---- Timing and retries
   /** Seconds a page has to load. */
@@ -145,6 +155,16 @@ const choice = (...pairs: [string, string][]) => pairs.map(([value, label]) => (
 
 export const CONTROL_FIELDS: ControlField[] = [
   // crawl
+  {
+    id: "scope", section: "crawl", label: "What to test", kind: "select", products: WEB, normal: "The whole site",
+    hint: "The score, its caps and the release decision are for this scope. The trend compares only tests with the same scope.",
+    choices: choice(["site", "The whole site"], ["page", "This page only"], ["links", "This page and its direct links"], ["path", "Everything under this path"]),
+  },
+  {
+    id: "sitePurpose", section: "crawl", label: "Site purpose", kind: "select", products: WEB, normal: "Work it out from the site",
+    hint: "A showcase or internal tool gets search advice as information only, and a higher page weight limit.",
+    choices: choice(["auto", "Work it out from the site"], ["marketing", "Public marketing site"], ["app", "Web app (people sign in)"], ["showcase", "Showcase or demo gallery"], ["internal", "Internal tool (not for search)"]),
+  },
   { id: "maxPages", section: "crawl", label: "Most pages", kind: "number", min: 1, max: MAX_PAGES, products: WEB, hint: "The project's own number when left empty. Up to 20,000." },
   { id: "maxDepth", section: "crawl", label: "Most clicks from the start page", kind: "number", min: 0, max: 20, products: WEB, hint: "0 tests only the start page and the extra pages below.", normal: "No limit" },
   { id: "include", section: "crawl", label: "Only addresses with", kind: "list", products: WEB, hint: "One per line: /shop/ or */product/*. The start page is always tested." },
@@ -178,6 +198,7 @@ export const CONTROL_FIELDS: ControlField[] = [
     id: "network", section: "network", label: "Network", kind: "select", products: WEB, normal: "Full speed",
     choices: [{ value: "none", label: "Full speed" }, ...Object.entries(NETWORKS).map(([value, n]) => ({ value, label: `${n.label} (${n.downKbps >= 1000 ? `${n.downKbps / 1000} Mbps` : `${n.downKbps} kbps`}, ${n.latencyMs} ms)` }))],
   },
+  { id: "pageSpeed", section: "network", label: "Cross-check speed with PageSpeed Insights", kind: "toggle", products: WEB, normal: "Off", hint: "Google's free PageSpeed Insights measures the slow pages too. When its numbers and ours differ a lot, the result says \"needs confirmation\" instead of a bug. Sends the page addresses to Google." },
   { id: "cpuSlowdown", section: "network", label: "Slow phone (CPU slowdown)", kind: "number", min: 1, max: 20, unit: "×", products: WEB, normal: "1× (none)", hint: "4× is a mid-range phone, 6× a low-end one." },
   // timing
   { id: "pageTimeout", section: "timing", label: "Time a page has to load", kind: "number", min: 5, max: 300, unit: "s", products: WEB, normal: "30 s" },
@@ -328,6 +349,8 @@ export function cleanControl(input: unknown): RunControl {
     }
   });
   set("extraUrls", extra?.length ? extra : undefined);
+  set("scope", oneOf(i.scope, ["site", "page", "links", "path"] as const));
+  set("sitePurpose", oneOf(i.sitePurpose, ["auto", "marketing", "app", "showcase", "internal"] as const));
   set("checkLinks", bool(i.checkLinks));
   set("parallel", num(i.parallel, 1, 16));
   set("desktop", size(i.desktop, 800, 3840));
@@ -354,6 +377,7 @@ export function cleanControl(input: unknown): RunControl {
   set("retries", num(i.retries, 0, 5));
   set("maxMinutes", num(i.maxMinutes, 1, 600));
   set("stopOnCritical", bool(i.stopOnCritical));
+  set("pageSpeed", bool(i.pageSpeed));
   if (i.gate && typeof i.gate === "object") {
     const g = i.gate as Record<string, unknown>;
     const gate = { minScore: num(g.minScore, 0, 100), maxCritical: num(g.maxCritical, 0, 1000), maxHigh: num(g.maxHigh, 0, 1000), maxNew: num(g.maxNew, 0, 1000) };

@@ -62,8 +62,11 @@ const CIPHERS: Record<string, string> = {
   RC4: "RC4 ciphers",
 };
 
+/** testssl.sh adds " <hostCert#1>" to certificate items when the server has more than one: not for clients' eyes. */
+const plainId = (id: string) => id.replace(/\s*<[^>]*#\d+>\s*$/, "").trim();
+
 function describe(item: TestsslItem): { title: string; detail: string } {
-  const id = item.id;
+  const id = plainId(item.id);
   const finding = item.finding.replace(/\s+/g, " ").trim();
   const ref = [item.cve && `CVE: ${item.cve}`, item.cwe && `${item.cwe}`].filter(Boolean).join(", ");
   const tail = ref ? ` (${ref})` : "";
@@ -118,22 +121,64 @@ function describe(item: TestsslItem): { title: string; detail: string } {
     };
   }
   return {
-    title: `HTTPS setup: ${id.replace(/_/g, " ")} ${finding}`.slice(0, 160),
-    detail: `testssl.sh reports "${finding}" for ${id}. Update the server's TLS settings.${tail}`,
+    title: `An HTTPS setting needs attention (${id.replace(/_/g, " ")})`.slice(0, 160),
+    detail: `The server's HTTPS check reported "${finding}" for ${id.replace(/_/g, " ")}. Update the server's TLS settings to Mozilla's "intermediate" profile (ssl-config.mozilla.org).${tail}`,
   };
+}
+
+/** A private or internal IPv4 address (10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, 100.64/10). */
+export function isPrivateIp(ip: string): boolean {
+  const p = ip.split(".").map(Number);
+  if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  return p[0] === 10 || p[0] === 127 || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168) || (p[0] === 169 && p[1] === 254) || (p[0] === 100 && p[1] >= 64 && p[1] <= 127);
+}
+
+/**
+ * Round 11 (Lucky B2: "The TLS tool matched 1.0.1.1 inside a CDN cookie value (...-1.0.1.1-...) as
+ * an IP address"): an address testssl.sh saw in a header counts only when it is a real private or
+ * internal address, and not a version number inside a cookie or a longer token. Pure, for tests.
+ */
+export function leakedIps(finding: string): string[] {
+  const out: string[] = [];
+  const re = /(^|[^\w.-])((?:\d{1,3}\.){3}\d{1,3})(?![\w.-]*\d)/g;
+  for (const m of finding.matchAll(re)) {
+    const ip = m[2];
+    const before = finding.slice(Math.max(0, (m.index ?? 0) - 1), m.index ?? 0);
+    if (/[-_=]/.test(before) && /cookie/i.test(finding)) continue;
+    if (isPrivateIp(ip) && !out.includes(ip)) out.push(ip);
+  }
+  return out;
 }
 
 /** Turns testssl.sh's flat JSON into findings. */
 export function readTestssl(items: TestsslItem[], pageUrl: string): ToolFinding[] {
   const seen = new Set<string>();
   const out: ToolFinding[] = [];
-  for (const item of items) {
+  for (const raw of items) {
+    const item = { ...raw, id: plainId(raw.id) };
     let severity = SEVERITY[item.severity];
     if (!severity || seen.has(item.id) || SKIP.test(item.id)) continue;
     seen.add(item.id);
     // BREACH only applies to pages that echo secrets in compressed answers: usually a false alarm.
     if (item.id === "BREACH" && severity !== "low") severity = "low";
-    const { title, detail } = describe(item);
+    if (item.id === "ipv4_in_header") {
+      const ips = leakedIps(item.finding);
+      if (!ips.length) continue;
+      out.push({
+        category: "security",
+        rule: "testssl:ipv4_in_header",
+        severity: "low",
+        title: "A private server address shows in the HTTP headers",
+        detail: `The server's answer names the internal address ${ips.join(", ")}. It tells an attacker how the network behind the site is laid out. Remove it from the headers in the web server, proxy or CDN settings. (testssl.sh)`,
+        pageUrl,
+        evidence: `${item.id}: ${item.finding}`,
+      });
+      continue;
+    }
+    const said = describe(item);
+    // testssl's "--" means "nothing to show": never put it (or a dangling "testssl.sh: --.") in the report.
+    const title = said.title.replace(/\s+-{1,3}$/, "").replace(/\s{2,}/g, " ").trim();
+    const detail = said.detail.replace(/testssl\.sh(?: found [^:]*)?:\s*-{1,3}\.\s*/g, "").replace(/\s*\(-{1,3}\)/g, "").replace(/"-{1,3}"/g, "a problem").trim();
     out.push({
       category: "security",
       rule: `testssl:${item.id}`,

@@ -393,9 +393,61 @@ const PROBES: Probe[] = [
     detail: "These Mac folder files list the names of every file in the folder, including hidden ones. Delete them from the server.",
     matches: (t) => t.includes("Bud1"),
   },
+  // Practice-site run (OWASP Juice Shop, 11 December 2026): server numbers and API maps left open.
+  {
+    path: "/metrics",
+    rule: "sec:exposed-metrics",
+    severity: "medium",
+    title: "Server metrics are public (/metrics)",
+    detail: "Anyone can read the server's live numbers: memory, request counts, error counts, often the app's own names and versions. Put /metrics behind a password or allow only your monitoring server.",
+    matches: (t, type) => notHtml(type) && /^# (HELP|TYPE) \w+/m.test(t),
+  },
+  ...["/api-docs/", "/swagger.json", "/openapi.json", "/v3/api-docs", "/swagger-ui.html", "/swagger/"].map(
+    (path): Probe => ({
+      path,
+      rule: "sec:exposed-api-docs",
+      severity: "low",
+      title: "The API's full map is public (API documentation)",
+      detail: "Anyone can read every API address, its fields and its admin calls. Keep it only if this API is meant to be public; otherwise put it behind a sign-in or remove it from the live site.",
+      matches: (t) => /swagger-ui|"swagger"\s*:\s*"\d|"openapi"\s*:\s*"\d/i.test(t),
+    }),
+  ),
 ];
 
-const LISTING_DIRS = ["/uploads/", "/wp-content/uploads/", "/images/", "/assets/", "/backup/"];
+const LISTING_DIRS = ["/uploads/", "/wp-content/uploads/", "/images/", "/assets/", "/backup/", "/backups/", "/ftp/", "/logs/", "/private/"];
+
+/** The title of a server's folder listing: Apache and Nginx ("Index of /"), Node serve-index ("listing directory /"), Python ("Directory listing for /"). */
+export const LISTING_RE = /<title>\s*(Index of \/|listing directory \/|Directory listing for \/)/i;
+
+/** A file name in an open folder that should never be public: keys, password safes, backups, databases, logs. */
+export const PRIVATE_FILE = /\.(kdbx|key|pem|p12|pfx|sql|sqlite|db|bak|old|orig|swp|env|log)$|(^|[\/_.-])(id_rsa|id_ed25519|passwords?|secrets?|credentials?|confidential)([\/_.-]|$)/i;
+
+/** Words of a document that says it is not for the public. */
+export const CONFIDENTIAL_RE = /\b(this (document|file) is confidential|strictly confidential|confidential[!:.]|do not (distribute|share|forward)|internal use only|not for (public|distribution))\b/i;
+
+/** The folders robots.txt asks search engines to stay out of (plain paths only, no wildcards), at most 10. */
+export function robotsFolders(robots: string): string[] {
+  const out: string[] = [];
+  for (const raw of robots.split(/\r?\n/)) {
+    const m = /^\s*disallow\s*:\s*(\/[^\s*$?#]*)/i.exec(raw);
+    if (!m || m[1] === "/" || out.includes(m[1])) continue;
+    out.push(m[1]);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+/** The file links of a folder listing page (names, not the parent folder or sort links). */
+export function listingFiles(html: string): string[] {
+  const out: string[] = [];
+  for (const m of html.matchAll(/<a\s[^>]*href="([^"?#]+)"/gi)) {
+    const h = m[1];
+    if (h === "../" || h === "/" || /^https?:/i.test(h) || out.includes(h)) continue;
+    out.push(h);
+    if (out.length >= 200) break;
+  }
+  return out;
+}
 
 export const exposedFilesAgent: SiteAgent = {
   id: "web.exposed-files",
@@ -427,24 +479,68 @@ export const exposedFilesAgent: SiteAgent = {
         );
       }
     }
-    const listed: string[] = [];
-    for (const dir of LISTING_DIRS) {
+    const listed: { url: string; html: string }[] = [];
+    // Practice-site run (Juice Shop): robots.txt asked search engines to stay out of /ftp, and that
+    // folder listed its files to anyone. The folders robots.txt names are tried too.
+    const robots = await fetchText(browser.request, `${origin}/robots.txt`);
+    const hidden = robots && robots.status === 200 && !/html/i.test(robots.type) ? robotsFolders(robots.text) : [];
+    for (const dir of [...new Set([...LISTING_DIRS, ...hidden.map((h) => (h.endsWith("/") ? h : `${h}/`))])]) {
       const r = await fetchText(browser.request, origin + dir, 200_000);
-      if (r && r.status === 200 && /<title>\s*Index of \//i.test(r.text)) listed.push(origin + dir);
+      if (r && r.status === 200 && LISTING_RE.test(r.text)) listed.push({ url: origin + dir, html: r.text });
     }
     if (listed.length) {
+      const inRobots = listed.filter((l) => hidden.some((h) => l.url === origin + (h.endsWith("/") ? h : `${h}/`)));
       out.push(
         finding({
           category: "security",
           rule: "sec:directory-listing",
           severity: "medium",
           title: "Folders list their files publicly",
-          detail: "Anyone can browse every file in these folders, including ones you never linked. Turn off directory listing (Options -Indexes in Apache, autoindex off in Nginx).",
-          pageUrl: listed[0],
-          evidence: listed.join("\n"),
+          detail: `Anyone can browse every file in these folders, including ones you never linked. Turn off directory listing (Options -Indexes in Apache, autoindex off in Nginx, no serve-index in Node).${inRobots.length ? ` robots.txt asks search engines to stay out of ${inRobots.map((l) => new URL(l.url).pathname).join(", ")}, which does not stop people: anyone who reads robots.txt finds the folder.` : ""}`,
+          pageUrl: listed[0].url,
+          evidence: listed.map((l) => l.url).join("\n"),
         }),
       );
+      if (inRobots.length)
+        out.push(
+          finding({
+            category: "security",
+            rule: "sec:robots-names-open-folder",
+            severity: "low",
+            title: "robots.txt points to a folder anyone can open",
+            detail: `robots.txt asks search engines to stay out of ${inRobots.map((l) => new URL(l.url).pathname).join(", ")}, and that folder lists its files to anyone. robots.txt is public, so it works as a map for attackers. Protect the folder itself (sign-in, or no listing) instead of hiding it.`,
+            pageUrl: `${origin}/robots.txt`,
+            evidence: inRobots.map((l) => `Disallow: ${new URL(l.url).pathname}`).join("\n"),
+          }),
+        );
     }
+    // Inside the open folders: files that should never be public. Each one is opened to confirm it is
+    // really there (a second check, not only its name in the list).
+    const secret: string[] = [];
+    for (const l of listed) {
+      const files = listingFiles(l.html).filter((f) => !f.endsWith("/"));
+      const named = files.filter((f) => PRIVATE_FILE.test(decodeURIComponent(f))).slice(0, 8);
+      const docs = files.filter((f) => /\.(md|txt|pdf|docx?)$/i.test(f) && !named.includes(f)).slice(0, 6);
+      for (const f of [...named, ...docs]) {
+        const u = new URL(f, l.url).href;
+        const r = await fetchText(browser.request, u, 300_000);
+        if (!r || r.status !== 200 || (/html/i.test(r.type) && LISTING_RE.test(r.text))) continue;
+        if (named.includes(f) || CONFIDENTIAL_RE.test(r.text)) secret.push(u);
+      }
+    }
+    // One finding per file, all with the same title: the report shows them as one bug with each file as a page.
+    for (const u of secret.slice(0, 10))
+      out.push(
+        finding({
+          category: "security",
+          rule: "sec:private-files-public",
+          severity: "high",
+          title: "Private files can be downloaded from an open folder",
+          detail: "This file is in a folder that lists its files to anyone, and it opened: a key, a password safe, a backup, a log, or a document marked confidential. Remove it from the web server, and change any password or key it holds.",
+          pageUrl: u,
+          evidence: `${u}\nListed in ${new URL(".", u).href} and downloaded (HTTP 200).`,
+        }),
+      );
     return out;
   },
 };

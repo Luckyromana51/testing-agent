@@ -1,3 +1,4 @@
+import { resultScopeKey } from "./scope.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { lateHits, oobBase, recordOobHit } from "./oob.js";
 import { draftJourney } from "./runner/plain.js";
@@ -13,8 +14,10 @@ import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { zipSync, type Zippable } from "fflate";
 import { ALL_AGENTS, agentsFor, describeAgent } from "./agents/registry.js";
 import { aiEnabled, summariseWithClaude, summaryKey } from "./ai/triage.js";
+import { signIn } from "./runner/login.js";
 import { Auth, checkPasswordRules, fromOutside, hashPassword, loginTurnedOff, recordFailure, tooManyFailures } from "./auth.js";
 import { groupFindings } from "./group.js";
+import { bugId, ruleKeyOf, rulesOfGroup } from "./history.js";
 import { cleanInfo, HelperError, helperHub, MAX_ARTIFACT_BYTES, type Helper } from "./helpers.js";
 import { ACTIVE, projectKey } from "./issues.js";
 import { buildPermission, permissionStatus, writeConsent, verifyPermission, type PermissionInput } from "./permission.js";
@@ -49,7 +52,11 @@ import { loadOwnChecks, moduleOn, moduleReady, MODULES } from "./modules.js";
 import { MAX_PAGES, WEB_PRODUCTS } from "./products.js";
 import { flakyIssues, trendPoints } from "./trends.js";
 import { cleanWatch, watchUrl, Watcher } from "./watch.js";
-import { reportHtml, reportPdf } from "./report-html.js";
+import { appendixHtml, reportHtml, reportPdf } from "./report-html.js";
+import { bugList, bugsCsv, compareRuns, effectiveScore, falseAlarms, partialAreas, plainText } from "./bugs.js";
+import { releaseSummary, type ReleaseSummary } from "./release.js";
+import { checkOutcomes, notConnectedWhy } from "./outcomes.js";
+import { compareWithHuman, parseHumanList, type HumanList } from "./human-compare.js";
 import { validateTarget } from "./runner/urls.js";
 
 export { validateTarget } from "./runner/urls.js";
@@ -98,7 +105,7 @@ export function parallelProjects(asked?: number): number {
 const MAX_UPLOAD = 300_000_000;
 
 const SEVERITIES: Severity[] = ["critical", "high", "medium", "low", "info"];
-const STATUSES: IssueStatus[] = ["open", "in_progress", "fixed", "verified", "reopened", "wont_fix"];
+const STATUSES: IssueStatus[] = ["open", "in_progress", "fixed", "verified", "reopened", "wont_fix", "false_alarm"];
 const SCHEDULES: Schedule[] = ["off", "daily", "weekly"];
 
 class HttpError extends Error {
@@ -115,6 +122,9 @@ function runSummary({ result, ai, progress, ...run }: Run) {
     ...run,
     overallScore: result?.overallScore,
     pageCount: result?.pages.length,
+    // Round 7: which pages each test opened, and whether its sign-in worked.
+    pagesTested: result?.pages.filter((p) => !p.error && !p.blocked).map((p) => p.url).slice(0, 60),
+    ...(result?.signIn ? { signIn: { ok: result.signIn.ok } } : {}),
     findingCount: result ? groupFindings(result.findings).length : undefined,
     lastProgress: progress.at(-1),
   };
@@ -505,8 +515,9 @@ export async function createApp(opts: AppOptions) {
     return {
       project: projectSummary(p),
       runs: runs.map(runSummary),
+      // Round 12 (Lucky 3): the score line joins only tests with the same scope as the newest one.
       trend: runs
-        .filter((r) => r.status === "done" && r.result)
+        .filter((r, _i, all) => r.status === "done" && r.result && resultScopeKey(r.result) === resultScopeKey(all.find((x) => x.status === "done" && x.result)?.result))
         .map((r) => ({ runId: r.id, at: r.createdAt, score: r.result!.overallScore, diff: r.diff }))
         .reverse(),
       agents: agentsFor(p.type, stores.settings.get().agents).map(describeAgent),
@@ -676,6 +687,30 @@ export async function createApp(opts: AppOptions) {
     return reply.code(204).send();
   });
 
+  // Round 7 (Lucky): "Test login" on the project page: a fresh browser signs in with the saved
+  // login and proves it (user name, sign-out button or account menu, and a new tab still signed in).
+  app.post<{ Params: { id: string } }>("/api/projects/:id/test-login", async (req) => {
+    const p = getProject(req.params.id);
+    const login = stores.vault.get(p.id);
+    if (!login || login.kind !== "web") throw new HttpError(400, "This project has no saved website login to test.");
+    const at = new Date().toISOString();
+    const { chromium } = await import("playwright");
+    const browser = await chromium.launch();
+    let lastSignIn: NonNullable<Project["lastSignIn"]>;
+    try {
+      const context = await browser.newContext({ viewport: { width: 1366, height: 900 } });
+      const s = await signIn(context, login, () => {});
+      lastSignIn = { ok: true, at, user: login.username, ...(s.proof ? { proof: s.proof } : {}) };
+    } catch (err) {
+      lastSignIn = { ok: false, at, user: login.username, error: (err as Error).message.split("\n")[0].slice(0, 400) };
+    } finally {
+      await browser.close().catch(() => {});
+    }
+    const now = stores.projects.get(p.id) ?? p;
+    stores.projects.save({ ...now, lastSignIn });
+    return lastSignIn;
+  });
+
   // ---- Signed-in apps: other accounts (roles), the webhook inbox, the step recorder ------------
   app.get<{ Params: { id: string } }>("/api/projects/:id/roles", async (req) => stores.vault.roleSummaries(getProject(req.params.id).id));
   app.post<{ Params: { id: string } }>("/api/projects/:id/roles", async (req, reply) => {
@@ -809,7 +844,18 @@ export async function createApp(opts: AppOptions) {
     const run = stores.runs.get(req.params.id);
     if (!run) return reply.code(404).send({ error: "Run not found" });
     // Master control: what this test changed, in words, and which live switches it answers to.
-    return { ...run, controlSummary: describeControl(run.control), liveActions: liveActionsFor(run.product ?? "website") };
+    // Bugs compared with earlier tests of the same site by bug ID (kept even when a project was deleted).
+    let siteSince: { new: number; still: number; cameBack: number; fixed: number; notFound: number; notRetested: number; falseAlarms: number; corrected: number; runs: number; correctedList?: { id: string; title: string; what: string }[] } | null = null;
+    let release: ReleaseSummary | null = null;
+    if (run.status === "done" && run.result) {
+      const issues = run.projectId ? stores.issues.list(run.projectId) : [];
+      const history = stores.runs.siteHistory(run);
+      const cmp = compareRuns(run, history, falseAlarms(issues));
+      siteSince = cmp ? { ...cmp.counts, runs: cmp.runs, correctedList: cmp.corrected.slice(0, 20).map((c) => ({ id: c.id, title: c.title, what: c.what })) } : null;
+      // Round 9: the release summary (coverage, not tested and why, risks, Go / No-go).
+      release = releaseSummary(run.result, bugList(run, issues, history), stores.projects.get(run.projectId ?? "")?.testPlan);
+    }
+    return { ...run, siteSince, release, controlSummary: describeControl(run.control), liveActions: liveActionsFor(run.product ?? "website") };
   });
 
   /**
@@ -944,8 +990,141 @@ export async function createApp(opts: AppOptions) {
     const run = stores.runs.get(id);
     if (!run) throw new HttpError(404, "Run not found");
     if (!run.result) throw new HttpError(409, "This test has no result yet.");
-    return { html: reportHtml(run, stores.projects.get(run.projectId ?? "")?.name ?? run.url), name: exportOf(id).name };
+    const issues = run.projectId ? stores.issues.list(run.projectId) : [];
+    const project = stores.projects.get(run.projectId ?? "");
+    return { html: reportHtml(run, project?.name ?? run.url, undefined, { issues, artifactsDir: queue.artifactsDir(run.id), earlier: stores.runs.siteHistory(run), ...(project?.testPlan ? { plan: project.testPlan } : {}) }), name: exportOf(id).name };
   };
+  const runWithResult = (id: string) => {
+    const run = stores.runs.get(id);
+    if (!run) throw new HttpError(404, "Run not found");
+    if (!run.result) throw new HttpError(409, "This test has no result yet.");
+    return run;
+  };
+  const appendixOpts = (run: Run) => ({ issues: run.projectId ? stores.issues.list(run.projectId) : [], artifactsDir: queue.artifactsDir(run.id), earlier: stores.runs.siteHistory(run) });
+  app.get<{ Params: { id: string } }>("/api/runs/:id/appendix.html", async (req, reply) => {
+    const run = runWithResult(req.params.id);
+    reply.header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:").header("X-Content-Type-Options", "nosniff");
+    return reply.type("text/html; charset=utf-8").send(appendixHtml(run, stores.projects.get(run.projectId ?? "")?.name ?? run.url, undefined, appendixOpts(run)));
+  });
+  app.get<{ Params: { id: string } }>("/api/runs/:id/appendix.pdf", async (req, reply) => {
+    const run = runWithResult(req.params.id);
+    const pdf = await reportPdf(appendixHtml(run, stores.projects.get(run.projectId ?? "")?.name ?? run.url, undefined, appendixOpts(run)));
+    reply.header("Content-Disposition", `attachment; filename="${exportOf(run.id).name}-appendix.pdf"`).header("X-Content-Type-Options", "nosniff");
+    return reply.type("application/pdf").send(pdf);
+  });
+
+  // ---- The bug list: the online page, CSV and JSON for Jira or Linear, and "Mark as false alarm" ----
+  const bugsOf = (id: string) => {
+    const run = runWithResult(id);
+    const issues = run.projectId ? stores.issues.list(run.projectId) : [];
+    const earlier = stores.runs.siteHistory(run);
+    return { run, issues, earlier, bugs: bugList(run, issues, earlier) };
+  };
+  app.get<{ Params: { id: string } }>("/api/runs/:id/bugs", async (req) => {
+    const { run, issues, earlier, bugs } = bugsOf(req.params.id);
+    const outcomes = checkOutcomes(run.result!);
+    const cmp = compareRuns(run, earlier, falseAlarms(issues));
+    const score = effectiveScore(run, issues);
+    return {
+      bugs,
+      score: { ...score, partial: [...partialAreas(run.result!)] },
+      since: cmp ? { ...cmp.counts, runs: earlier.length } : null,
+      fixed: cmp ? cmp.fixed.map((f) => ({ ref: f.id, title: plainText(f.title) })) : [],
+      falseAlarms: issues
+        .filter((i) => i.status === "false_alarm")
+        .map((i) => ({ key: i.fingerprint, ref: i.key, title: plainText(i.title), issueId: i.id, reason: i.falseAlarm?.reason ?? "", pages: i.falseAlarm?.pages ?? i.occurrences.map((o) => o.pageUrl), at: i.falseAlarm?.at, by: i.falseAlarm?.by, rule: i.rule, ...(i.falseAlarm?.kind ? { kind: i.falseAlarm.kind } : {}) })),
+      manual: run.result!.manual ?? [],
+      outcomes: {
+        total: outcomes.list.length,
+        counts: outcomes.counts,
+        notTested: outcomes.list.filter((o) => o.outcome === "could-not-test"),
+        notConnected: outcomes.list.filter((o) => o.outcome === "not-connected").map((o) => ({ ...o, why: notConnectedWhy(o.why ?? "") })),
+        notApplicable: outcomes.list.filter((o) => o.outcome === "not-applicable"),
+      },
+      lastTestAt: earlier[0]?.at ?? null,
+    };
+  });
+  app.get<{ Params: { id: string } }>("/api/runs/:id/bugs.csv", async (req, reply) => {
+    const { run, bugs } = bugsOf(req.params.id);
+    reply.header("Content-Disposition", `attachment; filename="${exportOf(run.id).name}-bugs.csv"`).header("X-Content-Type-Options", "nosniff");
+    return reply.type("text/csv; charset=utf-8").send("\ufeff" + bugsCsv(bugs));
+  });
+  app.get<{ Params: { id: string } }>("/api/runs/:id/bugs.json", async (req, reply) => {
+    const { run, bugs } = bugsOf(req.params.id);
+    reply.header("Content-Disposition", `attachment; filename="${exportOf(run.id).name}-bugs.json"`).header("X-Content-Type-Options", "nosniff");
+    return reply.type("application/json").send(JSON.stringify({ site: run.result!.startUrl, testedAt: run.finishedAt ?? run.createdAt, run: run.id, bugs }, null, 1));
+  });
+  app.post<{ Params: { id: string } }>("/api/runs/:id/false-alarm", async (req) => {
+    const run = runWithResult(req.params.id);
+    const b = body<{ key: string; reason: string; undo: boolean; kind?: string }>(req);
+    if (!run.projectId) throw new HttpError(400, "This test has no project.");
+    const issue = stores.issues.list(run.projectId).find((i) => i.fingerprint === String(b.key ?? ""));
+    if (!issue) throw new HttpError(404, "That bug is not on the project's issue board yet.");
+    const now = new Date().toISOString();
+    const by = req.user!.name;
+    // Round 9: "Mark as intended public" (an open demo host the owner wants public) is remembered the same way.
+    const intended = b.kind === "intended-public";
+    const reason = String(b.reason ?? "").trim().slice(0, 500) || (intended ? "Intended public: the owner made this host open to everyone on purpose" : "");
+    // Round 6: remember the rule, the pages and the reason, so it stays a false alarm when the
+    // wording of the check changes, and the report can say why.
+    const group = groupFindings(run.result!.findings.filter((f) => f.severity !== "info")).find((g) => g.key === issue.fingerprint);
+    const pages = [...new Set([...(group?.pages ?? []), ...issue.occurrences.map((o) => o.pageUrl)])].slice(0, 50);
+    const rules = [...new Set([...(group ? rulesOfGroup(group) : []), ...issue.occurrences.map((o) => ruleKeyOf({ rule: issue.rule, title: issue.title, pageUrl: o.pageUrl }))])];
+    const { falseAlarm: _old, ...rest } = issue;
+    const next: Issue = {
+      ...rest,
+      ...(b.undo ? {} : { falseAlarm: { rules, pages, reason, at: now, by, runId: run.id, ...(group ? { bugId: bugId(group) } : {}), ...(intended ? { kind: "intended-public" as const } : {}) } }),
+      status: b.undo ? "open" : "false_alarm",
+      updatedAt: now,
+      history: [...issue.history, { at: now, type: "status", text: b.undo ? "No longer a false alarm: back in the report" : intended ? `Marked as intended public${reason ? `: ${reason}` : ""}. It stays out of reports.` : `Marked as a false alarm${reason ? `: ${reason}` : ""}. It stays out of reports.`, by, runId: run.id }],
+    };
+    stores.issues.save(next);
+    return { ok: true, status: next.status };
+  });
+  // Round 7 (Lucky, item 18): the tool against one human tester on the same site.
+  app.get<{ Params: { id: string } }>("/api/runs/:id/human-compare", async (req) => {
+    const { run, bugs } = bugsOf(req.params.id);
+    // Round 10: a project's answer key applies to every test of it, so each release is scored.
+    const key = run.projectId ? stores.projects.get(run.projectId)?.answerKey : undefined;
+    const list = run.humanList ?? key;
+    return { compare: list ? compareWithHuman(list, bugs) : null, ...(list?.kind === "key" && run.projectId ? { perRelease: perRelease(list, run.projectId) } : {}) };
+  });
+  /**
+   * Round 10: found, missed and false alarms for each of the project's last tests against the
+   * answer key, counted on the tool's own list (before anyone marked a false alarm), newest first.
+   */
+  const perRelease = (key: HumanList, projectId: string) =>
+    stores.runs
+      .list(12, projectId)
+      .filter((r) => r.status === "done" && r.result)
+      .slice(0, 10)
+      .map((r) => {
+        const c = compareWithHuman(key, bugList(r));
+        return { runId: r.id, at: r.finishedAt ?? r.createdAt, version: r.result?.checksVersion, found: c.counts.both, missed: c.counts.onlyHuman, falseAlarms: c.counts.falseAlarms, notOnKey: c.counts.onlyTool, total: c.counts.human };
+      });
+  app.post<{ Params: { id: string } }>("/api/runs/:id/human-compare", async (req) => {
+    const { run, bugs } = bugsOf(req.params.id);
+    const b = body<{ tester: string; text: string; kind?: string }>(req);
+    const list = parseHumanList(String(b.text ?? "").slice(0, 60_000));
+    const kind = b.kind === "key" ? ("key" as const) : ("human" as const);
+    const { humanList: _old, ...rest } = run;
+    const project = run.projectId ? stores.projects.get(run.projectId) : undefined;
+    if (!list.length) {
+      stores.runs.save(rest);
+      if (kind === "key" && project?.answerKey) {
+        const { answerKey: _k, ...p } = project;
+        stores.projects.save(p);
+      }
+      return { compare: null };
+    }
+    const humanList = { tester: String(b.tester ?? "").trim().slice(0, 80) || (kind === "key" ? "Answer key" : "Human tester"), at: new Date().toISOString(), by: req.user?.name, kind, bugs: list };
+    if (kind === "key" && project) {
+      // The key belongs to the project: every later test of it is scored against it too.
+      stores.projects.save({ ...project, answerKey: humanList });
+      stores.runs.save(rest);
+    } else stores.runs.save({ ...rest, humanList });
+    return { compare: compareWithHuman(humanList, bugs), ...(kind === "key" && run.projectId ? { perRelease: perRelease(humanList, run.projectId) } : {}) };
+  });
   app.get<{ Params: { id: string } }>("/api/runs/:id/report.html", async (req, reply) => {
     const { html } = clientReport(req.params.id);
     // Only our inline styles: no scripts, nothing fetched.
@@ -1058,6 +1237,15 @@ export async function createApp(opts: AppOptions) {
           reply.header("Content-Disposition", `attachment; filename="${file}"`);
           reply.type("application/xml");
         }
+        return reply.sendFile(file, queue.artifactsDir(id));
+      }
+      // The AI tester's evidence: the files the site gave back (the converted PDF...) and each
+      // case's network log. Always downloaded, never shown as a page.
+      if (/^[\w-]+$/.test(id) && /^tool-ai-tester-[\w.-]+\.(pdf|zip|docx|xlsx|pptx|webp|gif|har|csv|txt|bin)$/.test(file)) {
+        reply.header("Content-Disposition", `attachment; filename="${file}"`);
+        reply.header("X-Content-Type-Options", "nosniff");
+        reply.header("Content-Security-Policy", "sandbox");
+        reply.type("application/octet-stream");
         return reply.sendFile(file, queue.artifactsDir(id));
       }
       // A page's network log as HAR, for Chrome's or any HAR viewer: downloaded, never shown.

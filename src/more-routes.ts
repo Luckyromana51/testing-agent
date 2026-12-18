@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { aiEnabled } from "./ai/triage.js";
@@ -10,7 +10,9 @@ import { WEB_PRODUCTS } from "./products.js";
 import type { ScanQueue } from "./queue.js";
 import { readBeacon, rumScript } from "./rum.js";
 import type { Stores } from "./store.js";
-import type { FixPr, Project, SeoInput } from "./types.js";
+import { cleanPlan, draftPlan, planGoals, type PlanSource } from "./test-plan.js";
+import { requirementPreview } from "./tester/features.js";
+import type { FixPr, Project, SeoInput, TestPlan } from "./types.js";
 
 /*
  * Routes for: the real-visitor speed snippet (its script and the beacons it sends, open to the
@@ -25,6 +27,9 @@ interface Deps {
   fail: (status: number, message: string) => Error;
   userName: (req: FastifyRequest) => string;
 }
+
+/** An AI model is set up (Claude or the local Ollama model): requirements without a known feature can still run. */
+const brainOn = () => Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN || process.env.OLLAMA_URL);
 
 const base = () => (process.env.PUBLIC_URL || `http://localhost:${process.env.PORT || 4000}`).replace(/\/+$/, "");
 
@@ -117,6 +122,50 @@ export async function registerMoreRoutes(app: FastifyInstance, deps: Deps): Prom
     const next = { ...p, seo: Object.keys(seo).length ? seo : undefined };
     stores.projects.save(next);
     return deps.projectSummary(next);
+  });
+
+  // ---- Round 9: the test plan the owner can edit ---------------------------------------------
+  // Drafted from the last test until the owner saves it; every later test then uses the saved plan.
+  const planSource = async (p: Project): Promise<PlanSource> => {
+    const last = stores.runs.list(20, p.id).find((r) => r.status === "done" && r.result);
+    if (!last?.result) return {};
+    const report = await readFile(path.join(deps.queue.artifactsDir(last.id), "tool-ai-tester.json"), "utf8")
+      .then((t) => JSON.parse(t) as { site?: { purpose?: string }; cases?: { kind: string; title: string; status: string }[] })
+      .catch(() => undefined);
+    return {
+      ...(report?.site?.purpose ? { purpose: report.site.purpose } : {}),
+      tasks: (report?.cases ?? []).map((c) => ({ kind: c.kind, title: c.title, status: c.status })),
+      problems: last.result.findings.map((f) => ({ title: f.title, severity: f.severity })),
+    };
+  };
+  const planView = async (p: Project, fresh = false) => {
+    const plan = !fresh && p.testPlan ? p.testPlan : draftPlan(p.type, p.name, await planSource(p));
+    return { plan, saved: Boolean(p.testPlan) && !fresh, preview: requirementPreview(plan.requirements, brainOn()), goals: planGoals(plan) };
+  };
+  app.get<{ Params: { id: string } }>("/api/projects/:id/test-plan", async (req) => planView(getProject(req.params.id)));
+  app.post<{ Params: { id: string } }>("/api/projects/:id/test-plan/draft", async (req) => planView(getProject(req.params.id), true));
+  app.put<{ Params: { id: string } }>("/api/projects/:id/test-plan", async (req) => {
+    const p = getProject(req.params.id);
+    let plan: TestPlan;
+    try {
+      plan = cleanPlan(req.body, deps.userName(req));
+    } catch (e) {
+      throw fail(400, (e as Error).message);
+    }
+    const next = { ...p, testPlan: plan };
+    stores.projects.save(next);
+    return planView(next);
+  });
+  app.delete<{ Params: { id: string } }>("/api/projects/:id/test-plan", async (req) => {
+    const p = getProject(req.params.id);
+    const { testPlan: _gone, ...next } = p;
+    stores.projects.save(next as Project);
+    return planView(next as Project);
+  });
+  // The requirements as tests with expected results, before saving (the page shows them as you type).
+  app.post("/api/test-plan/preview", async (req) => {
+    const b = (req.body ?? {}) as { requirements?: unknown };
+    return requirementPreview(typeof b.requirements === "string" ? b.requirements.slice(0, 6000) : "", brainOn());
   });
 
   // ---- The fix repository's token ----------------------------------------------------------
