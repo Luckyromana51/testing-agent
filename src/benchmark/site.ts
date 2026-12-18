@@ -2,6 +2,7 @@ import { randomFillSync } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { crc32, deflateSync } from "node:zlib";
+import { GALLERY_LINKS, galleryApi, galleryPages } from "./gallery-site.js";
 import { shopApi, shopPage } from "./shop-site.js";
 import { TOOL_PAGES, toolApi } from "./tools-site.js";
 
@@ -30,7 +31,8 @@ function KNOWN_GOOD_LINKS(): string[] {
   // Round 8: and a small shop (its cart takes any coupon code: a planted bug).
   // Round 9: the false alarms and the missed bug Lucky saw on a real site, rebuilt here.
   // Round 11 (Lucky A11: "missed bugs: HTTP 500, random typos, CLS, a huge page"): one page for each.
-  return ["/phone-menu", "/late-form", "/spam-form", "/book", "/carousel", "/privacy-notice", "/busy", "/tools/merge-pdf", "/tools/remove-pages", "/tools/broken-merge", "/shop/widget", "/lifecycle", "/pricing", "/csp-connect", "/nav-dropdown", "/book-wizard", "/verify-form", "/typos", "/server-error", "/stats", "/jumpy", "/huge"];
+  // Round 12 (Lucky, demo gallery runs): hostile search, 3D views, category filters, covering bars, console notices, noindex, ?os= views.
+  return ["/phone-menu", "/late-form", "/spam-form", "/book", "/carousel", "/privacy-notice", "/busy", "/tools/merge-pdf", "/tools/remove-pages", "/tools/broken-merge", "/shop/widget", "/lifecycle", "/pricing", "/csp-connect", "/nav-dropdown", "/book-wizard", "/verify-form", "/typos", "/server-error", "/stats", "/jumpy", "/huge", ...GALLERY_LINKS];
 }
 
 /** The shared script of the two contact forms: sends with fetch and shows the site's answer. */
@@ -213,6 +215,8 @@ export const PAGES: Record<string, string> = {
   // Round 9 trap (Lucky: "Handle the email Verify button, or report Could not test (email verification
   // needed)"): the Send button stays off until the email is verified with a code from the inbox.
   "/verify-form": `${head("Start a project", FORM_CSS)}<body>${nav}<main><h1>Start a project</h1><p>Verify your email, then tell us about your project.</p><form class="contact-form" id="vf"><label>Your name <input type="text" name="fullname" required></label><label>Email address <input type="email" name="email" required></label><button type="button" id="verify">Verify</button><p id="vmsg" role="status"></p><label>How can we help? <textarea name="message" required minlength="20"></textarea></label><button type="submit" disabled>Send message</button><p class="form-note"></p></form></main><script>document.getElementById("verify").addEventListener("click", function () { document.getElementById("vmsg").textContent = "We sent a 6-digit code to your email. Type it here to continue."; }); document.getElementById("vf").addEventListener("submit", function (e) { e.preventDefault(); });</script></body></html>`,
+  // Round 12: the demo gallery's pages (see gallery-site.ts).
+  ...galleryPages(head, nav),
 };
 
 /** Round 7: the test account of the small signed-in app (/app/...), for the wrong-password test. */
@@ -364,6 +368,8 @@ export async function startKnownBugSite(port = 0): Promise<{ server: Server; url
     // A link that sends the browser to another site (here "localhost" instead of 127.0.0.1).
     if (path === "/sign-in-with") return void res.writeHead(302, { location: `http://localhost:${(server.address() as AddressInfo).port}/outside` }).end();
     if (path === "/robots.txt") return void res.writeHead(200, { "content-type": "text/plain" }).end("User-agent: *\nAllow: /\n");
+    // Round 12: the two search answers (the words typed are in the address).
+    if (galleryApi(path, new URL(req.url ?? "/", "http://x").searchParams, res, (title, body) => `${head(title)}<body>${nav}${body}</body></html>`)) return;
     const page = PAGES[path];
     if (!page) return void res.writeHead(404, { "content-type": "text/html" }).end(`${head("Page not found")}<body>${nav}<h1>Page not found</h1><a href="/">Home</a></body></html>`);
     const headers: Record<string, string> = { "content-type": "text/html; charset=utf-8" };

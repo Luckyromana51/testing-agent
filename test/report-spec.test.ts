@@ -182,8 +182,8 @@ describe("report: one bug format, short report, bug list", () => {
     const firstPage = html.split('class="page"')[0];
     for (const s of ["How the score works", "Bugs found", "Fix these 5 first", "What was not tested", "ZAP did not answer in time."]) assert.ok(firstPage.includes(s), s);
     assert.ok(html.includes("Critical and High bugs"));
-    // Round 11 (Lucky A15): the top 20 bugs, then the rest counted by area.
-    assert.ok(html.includes("Other bugs") || html.includes("The other bugs of the top 20"));
+    // Round 11 (Lucky A15), round 12 (Lucky 18): the top 15 bugs, then the rest counted by area.
+    assert.ok(html.includes("Other bugs") || html.includes("The other bugs of the top 15"));
     assert.ok(html.includes("Quick win") || html.includes("under 30 min") || html.includes("a few hours"));
   });
 });

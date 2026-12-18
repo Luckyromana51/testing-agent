@@ -48,7 +48,7 @@ export interface Trap {
 }
 
 /** Round 6: the pages the AI tester runs on (rules only, forms really sent: it is our own site), in groups that share one run. */
-export const TESTER_PAGES: string[][] = [["/phone-menu", "/book"], ["/late-form"], ["/spam-form"], ["/app/login"], ["/tools/merge-pdf", "/tools/remove-pages", "/tools/broken-merge"], ["/shop/widget"], ["/nav-dropdown", "/book-wizard"], ["/verify-form"]];
+export const TESTER_PAGES: string[][] = [["/phone-menu", "/book"], ["/late-form"], ["/spam-form"], ["/app/login"], ["/tools/merge-pdf", "/tools/remove-pages", "/tools/broken-merge"], ["/shop/widget"], ["/nav-dropdown", "/book-wizard"], ["/verify-form"], ["/search-bad", "/3d-mouse", "/controls-dead"], ["/search-good", "/3d-good"]];
 
 export const PLANTED: Planted[] = [
   { page: "/terms", name: "\"I agree\" tick box covered by a bar on a phone", expect: /^(family:consent-agree|ui:consent-button-covered)$/ },
@@ -83,6 +83,11 @@ export const PLANTED: Planted[] = [
   { page: "/jumpy", name: "A banner pushes the page down after it has drawn (CLS)", expect: /^perf:cls$/ },
   { page: "/huge", name: "A huge page: a 3.6 MB picture", expect: /^(heavy-page|family:slow-load)$/ },
   { page: "/huge", name: "A huge page: 6,000 elements", expect: /^(perf:dom-size|family:slow-load)$/ },
+  // Round 12 (Lucky, the demo gallery runs): odd text in a search, a 3D view, every control of a page, a covering bar.
+  { page: "/search-bad", name: "Search puts typed tags into the page as HTML, and a quote shows a raw database error", expect: /^ai-tester:search-hostile$/ },
+  { page: "/3d-mouse", name: "A 3D view turns only with a mouse, and breaks (with errors, no message) when WebGL is off", expect: /^ai-tester:canvas-3d$/ },
+  { page: "/controls-dead", name: "The \"Games\" category filter does nothing", expect: /^ai-tester:page-controls$/ },
+  { page: "/gallery-sticky", name: "Buttons that get keyboard focus are hidden under a gallery bar that stays on screen", expect: /^a11y:focus-obscured$/ },
 ];
 
 export const TRAPS: Trap[] = [
@@ -120,6 +125,12 @@ export const TRAPS: Trap[] = [
   { page: "/nav-dropdown", name: "Main menu with a dropdown (Services) and a Demo Panel link, and other links in the footer", forbid: /^ai-tester:main-menu$/, severe: true },
   { page: "/book-wizard", name: "Booking wizard (1 Contact, 2 Schedule, an email Verify button): the wizard opening is a pass", forbid: /^ai-tester:book-meeting$/, severe: true },
   { page: "/verify-form", name: "A form whose Send waits for an email code is \"Could not test (email verification needed)\", not a bug", forbid: /^ai-tester:/, severe: true },
+  // Round 12 (Lucky, the demo gallery runs): the known-good versions, and what was wrongly reported there.
+  { page: "/search-good", name: "A search that shows odd text safely (tags as text, long text cut, no errors)", forbid: /^ai-tester:search(-hostile|-nothing)?$/, severe: true },
+  { page: "/3d-good", name: "A 3D view with a keyboard way and a message when WebGL is off", forbid: /^ai-tester:canvas-3d$/, severe: true },
+  { page: "/gallery-3d", name: "A full-screen 3D showcase (two canvases, an app box, a side rail) has no pop-up and no covering bar", forbid: /^(ui:intrusive-popup|ui:sticky-cover|a11y:focus-obscured)$/ },
+  { page: "/console-notices", name: "Harmless browser notices (vibrate blocked, a ResizeObserver loop, a deprecation) are not console errors", forbid: /^(console-error|js-error|js-exception)$/ },
+  { page: "/demo/watch-studio", name: "A noindex demo page: search advice (no description, no share tags) is information, not a bug", forbid: /^(seo:(?!noindex$)|geo:|aiseo:|ai-seo:|missing-meta|missing-title|meta-description|lighthouse:seo-)/ },
 ];
 
 /** The checks the benchmark runs: the ones its planted bugs and traps are about. */
@@ -151,6 +162,9 @@ export const BENCHMARK_AGENTS = [
   "web.console-clean",
   // Round 11: random typos (the dictionary check).
   "content.spelling",
+  // Round 12: bars and pop-ups on a phone, and buttons hidden under a bar when they get focus.
+  "ui.cover",
+  "a11y.keyboard",
 ];
 
 export interface Scorecard {
@@ -278,6 +292,19 @@ export function menuCheck(cases: CaseResult[]): Check {
       ? `The task (${c.status}) names Services and Demo Panel: ${c.title.slice(0, 160)}`
       : [missing.length ? `it does not name ${missing.join(" or ")}` : "", footer.length ? `it names the footer's ${footer.join(" and ")}` : "", c.status === "failed" ? `it failed: ${c.actual.slice(0, 160)}` : ""].filter(Boolean).join("; "),
   };
+}
+
+/**
+ * Round 12 (Lucky 2: "?os=ios and ?os=android are one page"): the gallery's /apps page, opened with
+ * three ?os= views, is one page in the count, with the other views marked as views of it. Pure, for tests.
+ */
+export function variantsCheck(result: Pick<ScanResult, "pages">): Check {
+  const name = "One page, three views: /apps?os=ios, ?os=android and ?os=web count as one page, the others as its views";
+  const apps = result.pages.filter((p) => pathOf(p.url) === "/apps");
+  const main = apps.filter((p) => !p.variantOf);
+  const views = apps.filter((p) => p.variantOf);
+  const ok = main.length === 1 && views.length >= 1;
+  return { name, ok, detail: `${apps.length} opening(s) of /apps: ${main.length} counted as the page, ${views.length} as its views (${apps.map((p) => new URL(p.url).search || "no parameters").join(", ")})` };
 }
 
 /** The two pages of the known-bug CRM the suite starts from (what the tester's explorer finds there). */
@@ -555,10 +582,11 @@ export async function runBenchmark(opts: { log?: (m: string) => void; version?: 
   process.env.DEFAULT_TOOLS = "none";
   const started = Date.now();
   try {
-    const result = await scanSite({ url: site.url, maxPages: 60, agents: BENCHMARK_AGENTS, artifactsDir: dir, parallel: 4, onProgress: opts.log });
+    const result = await scanSite({ url: site.url, maxPages: 90, agents: BENCHMARK_AGENTS, artifactsDir: dir, parallel: 4, onProgress: opts.log });
     const tester = opts.tester === false ? { findings: [], manual: [], cases: [] } : await testerFindings(site.url, dir, opts.log);
     const checks = opts.signIn === false ? [] : await signInChecks(site.url, dir, opts.log);
     if (opts.tester !== false) checks.push(menuCheck(tester.cases));
+    checks.push(variantsCheck(result));
     if (opts.crm !== false) checks.push(...(await crmChecks(dir, opts.log)));
     result.findings.push(...tester.findings);
     const manual = [...(result.manual ?? []), ...tester.manual];

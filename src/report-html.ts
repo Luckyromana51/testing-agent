@@ -79,9 +79,10 @@ export function pagesLine(pages: { url: string; variantOf?: string }[], isWeb = 
 /** Round 9 (Lucky: "a release summary with coverage, not tested and why, risks, and a Go / No-go recommendation"). */
 export function releaseSection(s: ReleaseSummary): string {
   const COV = { tested: "✓ Tested", partly: "Partly", "not-tested": "Not tested" } as const;
-  const cov = s.coverage.map((c) => `<tr><td>${esc(c.area)}</td><td class="st ${c.status === "tested" ? "passes" : c.status === "partly" ? "partial" : "not-tested"}">${COV[c.status]}</td><td>${esc(cut(c.detail, 200))}</td></tr>`).join("");
+  const cov = s.coverage.map((c) => `<tr><td>${esc(c.area)}</td><td class="st ${c.status === "tested" ? "passes" : c.status === "partly" ? "partial" : "not-tested"}">${COV[c.status]}</td><td>${esc(cut(c.detail, 140))}</td></tr>`).join("");
   const nt = s.notTested.map((n) => `<li><b>${esc(n.what)}</b>: ${esc(cut(n.why, 200))}</li>`).join("");
-  const risks = s.risks.map((x) => `<tr><td>${esc(x.risk)}</td><td><span class="sev ${x.level}">${SEV_WORD[x.level]}</span></td><td>${esc(cut(x.status, 200))}</td><td>${x.confidence ? CONFIDENCE_WORD[x.confidence] : ""}</td></tr>`).join("");
+  // Round 12 (Lucky 18: about 10 pages): the 6 biggest risks; the rest are bugs in the lists below.
+  const risks = s.risks.slice(0, 6).map((x) => `<tr><td>${esc(x.risk)}</td><td><span class="sev ${x.level}">${SEV_WORD[x.level]}</span></td><td>${esc(cut(x.status, 160))}</td><td>${x.confidence ? CONFIDENCE_WORD[x.confidence] : ""}</td></tr>`).join("");
   const RESULT = { passed: "✓ Passed", failed: "✗ Failed", blocked: "Could not test", skipped: "Skipped", "not run": "Not run" } as const;
   const trace = (s.trace ?? []).map((t) => `<tr><td>${esc(cut(t.requirement, 160))}</td><td>${esc(cut(t.test, 160))}</td><td class="st ${t.result === "passed" ? "passes" : t.result === "failed" ? "fails" : "not-tested"}">${RESULT[t.result]}</td></tr>`).join("");
   const SIGN = { done: "☑", open: "☐", owner: "☐" } as const;
@@ -89,7 +90,7 @@ export function releaseSection(s: ReleaseSummary): string {
   return `<section class="release ${s.decision}"><h2>Release summary: <span class="decision">${DECISION_WORD[s.decision]}</span></h2><p><b>${esc(s.headline)}</b> This is a recommendation; the owner decides.</p>${s.scope ? `<p class="muted"><b>Scope:</b> ${esc(s.scope)}</p>` : ""}<ul>${s.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
 <details open><summary><b>Coverage</b></summary><table><tr><th>Area</th><th>Result</th><th>Detail</th></tr>${cov}</table></details>
 ${nt ? `<details><summary><b>Not tested and why (${s.notTested.length})</b></summary><ul>${nt}</ul></details>` : ""}
-${risks ? `<details open><summary><b>Risks</b></summary><table><tr><th>Risk</th><th>Level</th><th>Status</th><th>Confidence</th></tr>${risks}</table></details>` : ""}
+${risks ? `<details open><summary><b>Risks</b></summary><table><tr><th>Risk</th><th>Level</th><th>Status</th><th>Confidence</th></tr>${risks}</table>${s.risks.length > 6 ? `<p class="muted">And ${s.risks.length - 6} more: they are the bugs below.</p>` : ""}</details>` : ""}
 ${trace ? `<details open><summary><b>Requirements, tests and results (${s.trace!.length})</b></summary><table><tr><th>Requirement</th><th>Test</th><th>Result</th></tr>${trace}</table></details>` : ""}
 ${sign ? `<details open><summary><b>Acceptance sign-off</b></summary><ul class="signoff">${sign}</ul></details>` : ""}
 ${s.outside?.length ? `<details><summary><b>Outside this release (${s.outside.length})</b>: other people's domains and services, not a reason to stop the release</summary><table><tr><th>Risk</th><th>Level</th><th>Status</th></tr>${s.outside.map((x) => `<tr><td>${esc(x.risk)}</td><td><span class="sev ${x.level}">${SEV_WORD[x.level]}</span></td><td>${esc(cut(x.status, 200))}</td></tr>`).join("")}</table></details>` : ""}</section>`;
@@ -130,12 +131,12 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e3e7ed;
 .capline{background:#fff7ed;border:1px solid #fdba74;border-radius:6px;padding:6px 10px}
 .release{border:2px solid #cbd5e1;border-radius:8px;padding:4px 14px 10px;margin:12px 0}.release.go{border-color:#16a34a}.release.go-with-risks{border-color:#d97706}.release.no-go{border-color:#dc2626}.release .decision{padding:2px 10px;border-radius:6px;color:#fff;background:#64748b}.release.go .decision{background:#16a34a}.release.go-with-risks .decision{background:#d97706}.release.no-go .decision{background:#dc2626}.release details{margin:6px 0}.release summary{cursor:pointer}
 .signin-failed{background:#fef2f2;border:2px solid #dc2626;color:#7f1d1d;border-radius:6px;padding:8px 12px;margin:8px 0}
-.shot{max-width:100%;max-height:180px;border:1px solid #e3e7ed;border-radius:4px;margin-top:6px}.shot.phone{max-height:300px;max-width:150px}
+.shot{max-width:100%;max-height:150px;border:1px solid #e3e7ed;border-radius:4px;margin-top:6px}.shot.phone{max-height:300px;max-width:150px}
 .partlist{margin:4px 0 4px 16px;padding:0;font-size:11.5px}.raw{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:10.5px;white-space:pre-wrap;word-break:break-all;background:#f6f8fa;border-radius:4px;padding:6px 8px;margin:4px 0}
 .trend{display:flex;align-items:center;gap:8px;font-size:11.5px;color:#3c4654;margin:4px 0}.minor td{padding:4px 6px}.minor .one{font-size:11.5px;color:#3c4654}
 .small-box{border:1px dashed #cbd2db;border-radius:8px;padding:8px 12px;font-size:11.5px;color:#3c4654}.ranline{margin:0 0 4px;font-size:12.5px;color:#1f2733}.small-box ul{margin:4px 0 0 16px;padding:0}
 .st.fails{color:#dc2626;font-weight:700}.st.passes{color:#16a34a}.st.manual{color:#5f6b7a}.st.not-tested{color:#ca8a04}.st.partial{color:#d97706}
-.bugid{white-space:nowrap}.bug,td{overflow-wrap:anywhere}.taskshot{margin:10px 0 16px;page-break-inside:avoid}.taskshot figcaption{font-size:12px;margin-top:4px}.page{page-break-before:always}tr{page-break-inside:avoid}footer{margin-top:30px;color:#5f6b7a;font-size:11px;border-top:1px solid #e3e7ed;padding-top:8px}
+.bugid{white-space:nowrap}.bug,td{overflow-wrap:anywhere}.taskshot{margin:6px 0 10px;page-break-inside:avoid}.shots{display:grid;grid-template-columns:1fr 1fr;gap:10px}.shots .shot{max-height:140px}.tasklist{font-size:11px;line-height:1.45;color:#3c4654}.taskshot figcaption{font-size:12px;margin-top:4px}.page{page-break-before:always}tr{page-break-inside:avoid}footer{margin-top:30px;color:#5f6b7a;font-size:11px;border-top:1px solid #e3e7ed;padding-top:8px}
 @media (max-width:640px){body{padding:16px}.sevs{grid-template-columns:repeat(2,1fr)}.ea,.ea.three{grid-template-columns:1fr}header{flex-direction:column;align-items:flex-start;gap:8px}}
 `;
 
@@ -231,6 +232,25 @@ ${m.evidence?.length ? `<b>What the test saw</b><ul>${m.evidence.map((x) => `<li
   return `<section><h2>Needs manual check (${items.length})</h2><p class="muted">The test could not confirm these by a second, different check, or could not do the step at all (a field it could not find, a page that gave no answer). They are <b>not bugs</b> and <b>not in the score</b>. A person can check each one in a minute with the steps below.</p>${cards}${items.length > max ? `<p class="muted">And ${items.length - max} more in the online report.</p>` : ""}</section>`;
 }
 
+/**
+ * Round 12 (Lucky 18: "the report is about 10 pages"): the main report's "Needs manual check": the
+ * 3 most serious as short cards (no picture), the next 10 as one line each, and the count of the
+ * rest. Every card, with its picture, is in the appendix.
+ */
+export function manualBrief(r: NonNullable<Run["result"]>, cards = 3, lines = 10): string {
+  const order = ["critical", "high", "medium", "low", "info"];
+  const items = [...(r.manual ?? [])].sort((a, b) => order.indexOf(a.severity) - order.indexOf(b.severity));
+  if (!items.length) return "";
+  const sev = (s: string) => (s in SEV_WORD ? SEV_WORD[s as keyof typeof SEV_WORD] : "Info");
+  const short = items
+    .slice(0, cards)
+    .map((m) => `<div class="manual"><div><span class="mkind">${esc(MANUAL_LABEL[m.kind])}</span><b>${esc(m.title)}</b> <span class="muted">(${sev(m.severity)} if a person confirms it)</span></div><p class="muted"><b>Where:</b> ${pageLinks([m.pageUrl])}</p><p>${esc(cut(m.why, 260))}</p><b>To check it</b><ol>${m.steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol></div>`)
+    .join("");
+  const next = items.slice(cards, cards + lines).map((m) => `<li><b>${esc(m.title)}</b> <span class="muted">(${sev(m.severity)} if confirmed · ${esc(m.pageUrl.replace(/^https?:\/\//, ""))})</span></li>`).join("");
+  const left = items.length - cards - lines;
+  return `<section><h2>Needs manual check (${items.length})</h2><p class="muted">The test could not confirm these by a second, different check, or could not do the step at all. They are <b>not bugs</b> and <b>not in the score</b>. The most serious ones are below; every one, with its picture and steps, is in the appendix.</p>${short}${next ? `<ul class="partlist">${next}</ul>` : ""}${left > 0 ? `<p class="muted">And ${left} more in the appendix and the online report.</p>` : ""}</section>`;
+}
+
 /** The bugs a person marked as a false alarm, found in this test or the last one, with their reason. */
 export function falseAlarmList(r: NonNullable<Run["result"]>, issues: Issue[], fromHistory: { key: string; title: string }[] = []): { title: string; reason: string; by?: string }[] {
   const marked = issues.filter((i) => i.status === "false_alarm");
@@ -285,11 +305,12 @@ export function reportHtml(run: Run, projectName: string, brand = process.env.RE
   const partial = partialAreas(r);
   const count = { critical: 0, high: 0, medium: 0, low: 0 };
   for (const b of bugs) count[b.severity]++;
-  // Round 11 (Lucky A15: "the main report is 154 pages"): about 10 pages. The top 20 bugs (worst
+  // Round 11 (Lucky A15: "the main report is 154 pages"): about 10 pages. The top 15 bugs (20 before round 12; worst
   // first) are in the main report: the first Critical and High ones as full cards, the rest as one
   // row each; every other bug is counted by area and severity, with its card in the appendix.
-  const TOP = 20;
-  const CARDS = 8;
+  const TOP = 15;
+  // Round 12 (Lucky 18: "the report is about 10 pages"): 5 full cards, then one row each.
+  const CARDS = 5;
   const topBugs = bugs.slice(0, TOP);
   const rest = bugs.slice(TOP);
   const major = topBugs.filter((b) => b.severity === "critical" || b.severity === "high").slice(0, CARDS);
@@ -349,14 +370,20 @@ export function reportHtml(run: Run, projectName: string, brand = process.env.RE
   const taskWord = (t: { status: keyof typeof TASK_WORD; manual?: boolean; toolError?: boolean }) => (t.toolError ? "Could not test (tool error)" : t.status === "blocked" && t.manual ? "Needs manual check" : TASK_WORD[t.status]);
   // Round 11 (Lucky B6: "And 8 more tasks…"): every task, one short line each (name and result);
   // what each one checked, with its pictures, is in the appendix.
+  // Round 12 (Lucky 18: about 10 pages): the tasks that failed or could not be done get a row each;
+  // the ones that passed are named in one compact line. Each one's steps and pictures: the appendix.
   const taskRows = tasks
-    .map((t) => `<tr><td>${esc(cut(t.title, 140))}</td><td class="st ${t.status === "failed" ? "fails" : t.status === "passed" ? "passes" : "not-tested"}">${taskWord(t)}</td></tr>`)
+    .filter((t) => t.status !== "passed")
+    .sort((a, b) => (a.status === "failed" ? 0 : 1) - (b.status === "failed" ? 0 : 1))
+    .map((t) => `<tr><td>${esc(cut(t.title, 120))}</td><td class="st ${t.status === "failed" ? "fails" : "not-tested"}">${taskWord(t)}</td></tr>`)
     .join("");
+  const passedTasks = tasks.filter((t) => t.status === "passed");
+  const passedLine = passedTasks.length ? `<p class="tasklist"><b class="st passes">✓ Passed (${passedTasks.length}):</b> ${passedTasks.map((t) => esc(cut(t.title, 70))).join(" · ")}</p>` : "";
   const consoleNote = (r.notes ?? []).find((n) => n.startsWith("Console and CSP"));
   // Round 9 (Lucky: "Add a picture of each failed task to the main report").
   const failedShots = tasks
     .filter((t) => t.status === "failed")
-    .slice(0, 8)
+    .slice(0, 4)
     .map((t) => ({ t, pic: inline(opts.artifactsDir, t.screenshot) }))
     .filter((x) => x.pic)
     .map(({ t, pic }) => `<figure class="taskshot"><img class="shot" src="${pic}" alt="${esc(t.title)}"><figcaption><b>✗ ${esc(t.title)}</b><br><span class="muted">${esc(cut(t.checked, 240))}</span></figcaption></figure>`)
@@ -386,11 +413,11 @@ ${fixed.length ? `<p class="muted"><b>Fixed since the last test (${fixed.length}
 ${notTestedBox(r)}
 ${loaded ? `<p class="muted">${loaded} speed reading${loaded === 1 ? " was" : "s were"} taken while many pages loaded at once. ${loaded === 1 ? "It is" : "They are"} in the appendix for information only: the score and the severities use the pages measured on their own (3 runs each, the middle value).</p>` : ""}
 ${consoleNote ? `<p class="muted"><b>${esc(cut(consoleNote, 400))}</b></p>` : ""}
-${taskRows ? `<h2>Tested like a human: the AI tester's tasks (${tasks.length})</h2><p class="muted">Every task the AI tester did on the site, like a visitor would. What each one checked, step by step with pictures, is in the appendix and the online report.</p><table class="tasks"><tr><th>Task</th><th>Result</th></tr>${taskRows}</table>${failedShots ? `<h3>Pictures of the failed tasks</h3><p class="muted">The screen at the step that failed.</p>${failedShots}` : ""}` : ""}
+${tasks.length ? `<h2>Tested like a human: the AI tester's tasks (${tasks.length})</h2><p class="muted">Every task the AI tester did on the site, like a visitor would. What each one checked, step by step with pictures, is in the appendix and the online report.</p>${taskRows ? `<table class="tasks"><tr><th>Task</th><th>Result</th></tr>${taskRows}</table>` : ""}${passedLine}${failedShots ? `<h3>Pictures of the failed tasks</h3><p class="muted">The screen at the step that failed${tasks.filter((t) => t.status === "failed").length > 4 ? " (the first 4; the others are in the appendix)" : ""}.</p><div class="shots">${failedShots}</div>` : ""}` : ""}
 <section><h2>Critical and High bugs</h2>${major.length ? major.map((b) => bugBlock(b, opts.artifactsDir)).join("") : "<p>No Critical or High bugs. 🎉</p>"}</section>
 <h2>${bugs.length > TOP ? `The other bugs of the top ${TOP}` : "Other bugs"}</h2>${minorRows ? `<p class="muted">"Quick win" means it usually takes under 30 minutes to fix. The full card of each bug (steps to see it, expected and actual, the raw tool output) is in the appendix.</p><table class="minor"><tr><th>Severity</th><th>Bug, what it should be and how to fix it</th><th>Pages</th><th>Effort</th></tr>${minorRows}</table>` : "<p>No other bugs.</p>"}
 ${rest.length ? `<h2>The other ${rest.length} bugs, by area</h2><p class="muted">Counted here to keep this report short. Each one has its full card in the appendix and in the online report.</p><ul class="restcounts">${restCounts}</ul>` : ""}
-${manualSection(r, opts.artifactsDir)}
+${manualBrief(r)}
 <footer>Made by ${esc(brand)}. The full bug cards, the raw tool output and the long tables (testing types, WCAG 2.2, cookies, user journeys, picture changes) are in the appendix. Test run ${esc(run.id)}.</footer>
 </body></html>`;
 }
@@ -403,7 +430,9 @@ export function appendixHtml(run: Run, projectName: string, brand = process.env.
   const hidden = falseAlarms(issues);
   const groups = new Map(groupFindings(r.findings.filter((f) => f.severity !== "info")).filter((g) => !hidden.hides({ key: g.key, rules: rulesOfGroup(g) })).map((g) => [g.key, g] as const));
   // Every bug's full card (the main report shows Medium and Low as one row each), and the raw tool output behind it.
-  const fullCards = bugs.filter((b) => b.severity === "medium" || b.severity === "low").map((b) => bugBlock(b, opts.artifactsDir, false)).join("");
+  // Round 12: every bug that has no full card in the main report (Critical and High bugs past its first 8 too).
+  const inMain = new Set(bugs.slice(0, 15).filter((b) => b.severity === "critical" || b.severity === "high").slice(0, 5));
+  const fullCards = bugs.filter((b) => !inMain.has(b)).map((b) => bugBlock(b, opts.artifactsDir, false)).join("");
   const rawOf = (key: string) => {
     const lines: string[] = [];
     for (const f of groups.get(key)?.items ?? []) for (const l of (f.evidence ?? "").split("\n")) if (l.trim() && !lines.includes(l.trim())) lines.push(l.trim());
@@ -472,7 +501,8 @@ ${
     : ""
 }
 ${taskRows ? `<h2>Tested like a human: every task of the AI tester</h2><p>Each task with the number of steps it took, what was checked and the picture of its last step.</p><table><tr><th>Task</th><th>Result</th><th>Steps</th><th>What was checked</th></tr>${taskRows}</table>` : ""}
-${fullCards ? `<h2 class="page">Medium and Low bugs in full</h2><p>The full card of each Medium and Low bug: steps to see it, what was expected and what the test saw.</p>${fullCards}` : ""}
+${fullCards ? `<h2 class="page">The other bugs in full</h2><p>The full card of each bug that the short report shows as one row or counts by area: steps to see it, what was expected and what the test saw.</p>${fullCards}` : ""}
+${manualSection(r, opts.artifactsDir, 200)}
 ${raw ? `<h2 class="page">Raw tool output by bug</h2><p>The tool lines behind each bug, as the tools wrote them (the cards above say the same in plain words).</p>${raw}` : ""}
 ${loaded ? `<h2>Speed measured during the main test (information only)</h2><p>These readings were taken while many pages loaded at once, so the test server itself was busy. They are not counted: the score and the severities use the pages measured on their own (3 runs each, the middle value).</p><table><tr><th>Page</th><th>Reading</th></tr>${loaded}</table>` : ""}
 ${journeys ? `<h2>User journeys</h2><table>${journeys}</table>` : ""}

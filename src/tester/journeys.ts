@@ -364,7 +364,19 @@ export async function canvasJourney(page: Page, context: BrowserContext, url: st
           const re = new RegExp(NO_GL, "i");
           const text = (document.body?.innerText ?? "").replace(/\s+/g, " ");
           const m = re.exec(text);
-          const line = m ? text.slice(Math.max(0, m.index - 50), m.index + 90).trim() : "";
+          // The whole sentence the message is in (not a slice that starts inside a word).
+          let line = "";
+          if (m) {
+            let start = Math.max(0, m.index - 120);
+            let end = Math.min(text.length, m.index + 160);
+            for (const p of [". ", "! ", "? "]) {
+              const before = text.lastIndexOf(p, m.index);
+              if (before >= 0) start = Math.max(start, before + 2);
+              const after = text.indexOf(p, m.index);
+              if (after >= 0) end = Math.min(end, after + 1);
+            }
+            line = text.slice(start, end).trim();
+          }
           const imgs = Array.from(document.querySelectorAll("img, video[poster], picture")).filter((el) => {
             const r = el.getBoundingClientRect();
             return r.width * r.height > innerWidth * innerHeight * 0.15;

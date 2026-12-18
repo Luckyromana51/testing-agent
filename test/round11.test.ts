@@ -494,12 +494,12 @@ describe("round 11 C6, C7, A15/B6: titles with a number, the console line, a sho
     assert.match(consoleLine({ url: "https://shop.test/", before: ["Refused to connect to 'https://x.test/' because it violates the following Content Security Policy directive"], after: ["Uncaught TypeError: x is undefined"], accepted: "" }), /as a new visitor \(no cookie banner to accept\): 1 error, 1 CSP block/);
   });
 
-  it("keeps the report short: the top 20 bugs, the rest counted by area, and every task", async () => {
+  it("keeps the report short: the top 15 bugs (round 12), the rest counted by area, and every task", async () => {
     const { reportHtml } = await import("../src/report-html.js");
     const many = Array.from({ length: 30 }, (_, i) => f({ rule: `rule-${i}`, category: i % 2 ? "seo" : "accessibility", severity: i < 3 ? "high" : "low", title: `Problem number ${i}`, pageUrl: `https://shop.test/p${i}` }));
     const html = reportHtml(run(many, ["Console and CSP, checked in a clean Chrome on https://shop.test/ as a new visitor (no cookie banner to accept): no errors and no CSP blocks."]), "Shop", "GLV");
     assert.match(html, /class="restcounts"/);
-    assert.match(html, /The other 10 bugs, by area/);
+    assert.match(html, /The other 15 bugs, by area/);
     assert.match(html, /Console and CSP, checked in a clean Chrome/);
   });
 });

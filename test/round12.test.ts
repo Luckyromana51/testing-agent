@@ -504,3 +504,86 @@ describe("round 12: hostile search, 3D views and every control (Lucky 14, 15, 16
     }
   });
 });
+
+describe("round 12: the main report stays about 10 pages (Lucky 18)", () => {
+  it("a run with 95 bugs, 35 manual checks and 60 tasks prints in about 10 pages, with the rest in the appendix", async () => {
+    const { mkdtemp } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const path = await import("node:path");
+    const { reportHtml, reportPdf, appendixHtml } = await import("../src/report-html.js");
+    const dir = await mkdtemp(path.join(tmpdir(), "glv-budget-"));
+    const b = await chromium.launch();
+    try {
+      const p = await b.newPage({ viewport: { width: 1366, height: 900 } });
+      await p.setContent("<body style='background:linear-gradient(#36c,#c63);height:900px'><h1 style='color:#fff;font:60px sans-serif;padding:80px'>Gallery demo</h1></body>");
+      await p.screenshot({ path: path.join(dir, "shot.jpg"), type: "jpeg", quality: 60 });
+    } finally {
+      await b.close();
+    }
+    const cats = ["accessibility", "seo", "performance", "security", "functional", "ux", "content"] as const;
+    const sevs = ["critical", "high", "high", "medium", "medium", "medium", "low", "low", "low", "low"] as const;
+    const findings: Finding[] = Array.from({ length: 95 }, (_, i) => ({
+      id: `f${i}`, category: cats[i % cats.length], severity: sevs[i % sevs.length], title: `Problem number ${i} with a longer title about what is wrong on this page`,
+      detail: "Something is wrong here and it matters to visitors. ".repeat(3), pageUrl: `https://demo.test/p${i % 30}`, rule: `rule-${i}`,
+      evidence: "Line one\nLine two\nLine three", screenshot: "shot.jpg", confirmedBy: "Seen again on a fresh copy", confidence: "high",
+      steps: ["Open the page", "Scroll to the footer", "Look at the button"], expected: "It works.", actual: "It does not work.",
+    }));
+    const manual = Array.from({ length: 35 }, (_, i) => ({ title: `Check this thing ${i}`, kind: "not-confirmed" as const, why: "A second check did not confirm it. ".repeat(2), pageUrl: `https://demo.test/m${i}`, steps: ["Open the page", "Do the thing", "Check that it works."], severity: (i % 3 ? "medium" : "high") as never, rule: `m-${i}`, screenshot: "shot.jpg", evidence: ["The test saw this"] }));
+    const tasks = Array.from({ length: 60 }, (_, i) => ({ title: `Task number ${i}: do something a visitor does on the page`, status: (i % 5 === 0 ? "failed" : i % 7 === 0 ? "blocked" : "passed") as never, checked: "Checked that it works, step by step.", screenshot: "shot.jpg", steps: 4 }));
+    const run = {
+      id: "run-m", projectId: "p", url: "https://demo.test/", status: "done", createdAt: "2026-12-18T00:00:00Z", finishedAt: "2026-12-18T01:00:00Z", progress: [],
+      result: { startUrl: "https://demo.test/", startedAt: "", finishedAt: "", pages: Array.from({ length: 30 }, (_, i) => ({ url: `https://demo.test/p${i}`, status: 200, title: "", loadMs: 1 })), findings, scores: { accessibility: 60, seo: 70, performance: 50, security: 80, functional: 70 }, overallScore: 66, manual, tools: [{ id: "ai-tester", name: "AI tester", status: "done", findings: 0, summary: [], tasks }] },
+    } as never;
+    const html = reportHtml(run, "Demo gallery", "GLV", { artifactsDir: dir });
+    const pages = ((await reportPdf(html)).toString("latin1").match(/\/Type\s*\/Page[^s]/g) ?? []).length;
+    assert.ok(pages <= 12, `the main report printed in ${pages} pages`);
+    // Every task is still named; the 3 most serious manual checks are cards, the rest one line or counted.
+    for (let i = 0; i < 60; i++) assert.ok(html.includes(`Task number ${i}:`), `task ${i}`);
+    assert.match(html, /Needs manual check \(35\)/);
+    assert.match(html, /And 22 more in the appendix/);
+    const app = appendixHtml(run, "Demo gallery", "GLV", { artifactsDir: dir });
+    for (let i = 0; i < 35; i++) assert.ok(app.includes(`Check this thing ${i}<`), `manual ${i} in the appendix`);
+    // A High bug past the main report's 5 cards has its full card in the appendix.
+    assert.match(app, /The other bugs in full/);
+    assert.equal((app.match(/class="bug high"/g) ?? []).length + (app.match(/class="bug critical"/g) ?? []).length, 30 - 5);
+  });
+});
+
+describe("round 12: the known-bug site has the demo gallery's pages (planted bugs, traps, ?os= views)", () => {
+  it("serves every new page, both search answers, and lists them in the answer key", async () => {
+    const { startKnownBugSite } = await import("../src/benchmark/site.js");
+    const { GALLERY_LINKS } = await import("../src/benchmark/gallery-site.js");
+    const { PLANTED, TRAPS, TESTER_PAGES, BENCHMARK_AGENTS } = await import("../src/benchmark/index.js");
+    const site = await startKnownBugSite();
+    try {
+      const home = await (await fetch(site.url)).text();
+      for (const l of GALLERY_LINKS) {
+        assert.ok(home.includes(`href="${l}"`), `the home page links ${l}`);
+        assert.equal((await fetch(new URL(l, site.url))).status, 200, l);
+      }
+      const bad = await (await fetch(new URL("/results-bad?q=%3Cb%3Eglv%3C%2Fb%3E", site.url))).text();
+      assert.match(bad, /<b>glv<\/b>/, "the bad search puts the tag into the page");
+      assert.match(await (await fetch(new URL("/results-bad?q=glv'", site.url))).text(), /SQL syntax/);
+      const good = await (await fetch(new URL("/results-good?q=%3Cb%3Eglv%3C%2Fb%3E", site.url))).text();
+      assert.match(good, /&lt;b&gt;glv/, "the good search shows the tag as text");
+      assert.match(await (await fetch(new URL("/results-good?q=watch", site.url))).text(), /Watch studio demo/);
+    } finally {
+      await site.close();
+    }
+    for (const p of ["/search-bad", "/3d-mouse", "/controls-dead", "/gallery-sticky"]) assert.ok(PLANTED.some((x) => x.page === p), p);
+    for (const p of ["/search-good", "/3d-good", "/gallery-3d", "/console-notices", "/demo/watch-studio"]) assert.ok(TRAPS.some((x) => x.page === p), p);
+    assert.ok(TESTER_PAGES.some((g) => g.includes("/search-bad") && g.includes("/3d-mouse") && g.includes("/controls-dead")));
+    assert.ok(TESTER_PAGES.some((g) => g.includes("/search-good") && g.includes("/3d-good")));
+    for (const a of ["ui.cover", "a11y.keyboard"]) assert.ok(BENCHMARK_AGENTS.includes(a), a);
+  });
+
+  it("the ?os= check counts one page and its views", async () => {
+    const { variantsCheck } = await import("../src/benchmark/index.js");
+    const page = (url: string, variantOf?: string) => ({ url, ...(variantOf ? { variantOf } : {}) }) as never;
+    const ok = variantsCheck({ pages: [page("http://x/apps?os=ios"), page("http://x/apps?os=android", "http://x/apps?os=ios"), page("http://x/apps?os=web", "http://x/apps?os=ios")] });
+    assert.equal(ok.ok, true, ok.detail);
+    assert.match(ok.detail, /1 counted as the page, 2 as its views/);
+    const bad = variantsCheck({ pages: [page("http://x/apps?os=ios"), page("http://x/apps?os=android")] });
+    assert.equal(bad.ok, false);
+  });
+});
