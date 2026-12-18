@@ -582,7 +582,9 @@ const LINKS: [RegExp, CaseKind[]][] = [
   [/product (list|page|picture|image)s?|catalog(ue)?|each product/i, ["shop-catalogue"]],
   [/keyboard|tab key|without (a )?mouse/i, ["keyboard-form", "tool-keyboard"]],
   [/book|meeting|appointment|demo/i, ["book-meeting"]],
-  [/filter|sort/i, ["filters-sort"]],
+  [/filter|sort/i, ["filters-sort", "page-controls"]],
+  [/\b(save|favou?rite|bookmark|assistant|chat ?bot|ai chat|categor(y|ies))\b/i, ["page-controls"]],
+  [/\b3d\b|canvas|webgl|360|rotate the (model|view)/i, ["canvas-3d"]],
   [/create|add|edit|delete|record/i, ["create-edit-delete", "open-record"]],
   [/role|admin|permission|access/i, ["role-access", "signed-out-blocked"]],
   [/offline|connection|server error|500/i, ["form-offline", "form-server-error"]],
@@ -633,6 +635,7 @@ const KIND_WORDS: Partial<Record<CaseKind, string>> = {
   "form-combos": "form combinations", "main-menu": "the main menu", "cart-checkout": "the cart", "shop-catalogue": "the product list", "keyboard-form": "the form with the keyboard only", "book-meeting": "booking a meeting", "filters-sort": "filters and sorting",
   "create-edit-delete": "create, edit and delete (test copy)", "open-record": "opening a record", "role-access": "each role's screens", "signed-out-blocked": "signed-out pages staying closed",
   "form-offline": "no connection", "form-server-error": "a server error",
+  "search-hostile": "odd and hostile text in the search box", "canvas-3d": "the 3D or canvas view", "page-controls": "each control of the page (filters, Save, assistant)",
 };
 
 /**

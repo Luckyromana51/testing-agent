@@ -59,6 +59,10 @@ export type ComponentKind =
   | "booking"
   /** Round 7: a list or table of records with links (open one). */
   | "record-list"
+  /** Round 12 (B15): a large canvas or 3D view (at least 300 x 200, not a chart). */
+  | "canvas"
+  /** Round 12: buttons a visitor uses on the page itself: category filters, Save, an assistant. */
+  | "page-controls"
   /** Round 7: "New", "Add" or "Create" (a record), for create, edit and delete on a test copy. */
   | "add-record";
 
@@ -187,7 +191,13 @@ export type Action =
    * first real choice, a required tick box is ticked), except the fields in `set` (by kind, name or
    * label), which get that value ("" = left empty, not ticked, nothing chosen).
    */
-  | { do: "fill-form"; scope?: string; email: string; set?: Record<string, string> };
+  | { do: "fill-form"; scope?: string; email: string; set?: Record<string, string> }
+  /** Round 12 (Lucky B14): odd and hostile text in the search box (long, spaces, emoji, right-to-left, quotes, tags, 10,000 characters). */
+  | { do: "hostile-search"; target: string }
+  /** Round 12 (Lucky B15): the page's large canvas or 3D view: drag, wheel, keyboard, frame rate, WebGL errors, WebGL off. */
+  | { do: "canvas-3d" }
+  /** Round 12: each of the page's own controls once (filters, Save, an assistant, other buttons). */
+  | { do: "page-controls" };
 
 /** What the output file must be like. */
 export interface OutputExpectation {
@@ -288,7 +298,11 @@ export type CaseKind =
   | "crm-notify"
   | "crm-field-rules"
   | "crm-dashboard"
-  | "crm-privacy";
+  | "crm-privacy"
+  /** Round 12 (Lucky B14, B15, every control). */
+  | "search-hostile"
+  | "canvas-3d"
+  | "page-controls";
 
 export interface TestCase {
   id: string;

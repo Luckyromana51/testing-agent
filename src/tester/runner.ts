@@ -15,6 +15,7 @@ import { getReady, mainButton, MESSAGES_JS, pressAndWait, type Got } from "./too
 import { FILE_SEND_JS, fileSendKind, keyboardTool, tryControls, type KeyboardToolReport } from "./tool-controls.js";
 import { pickerFiles } from "./testfiles.js";
 import { newEmail } from "./features.js";
+import { canvasJourney, GL_WATCH_JS, hostileSearch, pageControls, type CanvasReport, type HostileReport, type PageControlsReport } from "./journeys.js";
 import { CLOSE_DIALOG_JS, closePopup, fillForm, fillNote, FORM_JS, keyboardForm, TEST_PERSON, type FillReport, type FormState, type KeyboardReport } from "./forms.js";
 
 
@@ -55,6 +56,12 @@ export interface RunData {
   keyboardTool?: KeyboardToolReport;
   /** Round 10: what the keyboard-only journey through a form saw. */
   keyboard?: KeyboardReport;
+  /** Round 12 (B14): each odd or hostile text typed into the search box, and what the page did. */
+  hostile?: HostileReport;
+  /** Round 12 (B15): the 3D or canvas journey. */
+  canvas?: CanvasReport;
+  /** Round 12: each of the page's own controls pressed once. */
+  pageControls?: PageControlsReport;
   /** Requests safe mode stopped. */
   stopped: string[];
   /** Tracking events seen (GA4 page_view, Meta PageView...). */
@@ -371,6 +378,12 @@ function describeStep(a: Action, files: Record<string, string>): string {
       return "Click a link in the app's menu (the next thing a user does)";
     case "watch-busy":
       return `Watch the page for ${Math.round(a.ms / 1000)} s for signs it is sending (a greyed-out button, "Sending…", a spinner)`;
+    case "hostile-search":
+      return "Type odd and hostile text into the search box and press Enter, from the page each time: very long text, only spaces, emoji, right-to-left text, quotes, tag-like text and 10,000 characters";
+    case "canvas-3d":
+      return "Use the large canvas or 3D view: drag across it, turn the mouse wheel over it, try the keyboard (Tab, arrow keys, its buttons), count the frames per second, read the browser's WebGL errors, and open the page again with WebGL turned off";
+    case "page-controls":
+      return "Press each of the page's own controls once (category filters, Save, an assistant or chat box, other buttons), watching what changes; one that changes nothing is pressed again with the keyboard";
   }
 }
 
@@ -478,6 +491,8 @@ export async function runCase(tc: TestCase, opts: RunOptions): Promise<RunData> 
       .catch(() => {});
     await context.addInitScript(FILE_SEND_JS).catch(() => {});
   }
+  // Round 12 (B15): which canvases get a WebGL context, and lost contexts, from the first script on.
+  if (tc.steps.some((s) => s.do === "canvas-3d")) await context.addInitScript(GL_WATCH_JS).catch(() => {});
   const shoot = async (n: number) => {
     const name = `tool-ai-tester-${tc.id}-s${n}.jpg`;
     await page.screenshot({ path: path.join(caseDir, name), type: "jpeg", quality: 60 }).catch(() => {});
@@ -886,6 +901,28 @@ async function doStep(page: Page, context: BrowserContext, a: Action, files: Rec
       return;
     case "screenshot":
       return;
+    case "hostile-search": {
+      // The box must be there first: a missing box is "Could not test", never a bug.
+      await locate(page, a.target, "field");
+      data.hostile = await hostileSearch(page, a.target, tc.url, data.pageErrors);
+      const h = data.hostile;
+      if (h.reflected) data.proof = "the server's own answer, fetched again without a browser, has the typed tag as real HTML (not shown as text)";
+      else if (h.sqlConfirmed) data.proof = "a quote alone brought the database error back, and the same search without the quote did not";
+      state.note = `${h.tries.filter((t) => t.typed).length} of ${h.tries.length} typed${h.tries.some((t) => t.crash || t.rawError || t.injected) ? `; problems with: ${h.tries.filter((t) => t.crash || t.rawError || t.injected).map((t) => t.label).join(", ")}` : "; no crash, raw error or HTML from the typed text"}`;
+      return;
+    }
+    case "canvas-3d": {
+      data.canvas = await canvasJourney(page, context, tc.url, data.consoleErrors, data.pageErrors);
+      const c = data.canvas;
+      state.note = c.found ? `${c.size}${c.webgl ? `, ${c.webgl}` : ""}${c.engine ? ` (${c.engine})` : ""}; drag: ${c.drag ?? "not done"}; wheel: ${c.wheel ?? "not done"}; keyboard: ${c.keyboard?.moved ? "moves it" : c.keyboard?.buttons.length ? `buttons (${c.keyboard.buttons.slice(0, 3).join(", ")})` : "no way found"}${c.fps ? `; about ${c.fps} frames per second on the test server` : ""}` : "no canvas of at least 300 x 200 on the page";
+      return;
+    }
+    case "page-controls": {
+      data.pageControls = await pageControls(page, data.pageErrors, data.stopped);
+      const r = data.pageControls;
+      state.note = `${r.tried.length} of ${r.total} controls pressed${r.tried.length ? `: ${r.tried.slice(0, 8).map((t) => `${t.label} (${t.effect})`).join(", ")}${r.tried.length > 8 ? "..." : ""}` : ""}`;
+      return;
+    }
     case "controls": {
       const rep = await tryControls(page, data.pageErrors);
       data.toolControls = { total: rep.total, tried: rep.tried, broke: rep.broke };

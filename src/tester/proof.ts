@@ -69,6 +69,10 @@ const FLOW_KINDS: CaseKind[] = [
   "crm-field-rules",
   "crm-dashboard",
   "crm-privacy",
+  // Round 12 (Lucky B14, B15): odd search text, 3D views, each control of a page.
+  "search-hostile",
+  "canvas-3d",
+  "page-controls",
 ];
 
 const steps = (cs: CaseResult[]) => cs.reduce((n, c) => n + c.steps.length, 0);
@@ -115,7 +119,7 @@ function rowOf(type: string, cs: CaseResult[], none: { status: TypeProof["status
  * log. A type with no task in this test gets no row here (its other checks decide its result).
  */
 const POSITIVE: CaseKind[] = ["upload-convert", "upload-several", "login", "logout", "contact-submit", "newsletter", "search", "filters-sort", "pagination", "cart-checkout", "store-journey", "cookie-banner", "chat-widget", "modal", "book-meeting", "main-menu", "open-record", "create-edit-delete", "forgot-password", "email-arrives"];
-const NEGATIVE: CaseKind[] = ["upload-wrong-type", "upload-nothing", "upload-edge", "login-wrong-password", "signup-validation", "contact-validation", "contact-spam", "search-nothing", "form-formats", "form-combos", "signed-out-blocked", "role-access", "forgot-password-link", "cart-quantity", "cart-coupon"];
+const NEGATIVE: CaseKind[] = ["upload-wrong-type", "upload-nothing", "upload-edge", "login-wrong-password", "signup-validation", "contact-validation", "contact-spam", "search-nothing", "form-formats", "form-combos", "signed-out-blocked", "role-access", "forgot-password-link", "cart-quantity", "cart-coupon", "search-hostile"];
 /** The critical paths: the site's main task of each kind, the first thing to check after a release. */
 export const SMOKE: CaseKind[] = ["main-menu", "upload-convert", "login", "cart-checkout", "contact-submit", "search", "open-record"];
 const ERRORS: CaseKind[] = ["form-offline", "form-server-error", "slow-server", "retry-after-error", "form-timeout"];
@@ -150,6 +154,10 @@ function typeRows(cs: CaseResult[], report: TesterReport): TypeProof[] {
     // Round 11 (Lucky B9 to B12): each tool's awkward files, own controls and promises.
     ["Edge-case files (password, damaged, empty, long, odd names, limits)", of(["upload-edge"])],
     ["Control coverage (each button and option of a tool)", of(["tool-controls"])],
+    // Round 12 (Lucky: "test every control: category filters, Save, AI assistant"; B14; B15).
+    ["Control coverage (filters, Save, assistant and other buttons of a page)", of(["page-controls"])],
+    ["Input handling (odd and hostile text in the search box)", of(["search-hostile"])],
+    ["3D and canvas journeys (drag, wheel, keyboard, WebGL off)", of(["canvas-3d"])],
     ["Claim testing (what the page promises)", of(["tool-claim"])],
     ["Cross-browser tasks (Firefox and WebKit)", of(["tool-browser"])],
     ["State tests (refresh, Back, session timeout, double send)", of(STATE).filter((c) => c.kind !== "double-submit" || c.pressedTwice)],

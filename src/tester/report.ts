@@ -16,6 +16,8 @@ const CATEGORY: Partial<Record<CaseKind, Finding["category"]>> = {
   "signup-validation": "security",
   "signed-out-blocked": "security",
   "role-access": "security",
+  // Round 12 (B14): typed tags that become HTML, or a quote that breaks the database query.
+  "search-hostile": "security",
 };
 
 const cap = (s: Severity, max: Severity): Severity => {

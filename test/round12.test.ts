@@ -336,3 +336,171 @@ describe("round 12: scope and counting (Lucky 1 to 5)", () => {
     assert.equal(cmp!.counts.newPage, 1);
   });
 });
+
+describe("round 12: hostile search, 3D views and every control (Lucky 14, 15, 16, extras)", () => {
+  const SEARCH_FORM = (to: string) => `<main><h1>Gallery search</h1><form role="search" action="${to}" method="get"><input type="search" name="q" aria-label="Search"><button>Search</button></form></main>`;
+  const esc = (x: string) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const GL_PAGE = (good: boolean) => `<main><h1>Watch studio</h1><p>Drag to rotate the model.</p>
+    <canvas id="v" width="600" height="400" ${good ? 'tabindex="0" aria-label="3D watch, use the arrow keys to turn it"' : ""}></canvas><p id="msg"></p></main>
+    <script>
+      var c = document.getElementById("v"), a = 0, gl = c.getContext("webgl");
+      ${good ? 'if (!gl) document.getElementById("msg").textContent = "Your browser does not support WebGL, so the 3D watch cannot show.";' : ""}
+      function draw() { ${good ? "if (!gl) return;" : ""} gl.clearColor((a % 360) / 360, 0.3, 1 - (a % 360) / 360, 1); gl.clear(gl.COLOR_BUFFER_BIT); }
+      draw();
+      var down = false, lx = 0;
+      c.addEventListener("mousedown", function (e) { down = true; lx = e.clientX; });
+      addEventListener("mouseup", function () { down = false; });
+      c.addEventListener("mousemove", function (e) { if (down) { a += e.clientX - lx; lx = e.clientX; draw(); } });
+      c.addEventListener("wheel", function (e) { e.preventDefault(); a += 40; draw(); }, { passive: false });
+      ${good ? 'c.addEventListener("keydown", function (e) { if (e.key.indexOf("Arrow") === 0) { e.preventDefault(); a += 30; draw(); } });' : ""}
+    </script>`;
+  const CONTROLS = `<main><h1>Apps</h1>
+    <div class="filters"><button data-c="all" aria-pressed="true">All</button><button data-c="web" aria-pressed="false">Web</button><button data-c="ios" aria-pressed="false">iOS</button><button>Games</button></div>
+    <ul id="cards"><li data-c="web">Shop app</li><li data-c="ios">Watch app</li><li data-c="web">Clinic app</li></ul>
+    <button id="save" aria-pressed="false">Save</button>
+    <button id="ai">Ask AI assistant</button><div id="panel" hidden><textarea aria-label="Your question"></textarea><div id="log"></div></div></main>
+    <script>
+      document.querySelectorAll(".filters button[data-c]").forEach(function (b) { b.onclick = function () {
+        document.querySelectorAll("#cards li").forEach(function (li) { li.hidden = b.dataset.c !== "all" && li.dataset.c !== b.dataset.c; });
+        document.querySelectorAll(".filters button[data-c]").forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
+      }; });
+      var save = document.getElementById("save"), panel = document.getElementById("panel");
+      save.onclick = function () { save.setAttribute("aria-pressed", String(save.getAttribute("aria-pressed") !== "true")); };
+      document.getElementById("ai").onclick = function () { panel.hidden = !panel.hidden; };
+      panel.querySelector("textarea").addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); document.getElementById("log").textContent = "Assistant: I can help you find the right app demo for your business."; } });
+    </script>`;
+  let server: import("node:http").Server;
+  let base = "";
+  let browser: Browser;
+  let dir = "";
+  before(async () => {
+    const { createServer } = await import("node:http");
+    const { mkdtemp } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const path = await import("node:path");
+    dir = await mkdtemp(path.join(tmpdir(), "glv-r12w3-"));
+    server = createServer((req, res) => {
+      const u = new URL(req.url ?? "/", "http://x");
+      const q = u.searchParams.get("q") ?? "";
+      const page: Record<string, string> = {
+        "/search-bad": SEARCH_FORM("/results-bad"),
+        "/search-good": SEARCH_FORM("/results-good"),
+        // The unsafe one: the words go into the page as HTML, and a quote breaks the database query.
+        "/results-bad": q.includes("'") ? "<p>Warning: mysqli_query(): You have an error in your SQL syntax; check the manual near ''' at line 1</p>" : `<p>Results for ${q}</p>`,
+        "/results-good": `<p>No results for "${esc(q.trim().slice(0, 200))}". Try another word.</p>`,
+        "/3d-good": GL_PAGE(true),
+        "/3d-mouse": GL_PAGE(false),
+        "/controls": CONTROLS,
+      };
+      res.setHeader("content-type", "text/html; charset=utf-8");
+      res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Gallery</title></head><body>${page[u.pathname] ?? "<p>Not found</p>"}</body></html>`);
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    browser = await chromium.launch();
+  });
+  after(async () => {
+    await browser.close();
+    server.close();
+  });
+  const run = async (kind: string, url: string, steps: unknown[]) => {
+    const { runCase } = await import("../src/tester/runner.js");
+    const { judge } = await import("../src/tester/flows.js");
+    const tc = { id: kind.replace(/[^a-z]/g, ""), kind, title: kind, why: "", url, steps, expected: "", severity: "medium", by: "rules" } as never;
+    const d = await runCase(tc, { browser, artifactsDir: dir, mode: "none", log: () => {} });
+    return { d, v: judge(tc, d) };
+  };
+
+  it("14: hostile search text: tags as HTML and a database error are found, and confirmed another way", async () => {
+    const { d, v } = await run("search-hostile", `${base}/search-bad`, [{ do: "hostile-search", target: "input[name=q]" }]);
+    assert.equal(d.hostile?.tries.length, 7);
+    assert.ok(d.hostile?.tries.every((t) => t.typed), JSON.stringify(d.hostile?.tries.map((t) => t.error)));
+    assert.equal(d.hostile?.reflected, true, "the server's own answer has the tag as HTML");
+    assert.equal(d.hostile?.sqlConfirmed, true, "the quote alone brings the error back, plain text does not");
+    assert.equal(v.status, "failed");
+    assert.equal(v.severity, "high");
+    assert.match(v.actual, /real HTML/);
+    assert.match(v.actual, /database error/);
+    assert.match(d.proof ?? "", /without a browser/);
+  });
+
+  it("14: a search that shows odd text safely passes", async () => {
+    const { d, v } = await run("search-hostile", `${base}/search-good`, [{ do: "hostile-search", target: "input[name=q]" }]);
+    assert.equal(v.status, "passed", v.actual);
+    assert.ok(d.hostile?.tries.some((t) => t.echoed), "the typed tag shows as text");
+    assert.match(v.actual, /shown as plain text/);
+  });
+
+  it("15: a 3D view that only moves with a mouse, and breaks with WebGL off, is found", async () => {
+    const { d, v } = await run("canvas-3d", `${base}/3d-mouse`, [{ do: "canvas-3d" }]);
+    assert.equal(d.canvas?.found, true);
+    assert.equal(d.canvas?.webgl, "webgl");
+    assert.equal(d.canvas?.drag, "moved");
+    assert.equal(d.canvas?.wheel, "moved");
+    assert.equal(d.canvas?.keyboard?.moved, false);
+    assert.ok(d.canvas?.fallback?.errors.length, "with WebGL off the page throws");
+    assert.equal(v.status, "failed");
+    assert.equal(v.severity, "medium");
+    assert.match(v.actual, /no keyboard way/);
+    assert.match(v.actual, /WebGL turned off/);
+    assert.match(v.actual, /depends on the test machine/);
+  });
+
+  it("15: a 3D view with a keyboard way and a WebGL-off message passes", async () => {
+    const { d, v } = await run("canvas-3d", `${base}/3d-good`, [{ do: "canvas-3d" }]);
+    assert.equal(d.canvas?.keyboard?.moved, true, JSON.stringify(d.canvas));
+    assert.match(d.canvas?.fallback?.message ?? "", /does not support WebGL/);
+    assert.equal(v.status, "passed", v.actual);
+  });
+
+  it("extra: every control of a page: a filter that does nothing is found; Save and the assistant work", async () => {
+    const { d, v } = await run("page-controls", `${base}/controls`, [{ do: "page-controls" }]);
+    const r = d.pageControls!;
+    const by = (label: string) => r.tried.find((t) => t.label === label);
+    assert.equal(by("Web")?.effect, "changed");
+    assert.equal(by("Games")?.effect, "nothing");
+    assert.equal(by("Save")?.effect, "changed");
+    assert.equal(by("Ask AI assistant")?.effect, "opened");
+    assert.match(by("Ask AI assistant")?.note ?? "", /answered/);
+    assert.equal(v.status, "failed");
+    assert.equal(v.severity, "medium");
+    assert.match(v.actual, /"Games"/);
+    assert.doesNotMatch(v.actual, /"Save"/);
+  });
+
+  it("extra: the explorer sees the canvas and the page's controls, and plans the three tasks", async () => {
+    const { COMPONENTS_JS } = await import("../src/tester/discover.js");
+    const { planCases } = await import("../src/tester/flows.js");
+    const page = await browser.newPage();
+    try {
+      const seen: Record<string, { kind: string; label: string; selector?: string; meta?: Record<string, unknown> }[]> = {};
+      for (const p of ["/3d-good", "/controls", "/search-good"]) {
+        await page.goto(`${base}${p}`);
+        seen[p] = ((await page.evaluate(COMPONENTS_JS)) as { components: never }).components;
+      }
+      assert.ok(seen["/3d-good"].some((c) => c.kind === "canvas"));
+      assert.ok(seen["/controls"].some((c) => c.kind === "page-controls" && /filter/.test(c.label) && /Save/.test(c.label) && /assistant/.test(c.label)), JSON.stringify(seen["/controls"]));
+      const pages = Object.entries(seen).map(([p, components]) => ({ url: `${base}${p}`, title: p, kind: "other", purpose: "", heading: "Gallery", components }));
+      const cases = planCases({ site: { startUrl: base, pages, summary: "" }, fileSets: new Map() } as never);
+      for (const k of ["canvas-3d", "page-controls", "search-hostile"]) assert.ok(cases.some((c) => c.kind === k), k);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("16: the browser comparison scrolls the page and waits for its pictures before counting", async () => {
+    const { SETTLE_JS, VIEW_JS } = await import("../src/agents/web/browsers.js");
+    const page = await browser.newPage({ viewport: { width: 1366, height: 900 } });
+    try {
+      await page.setContent(`<!doctype html><html><body><main style="height:4000px"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="50" height="50"></main>
+        <script>addEventListener("scroll", function () { if (scrollY > 1500 && !window.done) { window.done = 1; for (var i = 0; i < 10; i++) { var m = document.createElement("img"); m.width = 40; m.height = 40; m.src = "data:image/gif;base64,R0lGODlhAQABAAAAACw="; document.querySelector("main").appendChild(m); } } });</script></body></html>`);
+      const before = (await page.evaluate(VIEW_JS)) as { counts: Record<string, number> };
+      await page.evaluate(SETTLE_JS);
+      const after = (await page.evaluate(VIEW_JS)) as { counts: Record<string, number> };
+      assert.equal(before.counts.images, 1);
+      assert.equal(after.counts.images, 11);
+    } finally {
+      await page.close();
+    }
+  });
+});

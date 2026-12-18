@@ -7,6 +7,7 @@ import type { Finding, PageResult } from "../../types.js";
 import type { SiteAgent } from "../types.js";
 import { readOnly } from "./guard.js";
 import { isInfraUrl } from "../../infra-noise.js";
+import { toManual } from "../../manual-checks.js";
 
 /**
  * The cross-browser lab: the same pages in Firefox and in WebKit (the engine of Safari on Mac and
@@ -46,6 +47,28 @@ export const VIEW_JS = `(function () {
   var pw = document.querySelectorAll("input[type=password]"), login = false;
   for (var j = 0; j < pw.length; j++) { var b = pw[j].getBoundingClientRect(); if (b.width >= 2 && b.height >= 2) login = true; }
   return { overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth, counts: counts, login: login };
+})()`;
+
+/**
+ * Round 12 (Lucky B16: "parts missing" on gallery pages whose pictures and videos load as you
+ * scroll): the whole page is scrolled, slowly, and its pictures and videos are waited for (up to
+ * 6 s), then it goes back to the top before anything is counted. Every browser gets the same.
+ */
+export const SETTLE_JS = `(async function () {
+  var h = Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement.scrollHeight);
+  var step = Math.max(400, innerHeight * 0.8);
+  for (var y = 0, n = 0; y < h && n < 25; y += step, n++) { scrollTo(0, y); await new Promise(function (r) { setTimeout(r, 180); }); h = Math.max(h, document.documentElement.scrollHeight); }
+  scrollTo(0, h);
+  var t0 = Date.now();
+  while (Date.now() - t0 < 6000) {
+    var imgs = Array.prototype.filter.call(document.images, function (i) { return !i.complete && i.loading !== "lazy"; }).length;
+    var vids = Array.prototype.filter.call(document.querySelectorAll("video"), function (v) { return v.preload !== "none" && v.readyState < 1 && v.getAttribute("src"); }).length;
+    if (!imgs && !vids) break;
+    await new Promise(function (r) { setTimeout(r, 250); });
+  }
+  scrollTo(0, 0);
+  await new Promise(function (r) { setTimeout(r, 400); });
+  return true;
 })()`;
 
 const LABELS: Record<string, string> = { images: "images", buttons: "buttons", links: "links", fields: "form fields", headings: "headings", videos: "videos and frames" };
@@ -142,6 +165,8 @@ async function look(context: BrowserContext, url: string, shot?: string): Promis
   try {
     const res = await page.goto(url, { waitUntil: "load", timeout: 45_000 });
     await page.waitForTimeout(800);
+    await page.evaluate(SETTLE_JS).catch(() => {});
+    await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
     const v = (await page.evaluate(VIEW_JS)) as Pick<BrowserView, "overflow" | "counts">;
     if (shot) await page.screenshot({ path: shot, type: "jpeg", quality: 55 }).catch(() => {});
     return { status: res?.status() ?? 0, errors, failed: real(), ...v };
@@ -159,12 +184,23 @@ const proxy = () => {
 };
 
 /** Builds the lab for a set of browsers (tests pass their own). */
-export function browserLab(engines: { name: string; slug: string; type: BrowserType }[]): SiteAgent {
+export interface LabEngine {
+  name: string;
+  slug: string;
+  type: BrowserType;
+  /** Round 12 (Lucky B16): the engine that comes with the test tool stands in for a real browser. */
+  emulated?: boolean;
+  engine?: string;
+  /** The real browser a person checks in. */
+  real?: string;
+}
+
+export function browserLab(engines: LabEngine[]): SiteAgent {
   return {
     id: "func.browsers",
     name: "Cross-browser lab",
     description:
-      "Opens up to 5 pages in Firefox and in WebKit (the engine of Safari and of every iPhone browser) next to Chromium, and reports script errors, failed files, missing parts and sideways scrolling that only one browser has. Saves a screenshot of the first pages in each browser.",
+      "Opens up to 5 pages in the test builds of Firefox and WebKit (the engine of Safari and of every iPhone browser) next to Chromium, each page scrolled to the bottom and its pictures and videos waited for, and reports script errors, failed files and sideways scrolling that only one browser has, seen on two separate openings. Missing parts go to \"Needs manual check\" until a real browser confirms them. Saves a screenshot of the first pages in each browser.",
     category: "functional",
     engine: "web",
     products: WEB_PRODUCTS,
@@ -224,7 +260,20 @@ export function browserLab(engines: { name: string; slug: string; type: BrowserT
                   signedOut.push(`${view.login && !before.login ? e.name : "Chromium"} on ${p.url}`);
                   continue;
                 }
-                mine.push(...compareViews(e.name, p.url, before, view));
+                const first = compareViews(e.name, p.url, before, view);
+                if (!first.length) continue;
+                // Round 12 (Lucky B16): a second, separate opening of the page in both browsers. A
+                // difference that does not come back was the moment (a slow picture, an ad), not the browser.
+                const base2 = await look(base, p.url);
+                const view2 = await look(context, p.url);
+                const again = new Set(compareViews(e.name, p.url, base2, view2).map((f) => f.rule));
+                for (const f of first.filter((x) => again.has(x.rule))) {
+                  if (f.rule === "browser:missing-parts") {
+                    // Counting elements is a guess about what a visitor sees: a real browser must confirm it.
+                    toManual(f, "not-confirmed", `${e.name} showed fewer elements than Chromium on two separate openings, after the whole page was scrolled and its pictures and videos were waited for. ${e.emulated ? `This is the ${e.engine} build that comes with the test tool, not the browser visitors use, so a` : "A"} person must confirm it in the real browser before it counts as a bug.`, [`Open ${p.url} in ${e.real} and in Chrome, side by side, at the same window size`, "Scroll to the bottom of the page in both and wait for the pictures and videos", `Check that ${e.real} shows the same parts (${(f.evidence ?? "").split("\n")[0]})`]);
+                  } else f.confirmedBy = `Seen on two separate openings of the page in ${e.name}, each after scrolling the whole page and waiting for its pictures and videos, and not in Chromium`;
+                  mine.push(f);
+                }
               }
             } finally {
               await other.close().catch(() => {});
@@ -261,9 +310,10 @@ function addFile(p: PageResult, label: string, file: string): void {
   p.files = [...(p.files ?? []).filter((f) => f.file !== file), { label, file }];
 }
 
+// Round 12 (Lucky B16: "label emulated browsers"): both are the test builds that come with the test tool.
 export const browserLabAgent = browserLab([
-  { name: "Firefox", slug: "firefox", type: firefox },
-  { name: "Safari's engine (WebKit)", slug: "webkit", type: webkit },
+  { name: "Firefox (test build)", slug: "firefox", type: firefox, emulated: true, engine: "Firefox", real: "Firefox" },
+  { name: "Safari's engine (WebKit test build, not real Safari)", slug: "webkit", type: webkit, emulated: true, engine: "WebKit", real: "Safari on a Mac or an iPhone" },
 ]);
 
 /** Whether an address is the saved sign-in page itself (where a password field is expected). */

@@ -98,6 +98,11 @@ const MODE: Partial<Record<CaseKind, WriteMode>> = {
   "contact-spam": "forms",
   search: "forms",
   "search-nothing": "forms",
+  // Round 12: odd text in the search box, and each control of a page (a Save or an assistant's
+  // send goes out only where forms may be sent; elsewhere test mode stops it and says so).
+  "search-hostile": "forms",
+  "page-controls": "forms",
+  "canvas-3d": "none",
   "filters-sort": "forms",
   pagination: "forms",
   "cart-checkout": "forms",

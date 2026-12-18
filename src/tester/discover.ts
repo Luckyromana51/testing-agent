@@ -118,6 +118,30 @@ export const COMPONENTS_JS = `(function () {
   var next = document.querySelector("a[rel=next], .pagination a, nav[aria-label*=pagination i] a, a.next, [class*=pagination i] a");
   if (next && shown(next)) add("pagination", next, "Page numbers");
 
+  // Round 12 (Lucky B15): a large canvas or 3D view (at least 300 x 200, not a chart).
+  var cvs = document.querySelectorAll("canvas"), bigC = null, bigA = 0;
+  for (var cv = 0; cv < cvs.length; cv++) {
+    var cr = cvs[cv].getBoundingClientRect();
+    if (cr.width < 300 || cr.height < 200 || !shown(cvs[cv]) || cvs[cv].closest("[class*=chart i], [id*=chart i], [class*=graph i]")) continue;
+    if (cr.width * cr.height > bigA) { bigA = cr.width * cr.height; bigC = cvs[cv]; }
+  }
+  if (bigC) { var bcr = bigC.getBoundingClientRect(); add("canvas", bigC, "Canvas or 3D view (" + Math.round(bcr.width) + " x " + Math.round(bcr.height) + ")", { width: Math.round(bcr.width), height: Math.round(bcr.height), engine: bigC.getAttribute("data-engine") || (window.THREE ? "three.js" : window.BABYLON ? "Babylon.js" : "") }); }
+
+  // Round 12 (Lucky: "test every control: category filters, Save, AI assistant"): the page's own
+  // controls a visitor uses, counted so the tester presses each once.
+  var pcF = 0, pcS = 0, pcA = 0;
+  var pcEls = document.querySelectorAll("button, [role=button], [role=tab], [aria-pressed]");
+  for (var pc = 0; pc < pcEls.length; pc++) {
+    var pe = pcEls[pc];
+    if (!shown(pe) || pe.closest("[id*=cookie i], [class*=cookie i], [id*=consent i], [class*=consent i]")) continue;
+    var pt = txt(pe) + " " + (pe.id || "") + " " + (typeof pe.className === "string" ? pe.className : "");
+    var inChrome = pe.closest("nav, header, footer, [role=navigation], [role=banner], [role=contentinfo]");
+    if (/assistant|ask (ai|us|a question)|\\bai (chat|help|guide)\\b|chat ?bot|\\bcopilot\\b|help ?bot/i.test(pt)) pcA++;
+    else if (!inChrome && /^(save|saved|bookmark|favou?rite|like|♥|❤|♡|☆|★)\\b|\\b(save|bookmark|favou?rite|wishlist)\\b/i.test(txt(pe))) pcS++;
+    else if (!inChrome && (pe.getAttribute("role") === "tab" || pe.hasAttribute("aria-pressed") || pe.closest("[class*=filter i], [id*=filter i], [class*=categor i], [id*=categor i], [class*=chip i], [role=tablist], [class*=tabs i], [class*=pills i]"))) pcF++;
+  }
+  if (pcF >= 2 || pcS || pcA) add("page-controls", null, "Page controls: " + [pcF >= 2 ? pcF + " filter or category buttons" : "", pcS ? pcS + " Save button" + (pcS === 1 ? "" : "s") : "", pcA ? "an assistant or chat button" : ""].filter(Boolean).join(", "), { filters: pcF, save: pcS, assistant: pcA });
+
   // Cookie banner, chat, pop-ups.
   var banners = document.querySelectorAll("[id*=cookie i], [class*=cookie i], [id*=consent i], [class*=consent i], [aria-label*=cookie i], #onetrust-banner-sdk, #CybotCookiebotDialog, .cky-consent-container");
   // Round 10: a form's own "I agree to the terms" box (class "consent") is not a cookie banner.

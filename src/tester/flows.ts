@@ -6,6 +6,7 @@ import { acceptVerdict, messageOf, sendGate, validationVerdict, type FormState }
 import type { Action, CaseKind, Component, OutputExpectation, PageInfo, SiteMap, StepRecord, TestCase } from "./types.js";
 import { timingLine, TOO_SLOW_TOOL_MS } from "./tool-coverage.js";
 import { saysFailed, withoutFileNames } from "./tool-steps.js";
+import { SQL_ERROR } from "./journeys.js";
 
 /*
  * Plan (rules): the test cases a human tester would write from what the explorer found. A page
@@ -480,6 +481,18 @@ export function planCases(input: PlanInput): TestCase[] {
         severity: "low",
         by: "rules",
       });
+      // Round 12 (Lucky B14: "a hostile-input search task"): odd text a real visitor (or a bot) types.
+      out.push({
+        id: id("search-hostile"),
+        kind: "search-hostile",
+        title: "Search with odd and hostile text (long, spaces, emoji, right-to-left, quotes, tags, 10,000 characters)",
+        why: "Visitors paste long text, emoji and other alphabets, and bots try quotes and tags. The search must not crash, show a raw error, or put the typed text into the page as HTML.",
+        url: p.url,
+        steps: [{ do: "hostile-search", target: field }, { do: "screenshot", label: "after the last odd search" }],
+        expected: "Each search gives results or a no-results message: no server error, no raw error text (database errors, stack traces), and typed tags are shown as plain text.",
+        severity: "medium",
+        by: "rules",
+      });
     }
     const sort = comps.find((c) => c.kind === "sort");
     if (sort && first("sort")) {
@@ -694,6 +707,36 @@ export function planCases(input: PlanInput): TestCase[] {
         by: "rules",
       });
     }
+    // Round 12 (Lucky B15): a large canvas or 3D view, on up to 2 pages.
+    const canvas = comps.find((c) => c.kind === "canvas");
+    if (canvas && out.filter((t) => t.kind === "canvas-3d").length < 2 && first(`canvas|${p.title}`)) {
+      out.push({
+        id: id("canvas-3d"),
+        kind: "canvas-3d",
+        title: `Use the ${String(canvas.meta?.engine ?? "") ? `${canvas.meta?.engine} ` : ""}3D or canvas view: drag, wheel, keyboard, and WebGL off`,
+        why: `${p.url} has a large canvas (${canvas.label.replace(/^Canvas or 3D view /, "")}). Visitors drag and zoom it; keyboard users need another way; and some browsers have no WebGL.`,
+        url: p.url,
+        steps: [{ do: "canvas-3d" }, { do: "screenshot", label: "the 3D view after the journey" }],
+        expected: "Dragging and the mouse wheel move the view (or the page says how to use it), there is a keyboard way (the view takes focus, or buttons move it), no WebGL errors, and with WebGL off the page says so or shows a picture instead.",
+        severity: "medium",
+        by: "rules",
+      });
+    }
+    // Round 12 (Lucky: "test every control: category filters, Save, AI assistant"): one page of each kind, up to 3.
+    const controls = comps.find((c) => c.kind === "page-controls");
+    if (controls && !comps.some((c) => c.kind === "file-upload") && out.filter((t) => t.kind === "page-controls").length < 3 && first(`page-controls|${p.kind}`)) {
+      out.push({
+        id: id("page-controls"),
+        kind: "page-controls",
+        title: `Press each control of the page once (${controls.label.replace(/^Page controls: /, "")})`,
+        why: `${p.url} has its own controls. A filter that does not filter, a Save that does nothing or an assistant that does not open is only found by pressing it.`,
+        url: p.url,
+        steps: [{ do: "page-controls" }, { do: "screenshot", label: "after every control" }],
+        expected: "Each control does something a visitor can see (the list changes, the button changes state, a panel or box opens), without a page error or a blank page.",
+        severity: "medium",
+        by: "rules",
+      });
+    }
     const modal = comps.find((c) => c.kind === "modal-trigger");
     if (modal && first("modal")) {
       out.push({
@@ -830,6 +873,85 @@ const slowMs = (tc: TestCase) => tc.steps.reduce((ms, s) => (s.do === "slow-serv
  * Round 9: after the session ended, the next screen did not ask to sign in. An error or a blank
  * screen is a bug; anything else may be what the page already loaded, so a person checks. Pure.
  */
+const SEV_ORDER: Severity[] = ["critical", "high", "medium", "low", "info"];
+const worse = (a: Severity, b: Severity): Severity => (SEV_ORDER.indexOf(a) <= SEV_ORDER.indexOf(b) ? a : b);
+const quoted = (x: string, n = 140) => `"${x.replace(/\s+/g, " ").slice(0, n)}"`;
+
+/** Round 12 (Lucky B14): odd and hostile text in the search box. */
+export function hostileVerdict(d: Pick<RunData, "hostile">): Verdict {
+  const h = d.hostile;
+  if (!h) return { status: "blocked", actual: "Could not test: the odd-text searches did not run." };
+  const typed = h.tries.filter((t) => t.typed);
+  if (!typed.length) return { status: "blocked", actual: `Could not test: the test could not type into the search box (${h.tries[0]?.error ?? "no box"}).` };
+  const problems: { sev: Severity; text: string }[] = [];
+  if (typed.some((t) => t.injected))
+    problems.push(
+      h.reflected
+        ? { sev: "high", text: "The search puts what was typed into the page as real HTML: the made-up tag <glvprobe> became part of the page, and the server's own answer has it as HTML too. A script typed the same way would run (cross-site scripting)." }
+        : { sev: "medium", text: "The page's script puts the typed search words into the page as real HTML: the made-up tag <glvprobe> became part of the page instead of being shown as text. A script typed the same way may run (cross-site scripting in the browser)." },
+    );
+  const sql = typed.find((t) => t.rawError && SQL_ERROR.test(t.rawError));
+  if (sql) problems.push({ sev: h.sqlConfirmed ? "high" : "medium", text: `A database error showed after searching ${sql.label}: ${quoted(sql.rawError ?? "")}. The quote reaches the database query unescaped${h.sqlConfirmed ? " (confirmed: a quote alone brought the error back, and the same search without the quote did not)" : ""}.` });
+  for (const t of typed.filter((x) => x.rawError && x !== sql)) problems.push({ sev: "medium", text: `Raw error text showed after searching ${t.label}: ${quoted(t.rawError ?? "")}.` });
+  for (const t of typed.filter((x) => x.crash && !x.tooLong)) problems.push({ sev: "medium", text: `Searching ${t.label} broke the search: ${t.crash}.` });
+  for (const t of typed.filter((x) => x.tooLong)) problems.push({ sev: "low", text: `Searching ${t.label} gave the server's own "too long" error page (HTTP ${t.status}) instead of a friendly message.` });
+  const notTyped = h.tries.filter((t) => !t.typed).map((t) => t.label);
+  const skipped = notTyped.length ? ` Not typed (the box refused it): ${notTyped.join(", ")}.` : "";
+  if (problems.length) return { status: "failed", actual: `${problems.map((x) => x.text).join(" ")}${skipped}`, severity: problems.map((x) => x.sev).reduce(worse) };
+  return { status: "passed", actual: `${typed.length} odd searches (${typed.map((t) => t.label).join(", ")}) gave no server error, no raw error text, no page error and no blank page, and the typed tag ${typed.some((t) => t.echoed) ? "was shown as plain text" : "did not become part of the page"}.${skipped}` };
+}
+
+/** Round 12 (Lucky B15): the 3D or canvas journey. */
+export function canvasVerdict(d: Pick<RunData, "canvas">): Verdict {
+  const c = d.canvas;
+  if (!c) return { status: "blocked", actual: "Could not test: the 3D journey did not run." };
+  if (!c.found) return { status: "skipped", actual: "Not applicable: when the test opened the page, it had no canvas of at least 300 x 200 (a chart or a small decoration does not count)." };
+  const word = (x?: string) => (x === "moved" ? "moves the view" : x === "nothing" ? "changed nothing the test could see" : x === "unclear" ? "the view moves on its own, so the test cannot tell" : "not done");
+  const kb = c.keyboard;
+  const did = [
+    `Canvas ${c.size}${c.webgl ? `, ${c.webgl}` : ""}${c.engine ? ` (${c.engine})` : ""}${c.decorative ? ", a background that takes no clicks" : ""}.`,
+    `Drag: ${word(c.drag)}. Mouse wheel: ${word(c.wheel)}${c.wheelScrolledPage ? " (it scrolled the page)" : ""}.`,
+    `Keyboard: ${kb?.moved ? "the view takes focus and the arrow keys move it" : kb?.buttons.length ? `buttons move it (${kb.buttons.slice(0, 4).join(", ")})` : kb?.focusable ? "it takes focus, but the arrow keys do not move it" : "no keyboard way found"}.`,
+    `WebGL off: ${c.fallback ? (c.fallback.message ? `the page said ${quoted(c.fallback.message, 120)}` : c.fallback.image ? "a picture shows instead" : "no message and no picture") : c.webgl || /three|babylon|playcanvas/i.test(c.engine ?? "") ? "not checked" : "not a WebGL view"}.`,
+    c.fps ? `About ${c.fps} frames per second on the test server, which draws with software graphics and no graphics card: this depends on the test machine, so it is shown and not scored.` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const problems: { sev: Severity; text: string }[] = [];
+  if (c.lost) problems.push({ sev: "medium", text: `The browser reported the WebGL context lost ${c.lost} time${c.lost === 1 ? "" : "s"}: the 3D view goes blank or freezes.` });
+  if (c.glErrors.length) problems.push({ sev: "medium", text: `The browser logged WebGL errors while the 3D view ran: ${c.glErrors.slice(0, 2).map((x) => quoted(x)).join(" | ")}.` });
+  const mouse = [c.drag === "moved" && "dragging", c.wheel === "moved" && "the mouse wheel"].filter(Boolean).join(" and ");
+  if ((mouse || c.invites) && !c.decorative && !kb?.moved && !kb?.buttons.length)
+    problems.push({ sev: "medium", text: `The view moves with ${mouse || "the mouse (the page says to drag it)"}, but there is no keyboard way: it ${kb?.focusable ? "takes focus, but the arrow keys do not move it" : "never takes keyboard focus"}, and no buttons rotate or zoom it. Keyboard and switch users cannot use it (WCAG 2.1.1).` });
+  if (c.fallback && !c.decorative && !c.fallback.message && !c.fallback.image)
+    problems.push({ sev: "low", text: c.fallback.errors.length ? `With WebGL turned off (old computers, some company laptops, hardware acceleration off), the page throws an error and says nothing: ${quoted(c.fallback.errors[0])}.` : "With WebGL turned off (old computers, some company laptops, hardware acceleration off), the 3D area stays empty and no message or picture says why." });
+  if (problems.length) return { status: "failed", actual: `${problems.map((x) => x.text).join(" ")} ${did}`, severity: problems.map((x) => x.sev).reduce(worse) };
+  if (c.invites && c.drag === "nothing" && c.wheel !== "moved") return { status: "blocked", actual: `Needs manual check: the page says to drag the view, but a drag across its middle changed nothing the test could see. ${did}` };
+  return { status: "passed", actual: did };
+}
+
+const EFFECT_WORD: Record<string, string> = { changed: "the page changed", opened: "a box or panel opened", stopped: "test mode stopped what it sends", left: "it opened another page", nothing: "nothing changed", error: "could not be pressed" };
+
+/** Round 12 (Lucky: "test every control: category filters, Save, AI assistant"). */
+export function pageControlsVerdict(d: Pick<RunData, "pageControls">, failedStep?: StepRecord): Verdict {
+  const r = d.pageControls;
+  if (!r) return { status: "blocked", actual: failedStep ? `Could not test: ${failedStep.text.replace(/^./, (x) => x.toLowerCase())}: ${(failedStep.error ?? "").replace(/^Could not test: /i, "")}.` : "Could not test: the controls were not reached." };
+  if (r.total === 0) return { status: "skipped", actual: "Not applicable: when the test opened the page, it had no filters, Save buttons, assistant or other buttons of its own." };
+  const tried = r.tried.filter((t) => t.effect !== "error");
+  const list = tried.slice(0, 10).map((t) => `${t.label} (${EFFECT_WORD[t.effect]})`).join(", ") + (tried.length > 10 ? "..." : "");
+  const summary = `Controls pressed: ${tried.length} of ${r.total}${tried.length ? ` (${list})` : ""}.`;
+  if (r.broke) return { status: "failed", actual: `${r.broke}. ${summary}`, severity: "medium" };
+  if (!tried.length) return { status: "blocked", actual: `Needs manual check: the page has ${r.total} control${r.total === 1 ? "" : "s"}, but none could be pressed (greyed out or covered).` };
+  const dead = tried.filter((t) => t.effect === "nothing");
+  if (dead.length) {
+    const core = dead.some((t) => t.kind === "filter" || t.kind === "assistant");
+    return { status: "failed", actual: `${dead.length} control${dead.length === 1 ? "" : "s"} did nothing a visitor can see, pressed with the mouse and again with Enter (no change on the page, no new address, nothing sent): ${dead.map((t) => `"${t.label}"`).join(", ")}. ${summary}`, severity: core ? "medium" : "low" };
+  }
+  const assistant = tried.find((t) => t.kind === "assistant");
+  if (assistant?.note && /no answer showed/.test(assistant.note)) return { status: "blocked", actual: `Needs manual check: ${assistant.note}. ${summary}` };
+  return { status: "passed", actual: `${summary}${assistant?.note ? ` Assistant: ${assistant.note}.` : ""} None caused a page error or a blank page.` };
+}
+
 export function sessionVerdict(d: Pick<RunData, "finalText" | "finalUrl" | "pageErrors">, error: string): Verdict {
   const text = d.finalText.replace(/\s+/g, " ").trim();
   if (/session (has )?(expired|timed out|ended)|please (log|sign) ?in again|you have been (logged|signed) out/i.test(text)) return { status: "passed", actual: `After the session ended, the next screen said so: "${(/[^.]*(session|log|sign)[^.]*\./i.exec(text)?.[0] ?? text).slice(0, 140).trim()}".` };
@@ -1017,6 +1139,12 @@ export function judge(tc: TestCase, d: RunData): Verdict {
     }
     case "tool-keyboard":
       return keyboardToolVerdict(d);
+    case "search-hostile":
+      return hostileVerdict(d);
+    case "canvas-3d":
+      return canvasVerdict(d);
+    case "page-controls":
+      return pageControlsVerdict(d, failedStep);
     case "upload-wrong-type": {
       if (d.outputs.length) {
         const broken = outputsBad.length > 0;
