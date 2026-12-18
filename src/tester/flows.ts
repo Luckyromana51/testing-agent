@@ -1363,6 +1363,8 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       // site's server never answered: it may still check the details itself.
       // Round 12 (Lucky 12: "The form sent the details. That already proves nothing stopped the value
       // before sending"): a Low bug, "no check before sending". The server may still refuse it.
+      if (stoppedSend && tc.soft)
+        return { status: "blocked", actual: `Needs manual check: the form sent the details (the test stopped the request in the browser: ${sentList[0].replace(/ — .*$/, "")}), and no validation message appeared before sending. The wrong values here are only short (a one-letter name or message) and the form sets no minimum length, so the site may allow them: check by hand whether it should.` };
       if (stoppedSend)
         return { status: "failed", severity: "low", actual: `No check before sending: the form sent the details with the wrong value in them (the test stopped the request in the browser: ${sentList[0].replace(/ — .*$/, "")}), and no message appeared before sending. The site's server may still refuse it; run on a test copy with "Send forms" on to see its answer.${d.messages.some((m) => NETWORK_NOISE.test(m)) ? ` The page then said "${d.messages.find((m) => NETWORK_NOISE.test(m))}", which is the browser's own message for the stopped request, not the form's.` : ""}` };
       // Round 10: the form neither refused it nor sent it: nothing to go on (rule 12: never a bug).

@@ -492,7 +492,7 @@ export async function runAiTester(o: TesterOptions): Promise<{ report: TesterRep
       // Safe mode stopped a request: could not test, never a bug. Not in test mode, where stopping it
       // is the test, and not for a form that should have refused bad details: that it tried to send
       // them at all is the bug, and safe mode stopping the send is how it was seen.
-      const sendIsTheBug = /tried to send the bad details/.test(verdict.actual);
+      const sendIsTheBug = /tried to send the bad details|^No check before sending/.test(verdict.actual);
       if (verdict.status === "failed" && first.stopped.length && !tc.testMode && !sendIsTheBug) {
         verdict = { status: "blocked", actual: `Could not test (blocked by safe mode): ${first.stopped[0]}. Without safe mode the test would have seen: ${verdict.actual}` };
         failures = 0;

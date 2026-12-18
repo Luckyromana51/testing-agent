@@ -346,6 +346,12 @@ export interface TestCase {
   field?: string[];
   /** Round 10: a positive (equivalence) test: the value in `field` is valid and must be accepted. */
   accept?: boolean;
+  /**
+   * Round 12: every wrong value is only short (a one-letter name or message) on a field that sets no
+   * minimum length. A site may well accept it, so a send that test mode stopped is "Needs manual
+   * check", not the Low "no check before sending" bug.
+   */
+  soft?: boolean;
 }
 
 export interface StepRecord {

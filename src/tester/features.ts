@@ -1075,6 +1075,8 @@ export function pairwiseFormCases(url: string, where: string, scope: string | un
       severity: "low" as const,
       by: "rules" as const,
       field: targets,
+      // Round 12: a one-letter name or message on a field with no minimum length may be allowed.
+      ...(r.filter(Boolean).every((v) => v && (v.value === "A" || v.value === "a")) ? { soft: true } : {}),
     };
   });
 }

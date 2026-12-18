@@ -587,3 +587,26 @@ describe("round 12: the known-bug site has the demo gallery's pages (planted bug
     assert.equal(bad.ok, false);
   });
 });
+
+describe("round 12: a send that test mode stopped (Lucky 12)", () => {
+  const data = (over: Record<string, unknown>) => ({ steps: [], outputs: [], consoleErrors: [], pageErrors: [], failedRequests: [], stopped: [], tracking: [], messages: [], downloads: 0, finalUrl: "", finalText: "", ms: 0, ...over }) as never;
+  const tc = (over: Record<string, unknown> = {}) => ({ id: "c", kind: "form-combos", title: "", why: "", url: "https://x.test/", steps: [], expected: "", severity: "low", by: "rules", ...over }) as never;
+  it("a clearly wrong value that was sent is Low 'no check before sending'; a one-letter name or message is a manual check", async () => {
+    const { judge } = await import("../src/tester/flows.js");
+    const { pairwiseFormCases } = await import("../src/tester/features.js");
+    const stopped = { stopped: ["POST x.test/contact — not sent"] };
+    const hard = judge(tc(), data(stopped));
+    assert.equal(hard.status, "failed");
+    assert.equal(hard.severity, "low");
+    assert.match(hard.actual, /^No check before sending/);
+    const soft = judge(tc({ soft: true }), data(stopped));
+    assert.equal(soft.status, "blocked");
+    assert.match(soft.actual, /^Needs manual check: .*one-letter name or message/);
+    const cases = pairwiseFormCases("https://x.test/contact", "/contact", undefined, "t@example.com");
+    for (const c of cases) {
+      const onlyShort = /^Contact form on \/contact: combination \d of \d \((name "A", message "a"|message "a", name "A");/.test(c.title);
+      assert.equal(Boolean((c as { soft?: boolean }).soft), onlyShort, c.title);
+    }
+    assert.ok(cases.some((c) => (c as { soft?: boolean }).soft), cases.map((c) => c.title).join("\n"));
+  });
+});

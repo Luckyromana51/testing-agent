@@ -115,11 +115,13 @@ describe("AI tester: planning and judging", () => {
     assert.equal(judge(tc("upload-wrong-type"), data({})).severity, "low");
     assert.equal(judge(tc("login-wrong-password"), data({ messages: ["Incorrect email or password"] })).status, "passed");
     assert.equal(judge(tc("login-wrong-password"), data({ failedRequests: ["500 POST https://x.test/login"] })).status, "failed");
-    // Round 9 (Lucky): a form that sent with a field empty was stopped by test mode, so the server's
-    // answer is unknown: "Needs manual check", with the note that no validation message appeared.
+    // Round 12 (Lucky 12): a form that sent with a field empty or wrong, stopped by test mode, already
+    // shows nothing checked the value before sending: Low, "the server may still refuse it".
     const sent = judge(tc("contact-validation"), data({ stopped: ["POST x.test/contact — not sent"] }));
-    assert.equal(sent.status, "blocked");
-    assert.match(sent.actual, /no validation message appeared before sending/);
+    assert.equal(sent.status, "failed");
+    assert.equal(sent.severity, "low");
+    assert.match(sent.actual, /^No check before sending/);
+    assert.match(sent.actual, /no message appeared before sending\. The site's server may still refuse it/);
     assert.equal(judge(tc("contact-submit"), data({ finalText: "Thank you! We will be in touch." })).status, "passed");
     assert.equal(judge(tc("search-nothing"), data({ finalText: "No results found for zzqxglvnothing" })).status, "passed");
     assert.equal(
@@ -200,10 +202,12 @@ describe("AI tester: end to end on an image-to-PDF converter", () => {
 
   it("catches the crash on a wrong file, and flags the form that sends empty for a person", () => {
     assert.equal(badRun.report.cases.find((x) => x.kind === "upload-wrong-type")?.status, "failed");
-    // Round 9 (Lucky): test mode stopped the send, so whether the server refuses it is not known.
+    // Round 12 (Lucky 12): test mode stopped the send, which already shows nothing checked the empty
+    // field first: Low, and safe mode stopping the request does not turn it into "Could not test".
     const empty = badRun.report.cases.find((x) => x.kind === "contact-validation");
-    assert.equal(empty?.status, "blocked");
-    assert.match(empty?.actual ?? "", /no validation message appeared before sending/);
+    assert.equal(empty?.status, "failed", empty?.actual);
+    assert.equal(empty?.severity, "low");
+    assert.match(empty?.actual ?? "", /^No check before sending/);
   });
 
   it("round 11: awkward files, promises and keyboard only, with no false alarm on the good site", () => {
