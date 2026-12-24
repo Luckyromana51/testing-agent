@@ -224,12 +224,16 @@ export function ProjectLogin({
   kind,
   saved,
   onSaved,
+  lastSignIn,
 }: {
   projectId: string;
   kind: LoginKind;
   saved: LoginSummary | null;
   onSaved: () => void;
+  /** Round 7: the last sign-in (from the last test, or "Test login"). */
+  lastSignIn?: { ok: boolean; at: string; proof?: string; error?: string };
 }) {
+  const [testing, setTesting] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<LoginDraft>({});
   const [error, setError] = useState("");
@@ -268,6 +272,19 @@ export function ProjectLogin({
               <div>
                 {describeLogin(saved)}
                 <span className="muted small"> · saved {new Date(saved.updatedAt).toLocaleDateString()}</span>
+                {kind === "web" && lastSignIn && (
+                  <div className="small" title={lastSignIn.ok ? lastSignIn.proof : lastSignIn.error}>
+                    Last sign-in:{" "}
+                    {lastSignIn.ok ? (
+                      <span className="signin-ok">OK</span>
+                    ) : (
+                      <span className="signin-bad">failed</span>
+                    )}
+                    <span className="muted"> · {new Date(lastSignIn.at).toLocaleString()}</span>
+                    {!lastSignIn.ok && lastSignIn.error && <div className="error-text">{lastSignIn.error}</div>}
+                    {lastSignIn.ok && lastSignIn.proof && <span className="muted"> · checked: {lastSignIn.proof}</span>}
+                  </div>
+                )}
               </div>
             )
           ) : (
@@ -282,11 +299,33 @@ export function ProjectLogin({
             </div>
           )}
         </div>
+        {!editing && error && <div className="error">{error}</div>}
         {!editing && (
           <div className="login-actions">
             <button className="btn" onClick={start}>
               {saved ? "Change" : "Add a login"}
             </button>
+            {saved && kind === "web" && !saved.unreadable && (
+              <button
+                className="btn ghost"
+                disabled={testing}
+                title="Signs in now in a new browser and checks the user name, sign-out button or account menu shows"
+                onClick={async () => {
+                  setTesting(true);
+                  setError("");
+                  try {
+                    await api.testLogin(projectId);
+                    onSaved();
+                  } catch (err) {
+                    setError((err as Error).message);
+                  } finally {
+                    setTesting(false);
+                  }
+                }}
+              >
+                {testing ? "Testing…" : "Test login"}
+              </button>
+            )}
             {saved && (
               <button
                 className="btn ghost danger"

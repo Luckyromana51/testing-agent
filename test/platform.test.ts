@@ -66,10 +66,15 @@ describe("issue tracker and regression", () => {
     assert.deepEqual(r.diff, { new: 1, fixed: 0, reopened: 0, open: 1 });
   });
 
-  it("verifies a fix when the re-test no longer finds it, and reopens it when it comes back", () => {
+  it("verifies a fix when 2 re-tests in a row no longer find it, and reopens it when it comes back", () => {
     const first = syncIssues(project, runWith("r1", [{}]), []);
     const issues: Issue[] = first.created;
-    const second = syncIssues(first.project, runWith("r2", []), issues);
+    // Round 7 (Lucky): "Fixed" only after 2 clean tests in a row.
+    const once = syncIssues(first.project, runWith("r2", []), issues);
+    assert.equal(once.changed[0].status, "open");
+    assert.equal(once.changed[0].missedRuns, 1);
+    assert.equal(once.diff.fixed, 0);
+    const second = syncIssues(once.project, runWith("r2b", []), once.changed);
     assert.equal(second.changed[0].status, "verified");
     assert.equal(second.diff.fixed, 1);
     const third = syncIssues(second.project, runWith("r3", [{}]), second.changed);

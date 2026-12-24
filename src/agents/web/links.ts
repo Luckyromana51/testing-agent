@@ -1,4 +1,5 @@
 import type { BrowserContext } from "playwright";
+import { toManual } from "../../manual-checks.js";
 import { finding } from "../../runner/finding.js";
 import { isUnsafeLink, SKIP_EXT } from "../../runner/urls.js";
 import { WEB_PRODUCTS } from "../../products.js";
@@ -64,6 +65,7 @@ export async function checkLinks(
   linkSources: Map<string, string>,
   onProgress?: (m: string) => void,
   loggedIn = false,
+  linkedAs?: Map<string, string>,
 ): Promise<Finding[]> {
   const out: Finding[] = [];
   const all = [...linkSources.keys()];
@@ -90,7 +92,9 @@ export async function checkLinks(
   let i = 0;
   const worker = async () => {
     while (i < links.length) {
-      const link = links[i++];
+      // The address as the site wrote it ("/page/" with its slash): that is what a visitor opens.
+      const link = linkedAs?.get(links[i]) ?? links[i];
+      const key = links[i++];
       const host = new URL(link).host;
       const internal = new URL(link).origin === origin;
       const failed = (r: { status: number; error: string }) =>
@@ -105,20 +109,34 @@ export async function checkLinks(
       r = await withHostSlot(host, () => (isPage ? browserStatus(context, link) : probe(context, link)));
       if (!failed(r)) continue;
 
-      const source = linkSources.get(link) ?? link;
+      const source = linkSources.get(key) ?? link;
       const what = r.error ? r.error : describeStatus(r.status);
-      if (internal) {
+      // Round 6 (Lucky): no answer is "could not check", never a broken link. Only an error the
+      // server gave twice (4xx or 5xx) is a bug.
+      if (internal && (r.error || r.status === 0)) {
         out.push(
-          finding({
+          toManual(
+            finding({ category: "functional", rule: "broken-link", severity: "high", title: "Link could not be checked", detail: `No answer from ${link}.`, pageUrl: source, evidence: `${link}  (no answer: ${what})` }),
+            "could-not-test",
+            `Could not check: ${link} gave no answer twice (${what}), first to a direct request, then ${isPage ? "in a real browser" : "again a few seconds later"}. No answer is not proof the link is broken.`,
+            [`Open ${source}`, `Click the link to ${link}`, "Check the page or file opens"],
+          ),
+        );
+        continue;
+      }
+      if (internal) {
+        out.push({
+          ...finding({
             category: "functional",
             rule: "broken-link",
             severity: "high",
             title: "Broken link on your site",
             detail: `Visitors who click this link get an error (${what}). Checked twice, a few seconds apart, so this is not a brief outage.`,
             pageUrl: source,
-            evidence: `${link}  (${r.error ? "could not be reached" : describeStatus(r.status)})`,
+            evidence: `${link}  (${describeStatus(r.status)})`,
           }),
-        );
+          confirmedBy: isPage ? `The server answered ${describeStatus(r.status)} to a direct request and again in a real browser` : `The server answered ${describeStatus(r.status)} twice, a few seconds apart`,
+        });
       } else if (r.status === 404 || r.status === 410) {
         out.push(
           finding({
@@ -160,13 +178,13 @@ export const linksAgent: SiteAgent = {
   engine: "web",
   products: WEB_PRODUCTS,
   stage: "site",
-  run({ browser, origin, linkSources, pages, site, log }) {
+  run({ browser, origin, linkSources, linkedAs, pages, site, log }) {
     const toCheck = new Map(linkSources);
     // Pages we already visited were checked by loading them.
     for (const p of pages) {
       toCheck.delete(p.url);
       if (p.redirectedFrom) toCheck.delete(p.redirectedFrom);
     }
-    return checkLinks(browser, origin, toCheck, log, site.loggedIn);
+    return checkLinks(browser, origin, toCheck, log, site.loggedIn, linkedAs);
   },
 };

@@ -1,0 +1,14 @@
+# Answer key: Sauce Demo (github.com/saucelabs/sample-app-web), built and served locally on port 4173.
+# Sign in as problem_user / secret_sauce (the user with bugs on purpose). Source: the app's code,
+# every isProblemUser() branch.
+
+/inventory.html: every product shows the same wrong picture (a dog, sl-404.jpg) instead of its own photo
+/inventory.html: sorting does nothing, Name (Z to A) and Price (low to high) keep the same order
+/inventory.html: Add to cart does nothing for Sauce Labs Bolt T-Shirt, Test.allTheThings() T-Shirt (Red) and Sauce Labs Fleece Jacket
+/inventory.html: Remove does nothing for Sauce Labs Bike Light, Onesie and Backpack once they are in the cart
+/inventory.html: clicking a product name opens a different product (the link points to the next product id)
+/inventory-item.html: the last product opens "ITEM NOT FOUND" from the products page
+/checkout-step-one.html: typing the last name changes the first name, checkout stops with "Last Name is required"
+/inventory.html: the menu's About link opens a 404 page (saucelabs.com/error/404)
+
+Not a bug: / locked_out_user sees "Sorry, this user has been locked out." on purpose

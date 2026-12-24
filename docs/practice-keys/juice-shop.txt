@@ -1,0 +1,14 @@
+# Answer key: OWASP Juice Shop 20.5.0 (github.com/juice-shop/juice-shop), run locally on port 3000.
+# Only what a normal test (reading pages, no attacks) can find. Attacks are in juice-shop-active.txt.
+# Source: the shop's own challenge list (data/static/challenges.yml) and the companion guide.
+
+/ftp: folder listing is open to everyone and shows confidential files (acquisitions.md, package.json.bak, incident-support.kdbx)
+/ftp/acquisitions.md: confidential document can be read by anyone (Confidential Document challenge)
+/encryptionkeys: folder listing shows the key files premium.key and jwt.pub
+/support/logs: server access log folder is listed and downloadable by anyone (Access Log challenge)
+/metrics: Prometheus metrics are open to everyone (Exposed Metrics challenge)
+/api-docs: Swagger API documentation of the order API is open to everyone
+/robots.txt: robots.txt names the hidden /ftp folder
+/: no Content-Security-Policy header
+/: CORS lets any site read the answers (Access-Control-Allow-Origin: *)
+/rest/admin/application-configuration: the whole app configuration can be read without signing in

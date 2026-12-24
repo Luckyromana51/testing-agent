@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { AgentInfo } from "../../../src/agents/types.ts";
 import type { ToolChoice } from "../../../src/tools/types.ts";
 import type { ProductType } from "../../../src/types.ts";
+import { offByDefaultWhy, onByDefault } from "../../../src/tools/defaults.ts";
 import { api, type Meta, type MetaTool, type PermissionView } from "../api.ts";
 import { CATEGORY_LABEL } from "../lib.ts";
 import { Toggle } from "../ui.tsx";
@@ -79,18 +80,21 @@ export function toolsForType(meta: Meta, type: ProductType): MetaTool[] {
   return meta.tools.filter((t) => t.products.includes(type));
 }
 
+/** A check that reads a client system and runs by itself when the project has that connection: the Connections tab switches it, not a box here. */
+export const byConnection = (t: MetaTool) => Boolean(t.needsConnection && !t.manual);
+
 /**
- * The starting choice: a project's saved tools, or else every safe tool that is installed here
- * (the same default the server uses).
+ * The starting choice: a project's saved tools, or else the tools that fit this kind of project
+ * and are installed here (the same rule the server uses, src/tools/defaults.ts). Checks that read
+ * a client system are never in the list: the server adds them when the project has the connection.
  */
 export function toolDraft(meta: Meta, type: ProductType, saved?: ToolChoice[]): ToolDraft {
   const draft: ToolDraft = {};
   for (const t of toolsForType(meta, type)) {
     const s = saved?.find((c) => c.id === t.id);
-    const needsFile = (t.options ?? []).some((o) => o.required);
     draft[t.id] = {
       // Tools on the Mac helper take over a Mac's screen (VoiceOver speaks): only when chosen.
-      on: saved ? Boolean(s) : t.ready && t.safety === "safe" && !needsFile && !t.needsMac && !t.needsDevice,
+      on: byConnection(t) ? false : saved ? Boolean(s) : onByDefault(t, type, { ready: t.ready }),
       options: Object.fromEntries(
         (t.options ?? []).flatMap((o) => [
           [o.id, s?.options?.[o.id] ?? o.default],
@@ -194,9 +198,9 @@ export function ToolTabs({
             aria-selected={active === t.id}
             className={active === t.id ? "active" : ""}
             onClick={() => setActive(t.id)}
-            title={draft[t.id]?.on ? `${t.name} is on` : `${t.name} is off`}
+            title={draft[t.id]?.on ? `${t.name} is on` : byConnection(t) ? `${t.name} runs when the project has the connection` : `${t.name} is off`}
           >
-            <span className={`tool-dot ${draft[t.id]?.on ? "on" : !t.ready ? "missing" : t.safety === "permission" && !usablePermission(permissions, t) ? "optional" : "off"}`} />
+            <span className={`tool-dot ${draft[t.id]?.on ? "on" : !t.ready ? "missing" : byConnection(t) || (t.safety === "permission" && !usablePermission(permissions, t)) ? "optional" : "off"}`} />
             {t.name}
           </button>
         ))}
@@ -251,8 +255,9 @@ export function ToolTabs({
               ))}
             </ul>
             <div className="muted small">
-              {loginNote(tool)} Findings count towards {CATEGORY_LABEL[tool.category]}.
+              {loginNote(tool)} Findings count towards {CATEGORY_LABEL[tool.category]} only when the check applies; when it does not fit the site it says "Not applicable" and counts for nothing.
             </div>
+            {offByDefaultWhy(tool, type) && <div className="tool-hint">{offByDefaultWhy(tool, type)}</div>}
             {(tool.options ?? []).length > 0 && (
               <div className="form-row tool-options">
                 {tool.options!.map((o) =>
@@ -402,6 +407,12 @@ export function ToolTabs({
               ))}
             {!tool.ready && <div className="tool-missing">Not available on this server: {tool.notReady}</div>}
             <div className="tool-foot">
+              {byConnection(tool) ? (
+                <span className="muted small">
+                  {projectId ? <a href={`#/project/${projectId}?tab=connections`}>Connections tab</a> : "Connections tab (after the project is made)"}: add the connection to run this
+                  check, or switch its checks off there.
+                </span>
+              ) : (
               <label className="check dark">
                 <input
                   type="checkbox"
@@ -411,6 +422,7 @@ export function ToolTabs({
                 />{" "}
                 Run {tool.name} in this test{missingFile && !draft[tool.id]?.on ? " (upload the file first)" : ""}
               </label>
+              )}
               <a href={tool.homepage} target="_blank" rel="noreferrer" className="small">
                 About {tool.name} ↗
               </a>

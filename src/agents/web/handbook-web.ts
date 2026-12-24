@@ -1,4 +1,5 @@
 import type { APIResponse, Page } from "playwright";
+import { isInfraCookie } from "../../infra-noise.js";
 import { countCases } from "../../runner/cases.js";
 import { finding } from "../../runner/finding.js";
 import { isUnsafeLink, sameSite } from "../../runner/urls.js";
@@ -6,6 +7,7 @@ import { WEB_PRODUCTS } from "../../products.js";
 import type { Finding, PageResult } from "../../types.js";
 import type { PageAgent, SiteAgent } from "../types.js";
 import { readOnly } from "./guard.js";
+import { findTypos } from "./typos.js";
 
 /**
  * Website checks for the testing types of the testing handbook that the other agents did not
@@ -39,8 +41,10 @@ export const backForwardAgent: SiteAgent = {
   engine: "web",
   products: WEB_PRODUCTS,
   stage: "site",
-  async run({ browser, pages, site }) {
-    const trail = goodPages(pages, 3).filter((p) => !isUnsafeLink(p.url, site.loggedIn));
+  // Lucky (December 2026): it timed out while other checks loaded pages. It runs after them, alone.
+  runsLast: true,
+  async run({ browser, pages, site, log }) {
+    const trail = goodPages(pages, 5).filter((p) => !isUnsafeLink(p.url, site.loggedIn));
     if (trail.length < 2) return [];
     const page: Page = await browser.newPage();
     const guard = await readOnly(page, { loggedIn: site.loggedIn, unsafe: site.unsafe });
@@ -52,10 +56,28 @@ export const backForwardAgent: SiteAgent = {
     try {
       // Errors a page already shows on a normal visit are reported by the console check, not here.
       const known = new Set<string>();
+      // Each page: the document only (not every image), a long wait, and one more try. A page that
+      // still does not open is left out of the trail; three that open are enough.
+      const opened: PageResult[] = [];
+      let lastError = "";
       for (const p of trail) {
-        await page.goto(p.url, { waitUntil: "load", timeout: 30_000 });
-        await sleep(300);
+        if (opened.length >= 3) break;
+        let ok = false;
+        for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+          ok = await page
+            .goto(p.url, { waitUntil: "domcontentloaded", timeout: 60_000 })
+            .then(() => true)
+            .catch((e: Error) => ((lastError = e.message.split("\n")[0]), false));
+          if (!ok) await sleep(2_000);
+        }
+        if (ok) {
+          await page.waitForLoadState("load", { timeout: 15_000 }).catch(() => {});
+          await sleep(300);
+          opened.push(p);
+        } else log(`Back and forward: ${p.url} did not open twice (${lastError}), left out of the trail`);
       }
+      if (opened.length < 2) throw new Error(`Could not open two pages in a row to press Back and Forward on (${lastError || "the pages did not load"})`);
+      trail.splice(0, trail.length, ...opened);
       for (const e of errors) known.add(e);
       const steps: { press: "back" | "forward"; expect: PageResult }[] = [];
       for (let i = trail.length - 2; i >= 0; i--) steps.push({ press: "back", expect: trail[i] });
@@ -64,7 +86,9 @@ export const backForwardAgent: SiteAgent = {
       for (const s of steps) {
         tried++;
         const before = errors.length;
-        const res = s.press === "back" ? await page.goBack({ waitUntil: "load", timeout: 20_000 }).catch(() => null) : await page.goForward({ waitUntil: "load", timeout: 20_000 }).catch(() => null);
+        const go = () => (s.press === "back" ? page.goBack({ waitUntil: "domcontentloaded", timeout: 45_000 }) : page.goForward({ waitUntil: "domcontentloaded", timeout: 45_000 }));
+        const res = await go().catch(() => null);
+        await page.waitForLoadState("load", { timeout: 15_000 }).catch(() => {});
         await sleep(300);
         const now = page.url();
         const title = await page.title().catch(() => "");
@@ -275,7 +299,28 @@ export const downloadsAgent: SiteAgent = {
 // Caching
 
 /** A file name with a content hash in it (app.3f9a1c2b.js): safe to cache for a year. */
-const HASHED = /[.-][a-f0-9]{8,}\.|[.-][A-Za-z0-9_]{8,}\.(js|css|woff2?)$|[?&](v|ver|version|hash)=/;
+/**
+ * Whether a file's address changes when the file changes, so caching it forever is safe. Round 10
+ * (Lucky: "/assets/glv-sitewide-v6.20/sitewide.css and /assets/glv-navigation-v6.21.0/navigation.css
+ * have versions in the folder names. Treat folder versions, query strings and hashes as versioned"):
+ * a version in a folder or file name (-v6.20/, /6.21.0/, @1.2.3/, style.v2.css), any query string
+ * (?v=6.20, ?1700000000), or a hash (app.3f9a1c2b.js, /build/a1b2c3d4e5/). Pure, for tests.
+ */
+export function isVersioned(url: string): boolean {
+  let p = url;
+  let q = "";
+  try {
+    const u = new URL(url, "https://x.invalid/");
+    p = u.pathname;
+    q = u.search;
+  } catch {
+    // Use it as it is.
+  }
+  if (q.length > 1) return true;
+  if (/(^|[/._@-])v?\d+(\.\d+){1,3}(?=[/._-]|$)/i.test(p)) return true;
+  if (/[/._-]v\d+(?=[/._-]|$)/i.test(p)) return true;
+  return /[/._-](?=[A-Za-z0-9_]*\d)(?=[A-Za-z0-9_]*[A-Za-z])[A-Za-z0-9_]{8,}(?=[./-]|$)/.test(p) || /[/._-][a-f0-9]{8,}(?=[./-]|$)/i.test(p);
+}
 
 export const cacheAgent: SiteAgent = {
   id: "web.cache",
@@ -344,7 +389,7 @@ export const cacheAgent: SiteAgent = {
       // Case: immutable only on versioned names.
       if (info.type !== "document") {
         tried++;
-        if (/immutable/.test(cc) && !HASHED.test(new URL(url).pathname + new URL(url).search)) {
+        if (/immutable/.test(cc) && !isVersioned(url)) {
           failed++;
           add("cache:immutable-unversioned", name);
         }
@@ -395,7 +440,7 @@ export const cookiesAgent: SiteAgent = {
   products: WEB_PRODUCTS,
   stage: "site",
   async run({ browser, origin, pages }) {
-    const all = await browser.cookies().catch(() => []);
+    const all = (await browser.cookies().catch(() => [])).filter((c) => !isInfraCookie(c.name));
     if (!all.length) return [];
     const host = new URL(origin).hostname;
     const now = Date.now() / 1000;
@@ -605,7 +650,7 @@ const MISSPELT: Record<string, string> = {
   persistant: "persistent", posession: "possession", prefered: "preferred", privelege: "privilege", priviledge: "privilege", proffesional: "professional",
   profesional: "professional", publically: "publicly", realy: "really", reccomend: "recommend", recomend: "recommend", recieve: "receive",
   recieved: "received", refered: "referred", relevent: "relevant", religous: "religious", repitition: "repetition", resturant: "restaurant",
-  responsibilty: "responsibility", seperate: "separate", seperately: "separately", sucess: "success", succesful: "successful", successfull: "successful",
+  responsibilty: "responsibility", seperate: "separate", seperately: "separately", sucess: "success", succesful: "successful", successfull: "successful", unsuccesful: "unsuccessful", unsucessful: "unsuccessful", sucessfully: "successfully", succesfully: "successfully",
   supercede: "supersede", suprise: "surprise", tommorow: "tomorrow", tommorrow: "tomorrow", tounge: "tongue", truely: "truly", untill: "until",
   wierd: "weird", wich: "which", writting: "writing", servcies: "services", sevices: "services", serivces: "services", solutons: "solutions",
   techonology: "technology", tecnology: "technology", developement: "development", delivary: "delivery", recieving: "receiving", payement: "payment",
@@ -621,7 +666,7 @@ export const spellingAgent: PageAgent = {
   id: "content.spelling",
   name: "Spelling and content accuracy",
   description:
-    "Reads the text visitors see for common English misspellings (\"recieve\", \"seperate\", \"buisness\" and 130 more), doubled words (\"the the\"), broken characters from a wrong text encoding (â€™ instead of ’), and template contact details nobody replaced (123 Main Street, (123) 456-7890, your@email.com).",
+    "Reads the text visitors see for common English misspellings (\"recieve\", \"seperate\", \"buisness\" and 130 more) and, with the free US and British English dictionaries, other typos one or two letters from a real word (\"servies\" → services), doubled words (\"the the\"), broken characters from a wrong text encoding (â€™ instead of ’), and template contact details nobody replaced (123 Main Street, (123) 456-7890, your@email.com).",
   category: "functional",
   engine: "web",
   products: WEB_PRODUCTS,
@@ -641,6 +686,25 @@ export const spellingAgent: PageAgent = {
     for (const w of words) {
       const right = MISSPELT[w.toLowerCase()];
       if (right) wrong.set(`"${w}" → ${right}`, (wrong.get(`"${w}" → ${right}`) ?? 0) + 1);
+    }
+    // Round 11 (Lucky A11: "random typos were missed"): any word neither dictionary knows that is one
+    // or two letters from a real word ("servies" → services), on top of the common misspellings above.
+    const lang = String(await page.evaluate("document.documentElement.lang || ''").catch(() => ""));
+    const listed = [...wrong.keys()].map((k) => /^"([^"]+)"/.exec(k)?.[1] ?? "");
+    let host: string[] = [];
+    try {
+      host = new URL(url).hostname.split(/[.-]/);
+    } catch {
+      /* no host */
+    }
+    for (const [w, right] of await findTypos(text, { lang, skip: [...listed, ...host] }).catch(() => [] as [string, string][])) {
+      const k = `"${w}" → ${right}`;
+      wrong.set(k, (wrong.get(k) ?? 0) + (text.match(new RegExp(`\\b${w}\\b`, "g"))?.length ?? 1));
+    }
+    // Practice-site run (the-internet /typos): "won,t" is a comma typed for an apostrophe.
+    for (const m of text.matchAll(/\b(won|don|can|isn|aren|wasn|weren|doesn|didn|hasn|haven|hadn|wouldn|couldn|shouldn|mustn)[,;]t\b/gi)) {
+      const k = `"${m[0]}" → ${m[1]}'t`;
+      wrong.set(k, (wrong.get(k) ?? 0) + 1);
     }
     const doubles = new Set<string>();
     for (const m of text.matchAll(/\b([A-Za-z]{2,})\s+\1\b/gi)) if (!OK_DOUBLES.test(m[1]) && m[0].split(/\s+/)[0] === m[0].split(/\s+/)[1]) doubles.add(m[0].replace(/\s+/g, " "));
@@ -692,27 +756,61 @@ export const reliabilityAgent: SiteAgent = {
         return { status: 0, ms: Date.now() - t, error: (err as Error).message.split("\n")[0] };
       }
     };
+    // Round 12 (Lucky 10: "'Pages sometimes fail when asked for again' (High) was 1 of 10 with no
+    // answer, measured while many pages loaded"): a page that failed is asked 10 more times, one at a
+    // time and after a pause, and the bug is rated by how often it failed in all 20. One miss that
+    // never comes back is noise (information only). A speed jump must show again in a second round.
+    const noise: string[] = [];
+    let worstRate = 0;
+    const isBad = (r: { status: number }) => r.status === 0 || r.status >= 500;
     for (const p of sample) {
       if (site.signal?.aborted) break;
-      const one: { status: number; ms: number }[] = [];
+      const one: { status: number; ms: number; error?: string }[] = [];
       for (let i = 0; i < 5; i++) one.push(await get(p.url));
       const many = await Promise.all(Array.from({ length: 5 }, () => get(p.url)));
       tried += 3;
       const all = [...one, ...many];
-      const bad = all.filter((r) => r.status === 0 || r.status >= 500 || r.status === 429);
-      if (bad.length) flaky.push(`${pathOf(p.url)}: ${bad.length} of 10 failed (${[...new Set(bad.map((b) => (b.status ? `HTTP ${b.status}` : "no answer")))].join(", ")})`);
+      const bad = all.filter(isBad);
+      const limited = many.filter((r) => r.status === 429).length;
+      if (limited) noise.push(`${pathOf(p.url)}: ${limited} of 5 requests sent at the same moment were refused with HTTP 429 (the site's rate limit, not a failure)`);
+      if (bad.length) {
+        await new Promise((r) => setTimeout(r, 2000));
+        const again: { status: number; ms: number; error?: string }[] = [];
+        for (let i = 0; i < 10 && !site.signal?.aborted; i++) again.push(await get(p.url));
+        const bad2 = again.filter(isBad);
+        const total = bad.length + bad2.length;
+        const kinds = [...new Set([...bad, ...bad2].map((b) => (b.status ? `HTTP ${b.status}` : "no answer")))].join(", ");
+        const line = `${pathOf(p.url)}: ${total} of ${all.length + again.length} failed (${kinds}); ${bad.length} of 10 in the first round, ${bad2.length} of ${again.length} when asked again one at a time`;
+        if (!bad2.length && bad.length <= 1) noise.push(`${line}: treated as noise`);
+        else {
+          flaky.push(line);
+          worstRate = Math.max(worstRate, total / (all.length + again.length));
+        }
+      }
       const ms = one.filter((r) => r.status && r.status < 400).map((r) => r.ms);
       const m = median(ms);
       const worst = Math.max(...ms, 0);
-      if (ms.length >= 4 && worst > 1500 && worst > 4 * Math.max(m, 100)) unstable.push(`${pathOf(p.url)}: usually ${m} ms, once ${worst} ms`);
+      if (ms.length >= 4 && worst > 1500 && worst > 4 * Math.max(m, 100)) {
+        // Asked again alone: a jump that does not come back was the test's own load.
+        const again: number[] = [];
+        for (let i = 0; i < 5 && !site.signal?.aborted; i++) {
+          const r = await get(p.url);
+          if (r.status && r.status < 400) again.push(r.ms);
+        }
+        const m2 = median(again);
+        const worst2 = Math.max(...again, 0);
+        if (again.length >= 4 && worst2 > 1500 && worst2 > 4 * Math.max(m2, 100)) unstable.push(`${pathOf(p.url)}: usually ${m} ms, once ${worst} ms; asked again alone: usually ${m2} ms, once ${worst2} ms`);
+        else noise.push(`${pathOf(p.url)}: one answer took ${worst} ms (usually ${m} ms), but asked again alone 5 times it did not happen again: treated as noise`);
+      }
       const mm = median(many.filter((r) => r.status && r.status < 400).map((r) => r.ms));
       if (m && mm > 2000 && mm > 3 * Math.max(m, 150)) crowd.push(`${pathOf(p.url)}: ${m} ms alone, ${mm} ms with 5 at once`);
     }
     countCases(tried, flaky.length + unstable.length + crowd.length);
     const out: Finding[] = [];
     const where = sample[0].url;
-    if (flaky.length) out.push(finding({ category: "functional", rule: "rel:intermittent-errors", severity: "high", title: "Pages sometimes fail when asked for again", detail: "The same page answered normally and then with an error (or not at all) a moment later. Visitors hit this at random, which is hard to reproduce: check the server's error log at these times, the PHP or Node worker limits, and the database connection pool.", pageUrl: where, evidence: list(flaky) }));
-    if (unstable.length) out.push(finding({ category: "performance", rule: "rel:unstable-speed", severity: "low", title: "Page speed jumps from one request to the next", detail: "Most answers are quick, but one took four times longer or more. Uneven speed usually means a cache that expires, a slow database query now and then, or a server that is short of memory.", pageUrl: where, evidence: list(unstable) }));
+    if (flaky.length) out.push(finding({ category: "functional", rule: "rel:intermittent-errors", severity: worstRate >= 0.25 ? "high" : worstRate >= 0.1 ? "medium" : "low", title: "Pages sometimes fail when asked for again", detail: "The same page answered normally and then with an error (or not at all) a moment later, and it happened again when the page was asked for 10 more times, one at a time. Visitors hit this at random, which is hard to reproduce: check the server's error log at these times, the PHP or Node worker limits, and the database connection pool. The level follows how often it failed: High at 1 in 4 or more, Medium at 1 in 10 or more, Low below that.", pageUrl: where, evidence: list(flaky) }));
+    if (unstable.length) out.push(finding({ category: "performance", rule: "rel:unstable-speed", severity: "low", title: "Page speed jumps from one request to the next", detail: "Most answers are quick, but one took four times longer or more, and it happened again when the page was asked for alone. Uneven speed usually means a cache that expires, a slow database query now and then, or a server that is short of memory.", pageUrl: where, evidence: list(unstable) }));
+    if (noise.length) out.push(finding({ category: "performance", rule: "rel:noise", severity: "info", title: "A single slow or failed answer that did not happen again", detail: "Information only: when asked again alone, the page answered normally every time.", pageUrl: where, evidence: list(noise) }));
     if (crowd.length) out.push(finding({ category: "performance", rule: "rel:slow-with-five", severity: "medium", title: "The site slows down with only 5 visitors at once", detail: "Five requests at the same moment took more than three times as long as one. The server handles one request at a time somewhere (too few PHP-FPM or Node workers, a lock in the database, or no page cache). A load test with the client's permission shows where it breaks.", pageUrl: where, evidence: list(crowd) }));
     return out;
   },

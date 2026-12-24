@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { LiveCode, LiveScreen } from "../../../src/live.ts";
 import type { Fix } from "../../../src/fixes.ts";
 import type { Severity } from "../../../src/types.ts";
-import { FixBox, Sev } from "../ui.tsx";
+import { FixBox, Sev, TabBar } from "../ui.tsx";
 
 /**
  * The code panel beside the live screens: for the screen picked, what the test does to the page
@@ -354,7 +354,7 @@ export function CodePanel({
           {pageLine?.url ?? screens[slot]?.url ?? "Waiting for a page"}
         </div>
       )}
-      <div className="tabs code-tabs" role="tablist">
+      <TabBar className="code-tabs" role="tablist">
         {tabs.map((t) => (
           <button key={t.id} role="tab" aria-selected={tab === t.id} className={tab === t.id ? "active" : ""} onClick={() => setTab(t.id)}>
             {t.label}
@@ -363,7 +363,7 @@ export function CodePanel({
             ) : null}
           </button>
         ))}
-      </div>
+      </TabBar>
       {tab !== "source" && (
         <div className="code-tools">
           <label className="small">

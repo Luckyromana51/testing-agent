@@ -126,3 +126,60 @@ describe("GLV attack probes", () => {
     assert.ok(likeness(page(`<p>Kurta: Rs 899</p>${footer}`), page(`<p>Sorry, we could not find that item.</p>${footer}`)) < 0.97);
   });
 });
+
+describe("GLV attack probes: a one-page app's own API calls", () => {
+  it("finds SQL injection in an API call the page made, where the value sits inside brackets", async () => {
+    // Practice run (Juice Shop): /rest/products/search?q= is only in the page's own fetch calls, and
+    // its query is "WHERE ((name LIKE '%q%' ...))", so a lone quote stays valid SQL.
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(":memory:");
+    db.exec("CREATE TABLE products (name TEXT); INSERT INTO products VALUES ('Apple juice'), ('Banana juice');");
+    const http = await import("node:http");
+    const server = http.createServer((req, res) => {
+      const u = new URL(req.url ?? "/", "http://x");
+      if (u.pathname === "/") {
+        res.writeHead(200, { "content-type": "text/html" });
+        return res.end("<!doctype html><title>Shop</title><div id=app></div><script>fetch('/rest/search?q=')</script>");
+      }
+      if (u.pathname !== "/rest/search") return res.writeHead(404).end();
+      const q = u.searchParams.get("q") ?? "";
+      try {
+        const rows = db.prepare(`SELECT name FROM products WHERE ((name LIKE '%${q}%' OR name LIKE '%${q}%'))`).all();
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ status: "success", data: rows }));
+      } catch (err) {
+        res.writeHead(500, { "content-type": "text/html" });
+        res.end(`<title>Error: SQLITE_ERROR: ${(err as Error).message}</title>`);
+      }
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const port = (server.address() as { port: number }).port;
+    const base = `http://127.0.0.1:${port}/`;
+    const dir = await mkdtemp(path.join(tmpdir(), "glvprobe-api-"));
+    try {
+      const ctx: ToolContext = {
+        product: "website",
+        target: { url: base },
+        startUrl: base,
+        urls: [],
+        apiUrls: [`${base}rest/search?q=`],
+        uploadsDir: dir,
+        options: { minutes: "2" },
+        outDir: dir,
+        workDir: dir,
+        signal: new AbortController().signal,
+        log: () => {},
+        permit: { hosts: [`127.0.0.1:${port}`], maxUsers: 10, maxMinutes: 10, writes: false },
+      };
+      const out = await probesTool.run(ctx);
+      const sqli = out.findings.find((f) => f.rule === "probe:sql-injection");
+      assert.ok(sqli, out.summary?.join(" | "));
+      assert.match(sqli.detail, /quote and a closing bracket/);
+      assert.match(sqli.pageUrl, /\/rest\/search$/);
+    } finally {
+      server.close();
+      db.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

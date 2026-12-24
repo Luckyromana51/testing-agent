@@ -26,6 +26,20 @@ export function isHashRouted(origin: string): boolean {
  * Normalises a URL for de-duplication: drops the #hash and trailing slash. A hash that is a screen
  * of a one-page app (#/contacts, #!/leads) is kept: it is a different screen, not a place on the page.
  */
+/**
+ * Practice-site run (the-internet: "/add_remove_elements/" works, "/add_remove_elements" is a 404):
+ * the address to open is the one the site linked, with its trailing slash. normaliseUrl() is only
+ * the key that tells two links to the same page apart. Pure.
+ */
+export function linkedAddress(raw: string): string {
+  const key = normaliseUrl(raw);
+  const u = new URL(raw);
+  if (u.pathname === "/" || !u.pathname.endsWith("/")) return key;
+  const v = new URL(key);
+  v.pathname += "/";
+  return v.toString();
+}
+
 export function normaliseUrl(raw: string): string {
   const u = new URL(raw);
   if (!/^#!?\/./.test(u.hash) && !(HASH_ROUTED.has(u.origin) && HASH_ROUTE.test(u.hash))) u.hash = "";
@@ -39,6 +53,19 @@ export function normaliseUrl(raw: string): string {
  */
 export const UNSAFE_LOGGED_IN =
   /\/(cancel|deactivate|disable|enable|archive|unarchive|approve|reject|revoke|reset|clear|empty|purge|mark[-_]?(as[-_]?)?(read|unread|all|done)|toggle|send|resend|impersonate|switch[-_]?\w*|leave|accept|decline|confirm|verify|install|uninstall|sync|restore|duplicate|clone|copy)(\/|\?|$)|[?&](action|do|op|task|cmd|delete|remove|toggle)=/i;
+
+/**
+ * Demo and sample files a site ships (a library's /examples/, a theme's /demo/): not the
+ * client's pages, so their bugs are not the website's. Skipped unless the test starts inside one.
+ */
+export const DEMO_PATH = /\/(examples?|demos?|samples?|playground|storybook|test-pages?|fixtures)(\/|$)/i;
+export function isDemoPath(link: string, startUrl: string): boolean {
+  try {
+    return DEMO_PATH.test(new URL(link).pathname) && !DEMO_PATH.test(new URL(startUrl).pathname);
+  } catch {
+    return false;
+  }
+}
 
 export function isUnsafeLink(link: string, loggedIn = false): boolean {
   const u = new URL(link);

@@ -1,5 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { PermissionKind } from "../../../src/permission.ts";
+import { permissionGroups } from "../../../src/permission-tests.ts";
+import type { ToolInfo } from "../../../src/tools/types.ts";
 import { api, type PermissionDraft, type PermissionView, type ProjectSummary, type ProofCheck } from "../api.ts";
 
 const STATUS: Record<PermissionView["status"], string> = {
@@ -75,6 +77,7 @@ export function PermissionCard({ project, isOwner, onChanged }: { project: Proje
         checks only read, and a site nobody here runs can never be unlocked, because it cannot hold the proof file. Checks that change data need the
         same permission on a live system; on a test copy, tick "test copy" on the Signed-in app tab instead.
       </p>
+      <PermissionTests project={project} />
       {list.length === 0 && !adding && <div className="muted">Nothing unlocked yet: load and attack tools stay off. Everything else in the test runs as normal.</div>}
       {list.map((p) => (
         <div className={`permission ${p.status}`} key={p.id}>
@@ -317,5 +320,55 @@ function PermissionForm({ projectId, host, own, onDone }: { projectId: string; h
         {error && <div className="error">{error}</div>}
       </div>
     </form>
+  );
+}
+
+/**
+ * Round 11 (Lucky C-B2): every test that needs permission on one screen, with its safe limits and
+ * whether this project has the permission today. Unlocked tests run in the next test someone starts
+ * by hand (never on the schedule), and the proof file is checked again before each one.
+ */
+function PermissionTests({ project }: { project: ProjectSummary }) {
+  const [tools, setTools] = useState<ToolInfo[]>([]);
+  useEffect(() => {
+    api.meta().then((m) => setTools(m.tools)).catch(() => {});
+  }, []);
+  const groups = permissionGroups(tools, project.permissions ?? []);
+  return (
+    <div className="permission-tests">
+      <strong>Every test that needs this permission</strong>
+      <table className="table small">
+        <thead>
+          <tr>
+            <th>Permission</th>
+            <th>Tests it unlocks, with their safe limits</th>
+            <th>This project</th>
+          </tr>
+        </thead>
+        <tbody>
+          {groups.map((g) => (
+            <tr key={g.kind}>
+              <td>
+                <b>{g.label}</b>
+                <div className="muted small">{g.what}</div>
+              </td>
+              <td>
+                <ul className="plain-list">
+                  {g.tests.map((t) => (
+                    <li key={t.name}>
+                      {t.name} <span className="muted">({t.limit})</span>
+                    </li>
+                  ))}
+                </ul>
+              </td>
+              <td className={g.status === "unlocked" ? "st-passes" : "st-manual"}>
+                {g.status === "unlocked" ? `Unlocked${g.until ? ` until ${day(g.until)}` : ""}: ${g.limits}. They run in every test started by hand (never on the schedule); the proof file is checked before each one.` : "Locked: record the permission below (or the owner unlock for GLV's own system)."}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="muted small">Payment and subscription flows need the payment provider's test-mode keys instead (Tools tab, Payments): never a real payment.</p>
+    </div>
   );
 }

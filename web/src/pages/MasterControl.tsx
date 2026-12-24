@@ -4,7 +4,8 @@ import type { Category } from "../../../src/types.ts";
 import { api, type ControlMeta, type Meta, type PermissionView, type ProjectDetail, type RunDetail } from "../api.ts";
 import { CATEGORY_LABEL, go, plural } from "../lib.ts";
 import { Icon, Toggle } from "../ui.tsx";
-import { toolChoices, toolDraft, toolsForType, usablePermission, type ToolDraft } from "./ToolTabs.tsx";
+import { offByDefaultWhy } from "../../../src/tools/defaults.ts";
+import { byConnection, toolChoices, toolDraft, toolsForType, usablePermission, type ToolDraft } from "./ToolTabs.tsx";
 
 /** Common screen sizes, for the size fields. */
 const SIZES: Record<"desktop" | "tablet" | "phone", [string, Size][]> = {
@@ -383,7 +384,7 @@ function Scope({ meta, detail, draft, onChange }: { meta: Meta; detail: ProjectD
           <div className="mc-agents">
             {tools.map((t) => {
               const permit = usablePermission(p.permissions, t);
-              const locked = (t.safety === "permission" && !permit) || !t.ready;
+              const locked = (t.safety === "permission" && !permit) || !t.ready || byConnection(t);
               const d = tdraft[t.id];
               return (
                 <div key={t.id} className={`mc-agent ${locked ? "locked" : ""}`}>
@@ -402,6 +403,7 @@ function Scope({ meta, detail, draft, onChange }: { meta: Meta; detail: ProjectD
                       {!t.ready && <span className="tag">not installed</span>}
                     </div>
                     <div className="muted small">{t.description}</div>
+                    {offByDefaultWhy(t, p.type) && <div className="muted small mc-why">{offByDefaultWhy(t, p.type)}</div>}
                     {d?.on && !locked && (t.options ?? []).filter((o) => o.kind !== "file").length > 0 && (
                       <div className="mc-tool-options">
                         {(t.options ?? [])

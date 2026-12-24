@@ -35,6 +35,72 @@ export interface Finding {
   count?: number;
   /** The specialist agent that found it. */
   agent?: string;
+  /**
+   * Evidence a human tester would attach (the AI tester and the flow checks fill these in): the
+   * steps that show it, what should have happened and what did, the screenshot, the output file.
+   */
+  steps?: string[];
+  expected?: string;
+  actual?: string;
+  /** A picture in the run's artifacts folder. */
+  screenshot?: string;
+  /** Files in the run's artifacts folder (the converted PDF, the network log...). */
+  files?: { label: string; file: string }[];
+  /** How sure the test is: high when it failed every time it was re-run, medium on 2 of 3, low for one failure or an AI opinion. */
+  confidence?: "high" | "medium" | "low";
+  /** How often the failure came back when re-run, e.g. { tries: 3, failed: 3 }. */
+  reproduced?: { tries: number; failed: number };
+  /** How soon to fix it (P1 first), set from severity, how many people it touches and confidence. */
+  priority?: "P1" | "P2" | "P3" | "P4";
+  /** The screen size the check saw it at (set from the stage the check ran in). */
+  viewport?: "phone" | "tablet" | "desktop";
+  /** A speed number measured again alone, 3 times: the values, their median and the limit (in ms). */
+  measure?: { values: number[]; median: number; limit: number; alone: boolean; unit?: "cls" };
+  /** A speed number measured while many pages loaded at once (no quieter measurement of this page). */
+  underLoad?: boolean;
+  /** The result depends on the test machine (frame rate on a server with no graphics card): shown, never scored. */
+  envDependent?: boolean;
+  /** Internal, while the page is open: the check marked the elements of this bug for a highlighted picture. */
+  marked?: string;
+  /** Speed: the main content element (LCP) as a short CSS name, "img.glv-particle-poster". */
+  lcpElement?: string;
+  /**
+   * How a second, different method agreed (Lucky, December 2026: a High or Critical needs a second
+   * confirmation by a different method), e.g. "Seen again on a fresh copy of the page and after
+   * closing pop-ups". A High or Critical observation without it goes to "Needs manual check".
+   */
+  confirmedBy?: string;
+  /**
+   * Internal, until the test ends: not a confirmed bug, a person should look. Such findings leave
+   * the bug list and the score, and go to the report's "Needs manual check" section (ScanResult.manual).
+   */
+  manual?: { kind: ManualKind; why: string; steps?: string[] };
+}
+
+/**
+ * Why a person should look (Lucky, December 2026):
+ * - could-not-test: the tool could not find, fill, click or get an answer;
+ * - not-confirmed: one method saw a problem, a second, different method did not confirm it;
+ * - needs-confirmation: two measurements disagree a lot (our speed numbers and PageSpeed Insights).
+ */
+export type ManualKind = "could-not-test" | "not-confirmed" | "needs-confirmation" | "review";
+
+/** One item of the report's "Needs manual check" section: never a bug, never in the score. */
+export interface ManualCheck {
+  title: string;
+  kind: ManualKind;
+  /** What happened, in plain words. */
+  why: string;
+  pageUrl: string;
+  /** Two or three steps for a person to check it by hand. */
+  steps: string[];
+  /** What it would be if a person confirms it. */
+  severity: Severity;
+  rule: string;
+  agent?: string;
+  screenshot?: string;
+  /** Round 8 (Lucky): what the test saw (the page's message, the console and the network), in plain lines. */
+  evidence?: string[];
 }
 
 export interface Box {
@@ -53,6 +119,12 @@ export interface PageResult {
   loadMs: number | null;
   /** The tester skipped this page from master control before every check ran. */
   skipped?: string;
+  /** A firewall or bot check (Cloudflare...) stopped the test browser: "Could not test", not a bug. */
+  blocked?: string;
+  /** Round 11 (A5): the page's full load timed out, so it was checked once its own content loaded. */
+  loadNote?: string;
+  /** Round 7: a short fingerprint of the page's visible text, to spot #-links that show the same page. */
+  textKey?: string;
   /** Speed numbers from the browser's timing data (lab measurement). */
   metrics?: {
     ttfbMs: number;
@@ -67,6 +139,12 @@ export interface PageResult {
   tabletScreenshot?: string;
   /** More files about the page that agents saved (the screen reader view, the network log...). */
   files?: { label: string; file: string }[];
+  /**
+   * Practice run (Juice Shop): the site's own API calls with parameters that the page made while
+   * it loaded (fetch / XHR, GET, same site), such as /rest/products/search?q=. A one-page app keeps
+   * its parameters there, not in its page addresses, so the attack tools test these too.
+   */
+  apiCalls?: string[];
   /** The inspect screen's recording (page-N-inspect.json), with the page's HTML and HAR. */
   inspect?: { file: string; dom?: string; har: string };
   /** Compared with the project's approved pictures. */
@@ -77,6 +155,13 @@ export interface PageResult {
    */
   moving?: { desktop?: Box[]; phone?: Box[] };
   error?: string;
+  /** Round 12 (Lucky 4): clicks from the start page, and how much the page counts (0.3 to 1). */
+  depth?: number;
+  importance?: number;
+  /** Round 12 (Lucky 5): the page asks search engines not to index it (meta robots or X-Robots-Tag). */
+  noindex?: boolean;
+  /** Round 12 (Lucky 2): another view of a page already tested (the same path, other parameters). */
+  variantOf?: string;
 }
 
 /** A page's picture compared with its approved picture. */
@@ -169,7 +254,8 @@ export interface ScanOptions {
   /** Stops the test (closes the browser) when the run is cancelled or the server stops. */
   signal?: AbortSignal;
   /** Called with the signed-in session's Cookie header at the end, for the outside tools. */
-  onSession?: (cookie: string) => void;
+  /** The signed-in session (proven in this run): the cookie header, and the browser state (cookies and local storage) for tools that open a browser. */
+  onSession?: (cookie: string, state?: unknown) => void;
   /** How many pages are tested at the same time (1 to 16). Defaults to PARALLEL_PAGES, or 4. */
   parallel?: number;
   /** Where the live view of the test goes (screens and what each agent is doing). */
@@ -267,7 +353,13 @@ export interface AgentStat {
 }
 
 export interface ScanResult {
+  /** Round 10: the version of the tool's checks this test ran with (corrections.ts). */
+  checksVersion?: number;
   startUrl: string;
+  /** Round 12 (Lucky 1, 3): what this test covered; the trend compares only tests with the same key. */
+  scope?: { kind: import("./scope.js").Scope; label: string; key: string };
+  /** Round 12 (Lucky 5): the site's purpose, which sets how search advice and page weight are judged. */
+  purpose?: { kind: import("./scope.js").SitePurpose; label: string; chosen: boolean };
   startedAt: string;
   finishedAt: string;
   pages: PageResult[];
@@ -280,6 +372,8 @@ export interface ScanResult {
   notTested?: Partial<Record<Category, string>>;
   /** Checks that could not run. When set, the run is incomplete and the report says so first. */
   incomplete?: string[];
+  /** The overall score before a verified Critical bug capped it, and which bugs did. */
+  cap?: { score: number; by: string[] };
   /** What each specialist agent did. */
   agentStats?: AgentStat[];
   /** What was tested, for engines without pages ("Scanned 1,203 files"). */
@@ -292,8 +386,20 @@ export interface ScanResult {
   complete?: boolean;
   /** What each outside tool (Lighthouse, ZAP...) did in this run. */
   tools?: ToolStat[];
+  /** Not confirmed bugs: what a person should check by hand, with the steps (Lucky, December 2026). */
+  manual?: ManualCheck[];
   /** The user journeys followed in this run. */
   journeys?: JourneyResult[];
+  /**
+   * The sign-in of this test, checked in this test (Round 7). ok false: the test went on signed
+   * out, with a red banner, no signed-in screens, and the signed-in checks "Could not test".
+   */
+  signIn?: { ok: boolean; user: string; at: string; proof?: string; error?: string };
+  /**
+   * Round 7: domain-level bugs (DNS, email records, lookalike domains, demo hosts) another site of the
+   * same domain already reported: listed once, not repeated in this site's bugs and score.
+   */
+  domainShared?: { domain: string; host: string; at: string; runId: string; count: number; titles: string[] };
   /** Every cookie the site set during the test (never their values). */
   cookies?: CookieInfo[];
   /** Signed-in app: the screens found (links and menus). */
@@ -606,6 +712,8 @@ export interface Run {
   finishedAt?: string;
   progress: string[];
   result?: ScanResult;
+  /** Round 7: the bug list a human tester wrote for the same site, to compare with the tool's. */
+  humanList?: import("./human-compare.js").HumanList;
   ai?: AiSummary;
   aiError?: string;
   error?: string;
@@ -796,6 +904,8 @@ export interface Project {
   lastRunId?: string;
   lastRunAt?: string;
   lastScore?: number;
+  /** The last sign-in (Round 7): from the last test, or the "Test login" button. Shown on the project page. */
+  lastSignIn?: { ok: boolean; at: string; user?: string; proof?: string; error?: string; runId?: string };
   /** Last issue number used. */
   issueSeq: number;
   /** Outside tools turned on for this project's tests. Unset: every safe tool installed on the server. */
@@ -812,6 +922,11 @@ export interface Project {
   appJourneys?: AppJourney[];
   /** The mock server's secret address part, when the mock is on. */
   mockToken?: string;
+  /**
+   * Round 10 (Lucky: "a known-bug test site with an answer key ... track found, missed and false
+   * alarms per release"): the answer key pasted once for this project, used on every test.
+   */
+  answerKey?: import("./human-compare.js").HumanList;
   /** The real-visitor speed snippet's id, when it is on. */
   rumToken?: string;
   /** SEO audit input. */
@@ -822,6 +937,25 @@ export interface Project {
   control?: RunControl;
   /** Manual checklist: cases turned off, and the team's own cases. */
   manual?: ManualSettings;
+  /** Round 9: the test plan the owner can edit (purpose, users, journeys, risks, requirements). */
+  testPlan?: TestPlan;
+}
+
+/**
+ * Round 9 (Lucky: "a visible test plan that the owner can edit"): what the product is for, who uses
+ * it, the main journeys and the risks, plus requirements. Each list is one item per line. Every
+ * test uses it: journeys and risks become the exploratory agent's goals, requirements become tasks.
+ */
+export interface TestPlan {
+  purpose: string;
+  users: string;
+  journeys: string;
+  risks: string;
+  requirements: string;
+  updatedAt?: string;
+  by?: string;
+  /** Drafted by the tool from the last test; the owner has not saved it yet. */
+  draft?: boolean;
 }
 
 /** A fix Claude wrote and opened as a pull request on the project's repository. */
@@ -867,7 +1001,8 @@ export interface JourneyWatchRun {
   error?: string;
 }
 
-export type IssueStatus = "open" | "in_progress" | "fixed" | "verified" | "reopened" | "wont_fix";
+/** false_alarm: a person checked it and it is not a real bug; it stays out of reports and never reopens. */
+export type IssueStatus = "open" | "in_progress" | "fixed" | "verified" | "reopened" | "wont_fix" | "false_alarm";
 
 export interface IssueEvent {
   at: string;
@@ -908,6 +1043,21 @@ export interface Issue {
   backRuns?: number;
   /** Closed because it is the same problem as this issue key (only a count in its title differed). */
   mergedInto?: string;
+  /**
+   * Why a person marked it as a false alarm (round 6): the rule@template keys and pages it was marked
+   * on, and their reason. The rules keep it hidden when the wording of the check changes.
+   */
+  falseAlarm?: {
+    rules: string[];
+    pages: string[];
+    reason: string;
+    at: string;
+    by: string;
+    bugId?: string;
+    runId?: string;
+    /** Round 9: "intended-public" when the owner marked an open host as public on purpose (a demo gallery). */
+    kind?: "intended-public";
+  };
 }
 
 export type Role = "owner" | "member";

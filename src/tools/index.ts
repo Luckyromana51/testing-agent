@@ -1,11 +1,18 @@
+import { applyPurpose, variantKey } from "../scope.js";
+import { classifyReason } from "../outcomes.js";
+import { onlyDemoFiles, onlyInfraCookies } from "../infra-noise.js";
+import { aiTesterTool } from "./ai-tester.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { CONNECTION_TOOLS } from "../connections/tools.js";
 import path from "node:path";
-import { checkProof, hasPermission, permitFor, PERMISSION_KINDS, type Permission } from "../permission.js";
+import { checkProof, hasPermission, permitFor, PERMISSION_KINDS, provenDomains, type Permission } from "../permission.js";
 import { moduleOn, MODULES } from "../modules.js";
 import { finding } from "../runner/finding.js";
 import { scoreFindings } from "../runner/score.js";
-import type { AgentStat, AppJourney, Category, Finding, Login, ProductType, ProjectTarget, ScanResult } from "../types.js";
+import { gateSevere, splitManual } from "../manual-checks.js";
+import type { ConnectionKind } from "../connections/types.js";
+import { onByDefault } from "./defaults.js";
+import type { AgentStat, AppJourney, Category, Finding, Login, ProductType, ProjectTarget, RoleLogin, ScanResult } from "../types.js";
 import { redact } from "../vault.js";
 import { byoTool } from "./byo.js";
 import { gitleaksTool } from "./gitleaks.js";
@@ -70,7 +77,8 @@ export type { ToolChoice, ToolInfo, ToolStat } from "./types.js";
 
 /** Every outside tool the platform can run, in the order of their tabs. Add new tools here. */
 export const TOOLS: Tool[] = [
-  // Websites and web apps
+  // Websites and web apps. The AI tester first: it tests what the product does, like a person.
+  aiTesterTool,
   lighthouseTool,
   vnuTool,
   zapTool,
@@ -276,12 +284,56 @@ export function cleanChoices(product: ProductType, input: unknown, permissions?:
  * The tools a test runs when the tester did not choose: every safe tool for the product that is
  * installed. DEFAULT_TOOLS=none in .env turns this off (the tool tabs still work).
  */
-export async function defaultChoices(product: ProductType): Promise<ToolChoice[]> {
+export async function defaultChoices(product: ProductType, connections: ConnectionKind[] = []): Promise<ToolChoice[]> {
   if (process.env.DEFAULT_TOOLS === "none") return [];
   const status = await toolStatus();
   return toolsFor(product)
-    .filter((t) => t.safety === "safe" && !t.needsMac && !t.needsDevice && !t.needsConnection && status[t.id] === null && !t.manual && !(t.options ?? []).some((o) => o.required))
+    .filter((t) => onByDefault(t, product, { ready: status[t.id] === null, connections }))
     .map((t) => ({ id: t.id }));
+}
+
+/**
+ * Round 11 (Lucky C-B2: "once the owner approves, they run on their own"): the load and attack tools
+ * a permission unlocks, added to a test someone started by hand. Never in a scheduled test (the queue
+ * leaves those out), never one that needs a file, a device, a connection or a manual start, and the
+ * proof file and limits are still checked before each one runs.
+ */
+export function unlockedTools(product: ProductType, permissions: Permission[] | undefined, chosen: ToolChoice[], now = Date.now()): ToolChoice[] {
+  return TOOLS.filter(
+    (t) =>
+      t.safety === "permission" &&
+      t.products.includes(product) &&
+      !t.manual &&
+      !t.needsMac &&
+      !t.needsDevice &&
+      !t.needsConnection &&
+      !(t.options ?? []).some((o) => o.required) &&
+      Boolean(hasPermission(permissions, t.permission ?? "attack", now)) &&
+      !chosen.some((c) => c.id === t.id),
+  ).map((t) => ({ id: t.id }));
+}
+
+/**
+ * The tools a test really runs (Lucky, December 2026): only those for the project's type; a check
+ * that reads a client system only when the project has that connection, and then by itself, even
+ * when the saved list does not name it (its connection's "checks" switch turns it off).
+ */
+export function fitChoices(product: ProductType, choices: ToolChoice[], connections: { kind: ConnectionKind; checks: boolean }[]): { choices: ToolChoice[]; dropped: string[] } {
+  const kinds = connections.map((c) => c.kind);
+  const dropped: string[] = [];
+  const out: ToolChoice[] = [];
+  for (const c of choices) {
+    const t = toolById(c.id);
+    if (!t) continue;
+    if (!t.products.includes(product) || (t.needsConnection && !kinds.includes(t.needsConnection))) dropped.push(t.name);
+    else out.push(c);
+  }
+  for (const c of connections.filter((x) => x.checks)) {
+    for (const t of TOOLS.filter((x) => x.needsConnection === c.kind && onByDefault(x, product, { ready: true, connections: [c.kind] }))) {
+      if (!out.some((x) => x.id === t.id)) out.push({ id: t.id });
+    }
+  }
+  return { choices: out, dropped };
 }
 
 export interface ToolRunInput {
@@ -290,6 +342,12 @@ export interface ToolRunInput {
   choices: ToolChoice[];
   /** Cookie header of the signed-in session, when the test signed in. */
   cookie?: string;
+  /** Round 7: the signed-in browser state (cookies and local storage), proven in this run. */
+  storageState?: unknown;
+  /** Round 7: the project's other accounts (roles), for tools that check what each role can open. */
+  roles?: RoleLogin[];
+  /** Round 7: the test mailbox (Mailpit) address, for tools that read the emails a site sends. */
+  mailUrl?: string;
   /** The project's saved login, for tools that use it (API keys for Schemathesis, a Git token for history). */
   login?: Login;
   /** Secrets to hide from every tool's findings and reports. */
@@ -308,6 +366,8 @@ export interface ToolRunInput {
   modules?: Record<string, boolean>;
   /** Mobile apps: the project's journeys for the test phone. */
   appJourneys?: AppJourney[];
+  /** Round 9: the project's test plan. */
+  testPlan?: import("../types.js").TestPlan;
   /** The project's client connections, decrypted for this run only (connection tools use them). */
   connections?: import("../connections/types.js").ResolvedConnection[];
   dataDir?: string;
@@ -416,9 +476,12 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
     input.product === "api" && !input.target.url && apiBase && /^https?:\/\//.test(apiBase) ? { ...input.target, url: apiBase } : input.target;
   const startUrl = startOf(result, input.product, target);
   const urls = result.pages.map((p) => p.url).filter((u) => /^https?:/.test(u));
+  const apiUrls = [...new Set(result.pages.flatMap((p) => p.apiCalls ?? []))].filter((u) => /^https?:/.test(u));
   const own = result.findings;
   const added: Finding[] = [];
   const byKey = new Map<string, Finding>();
+  // Second opinions waiting for a finding with the same key from a later tool (key -> tool names).
+  const seconds = new Map<string, string[]>();
   const stats: AgentStat[] = [];
   const tools: ToolStat[] = [];
   const secrets = input.secrets.filter((s) => s.length >= 6);
@@ -443,13 +506,15 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
     else {
       const options = Object.fromEntries((tool.options ?? []).map((o) => [o.id, choice.options?.[o.id] ?? o.default]));
       const notes: string[] = [];
-      let place = { startUrl, urls };
+      let place = { startUrl, urls, apiUrls };
       let permit: Awaited<ReturnType<typeof permitForTool>> | undefined;
       if (tool.safety === "permission") {
         permit = await permitForTool(tool, startUrl, urls, input);
         if (typeof permit === "string") untested = permit;
         else {
-          place = { startUrl: permit.startUrl, urls: permit.urls };
+          // The API calls go only to hosts the permission covers, like the pages.
+          const hosts = permit.ctx.hosts;
+          place = { startUrl: permit.startUrl, urls: permit.urls, apiUrls: apiUrls.filter((u) => hosts.includes(new URL(u).host.toLowerCase())) };
           stat.permit = permit.stat;
           // A permission narrowed since the tool was chosen: run within it, and say so.
           for (const [id, max, unit] of [[tool.limits?.users, permit.ctx.maxUsers, "users"], [tool.limits?.minutes, permit.ctx.maxMinutes, "minutes"]] as const) {
@@ -469,15 +534,21 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
             target,
             startUrl: place.startUrl,
             urls: place.urls,
+            ...(place.apiUrls.length ? { apiUrls: place.apiUrls } : {}),
             ...(input.cookie && tool.signedIn === "uses-login" ? { cookie: input.cookie } : {}),
+            ...(input.storageState && tool.signedIn === "uses-login" ? { storageState: input.storageState } : {}),
             ...(input.login && tool.signedIn === "uses-login" ? { login: input.login } : {}),
+            ...(input.roles?.length && tool.signedIn === "uses-login" ? { roles: input.roles } : {}),
+            ...(input.mailUrl ? { mailUrl: input.mailUrl } : {}),
             ...(sourceDir ? { sourceDir } : {}),
             ...(specFile ? { specFile } : {}),
             ...(permit && typeof permit !== "string" ? { permit: permit.ctx } : {}),
+            ownedDomains: provenDomains(input.permissions),
             uploadsDir: input.uploadsDir,
             ...(input.modules ? { modules: input.modules } : {}),
             ...(result.app ? { app: result.app } : {}),
             ...(input.appJourneys ? { appJourneys: input.appJourneys } : {}),
+            ...(input.testPlan ? { testPlan: input.testPlan } : {}),
             ...(tool.needsConnection && input.connections ? { connections: input.connections, dataDir: input.dataDir } : {}),
             options,
             outDir: input.artifactsDir,
@@ -495,7 +566,9 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
           if (out && notes.length) out = { ...out, summary: [...notes, ...(out.summary ?? [])] };
         } catch (err) {
           if (signal.aborted) throw signal.reason;
-          untested = (err as Error).message.split("\n")[0].slice(0, 400);
+          // Round 10 (Lucky: "If it crashes, show 'Could not test' with the reason").
+          const msg = (err as Error).message.split("\n")[0].slice(0, 400);
+          untested = /^(Not applicable|Could not test|Not run|Turn on)\b/i.test(msg) || classifyReason(msg) !== "could-not-test" ? msg : `Could not test: ${msg}`;
         }
       }
     }
@@ -505,12 +578,25 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
       for (const r of out.reports ?? []) await scrub(path.join(input.artifactsDir, r.file), secrets).catch(() => {});
       let merged = 0;
       for (const f of out.findings) {
+        // Round 8: cookie findings about Cloudflare's own cookies (__cf_bm...) are not the site's.
+        if (onlyInfraCookies(f) || onlyDemoFiles(f, startUrl)) {
+          merged++;
+          continue;
+        }
+        if (f.confirmOnly) {
+          // Only ever a second opinion: folded into the same problem from another tool, or kept
+          // until a later tool reports it. Never a finding of its own.
+          if (!(f.key && fold({ ...f, sameAs: undefined }, own, byKey, tool.name)) && f.key) seconds.set(f.key, [...(seconds.get(f.key) ?? []), tool.name]);
+          merged++;
+          continue;
+        }
         if (fold(f, own, byKey, tool.name)) {
           merged++;
           continue;
         }
-        const { sameAs: _s, sameScope: _sc, sameText: _t, key, ...rest } = f;
+        const { sameAs: _s, sameScope: _sc, sameText: _t, key, confirmOnly: _c, ...rest } = f;
         const made = finding({ ...rest, agent: `tool.${tool.id}` });
+        for (const name of (key && seconds.get(key)) || []) made.detail += ` Also found by ${name}.`;
         added.push(made);
         if (key) byKey.set(key, made);
       }
@@ -523,6 +609,8 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
         ...(out.tested ? { tested: out.tested } : {}),
         ...(out.checked ? { checked: out.checked } : {}),
         ...(out.table ? { table: out.table } : {}),
+        ...(out.types?.length ? { types: out.types } : {}),
+        ...(out.tasks?.length ? { tasks: out.tasks } : {}),
       });
       log(`${tool.name}: ${stat.findings} findings${merged ? `, ${merged} already found by the platform's checks` : ""}`);
     } else {
@@ -548,15 +636,25 @@ export async function runTools(result: ScanResult, input: ToolRunInput): Promise
   const ownCategories = input.choices.map((c) => toolById(c.id)).filter((t): t is Tool => Boolean(t?.ownCategory)).map((t) => t.category);
   const categories = [...new Set([...Object.keys(result.scores), ...Object.keys(result.notTested ?? {}), ...ownCategories])] as Category[];
   const findings = [...own, ...added.filter((f) => categories.includes(f.category))];
+  // Round 12 (Lucky 5): the tools' search advice (Lighthouse SEO...) follows the site's purpose too.
+  if (result.purpose) applyPurpose(findings, result.purpose.kind, new Set(result.pages.filter((p) => p.noindex).map((p) => variantKey(p.url))));
+  // Round 6: the AI tester's High and Critical need a second, different method too; what it could not
+  // do or confirm goes to "Needs manual check" with the scan's own items.
+  gateSevere(findings, (f) => f.agent === "tool.ai-tester");
+  const manual = [...(result.manual ?? []), ...splitManual(findings)];
   const agentStats = [...(result.agentStats ?? []), ...stats];
-  const { notTested, incomplete, ...score } = scoreFindings(findings, result.pages.length, categories, agentStats);
-  const { notTested: _n, incomplete: _i, ...rest } = result;
+  const { notTested, incomplete, ...score } = scoreFindings(findings, result.pages.length, categories, agentStats, { pages: result.pages, purpose: result.purpose?.kind });
+  const { notTested: _n, incomplete: _i, cap: _c, manual: _m, ...rest } = result;
   return {
     ...rest,
     findings,
+    ...(manual.length ? { manual } : {}),
     ...score,
     ...(notTested ? { notTested } : {}),
-    ...(incomplete ? { incomplete } : {}),
+    // Round 7: a failed sign-in keeps the score partial, whatever the tools did.
+    ...(incomplete || (result.signIn && !result.signIn.ok)
+      ? { incomplete: [...(result.signIn && !result.signIn.ok ? [`Sign-in failed: signed-in checks not run. ${result.signIn.error ?? ""}`.trim()] : []), ...(incomplete ?? [])] }
+      : {}),
     agentStats,
     tools,
     finishedAt: new Date().toISOString(),

@@ -1,4 +1,5 @@
 import type { Cookie } from "playwright";
+import { isInfraCookie } from "../../infra-noise.js";
 import type { Finding } from "../../types.js";
 import { finding } from "../finding.js";
 
@@ -93,6 +94,7 @@ export function cookieFindings(url: string, cookies: Cookie[]): Finding[] {
   for (const c of cookies) {
     const domain = c.domain.replace(/^\./, "");
     if (!host.endsWith(domain)) continue; // only first-party cookies
+    if (isInfraCookie(c.name)) continue; // Cloudflare's own cookies: the site cannot change them
     const problems: string[] = [];
     if (url.startsWith("https://") && !c.secure) problems.push("Secure");
     if (!c.httpOnly && /sess|auth|token|sid|jwt/i.test(c.name)) problems.push("HttpOnly");

@@ -423,6 +423,24 @@ Everything that was deferred in wave 3 for want of a paid account is now built s
 
 - **Still deferred (noted in the handbook and gap doc)**: component/Storybook visual tests (needs a running Storybook; visual-compare covers it), test management & traceability (covered by manual checklists + master-control gate), and richer Allure-style history / a single combined risk score (the trends view and master-control gate already cover these). Native Wear/TV apps and MQTT/BLE IoT still need the matching emulators/broker; the web/panel side is covered above.
 
+## AI tester: tests like a human (December 2026)
+
+The scanner checks pages; the **AI tester** (tool tab "AI tester", on by default for websites, shops and web apps) checks what the product *does*, the way a human tester would:
+
+1. **Explore** – opens the site like a new visitor, works out what it is for and what each page is (home, tool, login, pricing, checkout…), and finds what can be tried (upload forms, sign-in, contact, newsletter, search, sort, pages, add to cart, cookie banner, chat, pop-ups).
+2. **Plan** – writes test cases: GLV's built-in flows for what it found, plus the AI's own cases for this particular site, plus any goals you type ("Try to break the sign-up form").
+3. **Act** – does them in a real browser: uploads real test files (made in-house, with known colours and order), clicks, downloads. A screenshot after every step, the console errors, failed calls, a network log (HAR) and the accessibility tree are kept.
+4. **Verify** – opens what came back: is it really a PDF (not an error page), how many pages, are they in the order uploaded, is any page blank, is it smaller (compressors). Every failure is run again (up to 3 times) before it is reported, with a confidence level.
+5. **Report** – each case passed or failed with steps, expected vs actual, screenshot and the output file ("Tested like a human" tab, and a full HTML report).
+
+**Safe mode** (default): never places an order, pays, deletes or unsubscribes; uploads test files to converters; checks forms but does not send enquiries unless "Send forms" is chosen (test site or your own site only). Polite speed, one page at a time.
+
+**Form tests** (round 10): the tester reads each form's fields first (required dropdowns, an email with a Verify step, terms box), fills every required field with valid test data (hidden honeypot boxes stay empty), changes only the field under test and passes a test only when the message belongs to that field. It adds boundary tests for number and date fields and one valid-value test (a real-looking address must not be refused). A form that needs an email code before Send is "Could not test (email verification needed)", never a pass. Tasks run in risk order: forms first, then sign-in, cart and consent.
+
+**Brain**: Claude with `ANTHROPIC_API_KEY` in `.env` (sees screenshots too); else a local Ollama model on GLV's server (`OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_VISION_MODEL`); else GLV's rules (the built-in flows still run; the exploratory goals and AI page review are skipped and the report says so). PDF page pictures need Poppler, which is in the Docker image.
+
+The same release adds 15 website checks a human tester does (analytics events after consent, embeds, video that plays, social links, www/trailing-slash redirects, the error page, date/number/email field formats, CSRF tokens on public forms, risky HTTP methods, secrets in JavaScript, password rules, HTTP/2 and CDN, outside services that failed, domain expiry, dark mode), and the report now opens with **In short** and **Fix these 5 first** (P1–P4) above the score.
+
 ## Client connections (SSH, Hostinger, MCP)
 
 Everything runs on GLV's own servers. A project's **Connections** tab is how they reach the client's own system. The owner adds a connection and presses **Test the connection**; from then on every test of the project (scheduled ones too) adds that connection's read-only checks to the report.
@@ -670,7 +688,78 @@ npm test          # unit tests + full tests of the demo site, demo API, demo cod
 npm run typecheck
 npm run demo-site # start the demo site on :4100 to try the dashboard
 npx tsx test/fixtures/demo-api.ts  # demo API on :4200 (spec at /openapi.json)
+npm run benchmark # the known-bug test site: found / missed / false alarms, with history
 ```
+
+### Known-bug test site (benchmark)
+
+`src/benchmark/site.ts` is a small site with bugs planted on purpose (a covered "I agree" box on a
+phone, overlapping text, a cut-off label, no alt text, low contrast, a broken link, a JavaScript
+error, unnamed form fields, hidden spam links, a slow main picture, a fake countdown) and trap pages
+that must raise no bug (an article quoting "hacked by", hidden dropdown links, a real countdown, a
+"…" cut on purpose, a strict CSP, a honeypot field, text under a fixed bar). `test/known-bugs.test.ts`
+runs it on every push (GitHub checks): every planted bug must be found and no trap may fire.
+`npm run benchmark` (inside Docker: `docker compose exec testing-agent node dist/benchmark/cli.js`)
+prints the scorecard and what changed since the last run, and keeps the history in
+`data/benchmark-history.jsonl`.
+
+Round 9 added the false alarms seen on a real site as traps (a phone number inside a CSS file's
+version, "undefined" inside a heading, a "Privacy questions and grievances" section, a menu with a
+dropdown, a two-step booking wizard, a form whose Send waits for an email code), two planted bugs
+(prices that say "₹NaN", a call blocked by the page's own CSP `connect-src`), and checks that run
+the CRM suite on a good test copy (nothing may fail, nothing may be left behind) and on a copy with
+planted CRM bugs. Each run also compares the tool with a human tester's list of the same site
+(GLV's own hand test, or yours):
+
+```bash
+npm run benchmark -- --repeat 3                # 3 runs on fresh copies: lists the flaky checks
+npm run benchmark -- --human list.txt --tester "Asha"   # compare with this release's hand test
+```
+
+With `--repeat`, a planted bug counts as found only when every run found it, a false alarm counts
+when any run raised it, and anything that changed between runs is listed as flaky.
+
+Round 10 added a page whose tracking calls are blocked by its own CSP only after the cookie banner
+is accepted (the clean-console check must find it), and the checks version (`src/corrections.ts`):
+a bug that disappears because a check was corrected is listed as "Removed (false alarm)", never as
+"Fixed".
+
+### Your own known-bug site (answer key)
+
+On any test's **Bugs** tab, the box **Compare with an answer key or a human tester** takes the
+answer key of your own known-bug site: one bug per line with its page, and a line that starts with
+`Not a bug:` for each case the tool must not report (a honeypot field, a long notice with a summary).
+The key is kept with the project, so every later test of it is scored too: found, missed, false
+alarms (a match on a `Not a bug:` line) and finds that are not on the key, with a table of the last
+10 tests so a release that gets worse shows up.
+
+```text
+Contact form accepts a wrong email /contact
+Budget dropdown has no error message /services/software
+Not a bug: hidden honeypot field /contact
+```
+
+### Practice sites (public demo apps with known bugs)
+
+`docs/practice-keys/` holds answer keys for four public demo apps, written from each app's own
+documented bugs: the-internet (Sauce Labs), Sauce Demo (`problem_user`), OWASP Juice Shop (a normal
+test, no attacks; the attack key is `juice-shop-active.txt` and needs the attack agent with ZAP on
+the server) and W3C's Before and After Demonstration (a machine part a scanner should find, and a
+person part that belongs in the manual checklist). Run each app locally, test it, then score the
+test:
+
+```bash
+GLV_API=http://localhost:4000 node scripts/practice-score.mjs <runId> docs/practice-keys/the-internet.txt
+```
+
+It prints found, missed, false alarms and the finds that are not on the key (set `GLV_COOKIE` when
+sign-in is on).
+
+### Release summary: traceability and sign-off
+
+The release summary lists each requirement from the test plan with the task made from it and that
+task's result (requirement → test → result), gives every risk a confidence level, and ends with an
+acceptance sign-off checklist ticked from the results; the last line is the owner's signature.
 
 ## Not built yet (next steps from the plan)
 

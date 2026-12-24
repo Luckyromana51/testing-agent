@@ -15,9 +15,10 @@ import { FixRepoCard, GrowthTab } from "./WebExtras.tsx";
 
 const PUBLIC_TYPES = ["website", "ecommerce", "webapp", "saas"];
 import { TrendsCard } from "./Trends.tsx";
+import { TestPlanTab } from "./TestPlan.tsx";
 import { WatchCard } from "./Watch.tsx";
 import { ToolTabs, toolChoices, toolDraft, type ToolDraft } from "./ToolTabs.tsx";
-import { Empty, Icon, MAX_PAGES, OpenCounts, ScoreChip, Trend } from "../ui.tsx";
+import { Empty, Icon, MAX_PAGES, OpenCounts, ScoreChip, TabBar, Trend } from "../ui.tsx";
 import { setView, useSimple } from "../view.ts";
 
 const SCHEDULE_LABEL: Record<Schedule, string> = { off: "Manual", daily: "Daily re-test", weekly: "Weekly re-test" };
@@ -93,7 +94,7 @@ function ProjectCard({ p, productName }: { p: ProjectSummary; productName: strin
   );
 }
 
-type ProjectTab = "overview" | "app" | "api" | "growth" | "fixes" | "trends" | "watch" | "journeys" | "appjourneys" | "tests" | "permission" | "connections";
+type ProjectTab = "overview" | "plan" | "app" | "api" | "growth" | "fixes" | "trends" | "watch" | "journeys" | "appjourneys" | "tests" | "permission" | "connections";
 
 /** "#/project/<id>?tab=permission" opens that tab (links from badges and the hack agent). */
 const tabFromHash = (): ProjectTab | undefined => {
@@ -107,6 +108,7 @@ const SIMPLE_HIDDEN: ProjectTab[] = ["growth", "fixes", "watch", "trends", "test
 export function ProjectView({ id, meta, user }: { id: string; meta: Meta; user: User }) {
   const { data, error, reload } = usePoll(() => api.project(id), [id], 3000, (d) => d.project.busy);
   const [actionError, setActionError] = useState("");
+  const [scope, setScope] = useState<"" | "page" | "links" | "path">("");
   const [saved, setSaved] = useState(false);
   const [allRuns, setAllRuns] = useState(false);
   const simple = useSimple();
@@ -147,6 +149,7 @@ export function ProjectView({ id, meta, user }: { id: string; meta: Meta; user: 
   const isApp = ["webapp", "saas", "crm"].includes(p.type);
   const tabs: [ProjectTab, string, string?][] = [
     ["overview", "Overview"],
+    ...(p.type !== "code" ? ([["plan", "Test plan", p.testPlan ? "saved" : undefined]] as [ProjectTab, string, string?][]) : []),
     ...(isApp ? ([["app", "Signed-in app", p.roles?.length ? `${p.roles.length + 1} accounts` : undefined]] as [ProjectTab, string, string?][]) : []),
     ...(p.type === "api" ? ([["api", "API setup", p.apiScenarios?.length ? `${p.apiScenarios.length} scenario${p.apiScenarios.length === 1 ? "" : "s"}` : undefined]] as [ProjectTab, string, string?][]) : []),
     ...(isWeb ? ([["growth", PUBLIC_TYPES.includes(p.type) ? "Visitors and SEO" : "Real visitors", p.rumSnippet ? "on" : undefined]] as [ProjectTab, string, string?][]) : []),
@@ -202,12 +205,19 @@ export function ProjectView({ id, meta, user }: { id: string; meta: Meta; user: 
             ● Watch live
           </a>
         )}
+        {/* Round 12 (Lucky 1): what this test covers; the score, caps and release decision follow it. */}
+        <select className="scope-pick" value={scope} onChange={(e) => setScope(e.target.value as typeof scope)} title="What this test covers" aria-label="What to test" disabled={p.busy}>
+          <option value="">{p.control?.scope && p.control.scope !== "site" ? "As set in master control" : "The whole site"}</option>
+          <option value="page">This page only</option>
+          <option value="links">This page and its direct links</option>
+          <option value="path">Everything under this path</option>
+        </select>
         <button
           className="btn primary"
           disabled={p.busy}
           onClick={async () => {
             try {
-              const run = await api.retest(p.id);
+              const run = scope ? await api.startControlled(p.id, { ...(p.control ?? {}), scope }) : await api.retest(p.id);
               go(`#/run/${run.id}`);
             } catch (err) {
               setActionError((err as Error).message);
@@ -293,7 +303,7 @@ export function ProjectView({ id, meta, user }: { id: string; meta: Meta; user: 
         </div>
       </div>
 
-      <div className="tabs sticky-tabs project-tabs">
+      <TabBar barClassName="sticky-tabs" className="project-tabs">
         {tabs.map(([t, label, count]) => (
           <button key={t} className={current === t ? "active" : ""} onClick={() => setTab(t)}>
             {label}
@@ -305,9 +315,11 @@ export function ProjectView({ id, meta, user }: { id: string; meta: Meta; user: 
             More…
           </button>
         )}
-      </div>
+      </TabBar>
 
       {current === "trends" && <TrendsCard points={trends} flaky={flaky} />}
+
+      {current === "plan" && <TestPlanTab project={p} />}
 
       {current === "app" && isApp && <AppSetup project={p} onChanged={reload} meta={meta} />}
 
@@ -347,7 +359,7 @@ export function ProjectView({ id, meta, user }: { id: string; meta: Meta; user: 
 
       {current === "overview" && (
       <>
-      {loginKind(p.type) && <ProjectLogin projectId={p.id} kind={loginKind(p.type)!} saved={p.login} onSaved={reload} />}
+      {loginKind(p.type) && <ProjectLogin projectId={p.id} kind={loginKind(p.type)!} saved={p.login} onSaved={reload} lastSignIn={p.lastSignIn} />}
 
       <h2 className="section-title">Test runs</h2>
       <div className="card table-card">
@@ -357,7 +369,7 @@ export function ProjectView({ id, meta, user }: { id: string; meta: Meta; user: 
               <th>When</th>
               <th>Started by</th>
               <th>Score</th>
-              <th>Pages</th>
+              <th>Pages tested</th>
               <th>Compared with the test before</th>
             </tr>
           </thead>
@@ -369,7 +381,23 @@ export function ProjectView({ id, meta, user }: { id: string; meta: Meta; user: 
                 <td>
                   <ScoreChip score={r.overallScore} status={r.status} />
                 </td>
-                <td>{r.pageCount ?? (r.status === "failed" ? "Failed" : r.status === "cancelled" ? "Cancelled" : r.lastProgress)}</td>
+                <td onClick={(e) => r.pagesTested?.length && e.stopPropagation()}>
+                  {r.pagesTested?.length ? (
+                    <details className="pages-tested">
+                      <summary>
+                        {r.pageCount}
+                        {r.signIn && !r.signIn.ok && <span className="signin-bad small"> · sign-in failed</span>}
+                      </summary>
+                      <ul className="small">
+                        {r.pagesTested.map((u) => (
+                          <li key={u} className="mono">{u.replace(/^https?:\/\//, "")}</li>
+                        ))}
+                      </ul>
+                    </details>
+                  ) : (
+                    (r.pageCount ?? (r.status === "failed" ? "Failed" : r.status === "cancelled" ? "Cancelled" : r.lastProgress))
+                  )}
+                </td>
                 <td>
                   {r.diff ? (
                     <span className="diff">
@@ -479,9 +507,19 @@ function ProjectTools({
   const [busy, setBusy] = useState(false);
   const before = JSON.stringify(toolChoices(meta, toolDraft(meta, project.type, project.tools)));
   const changed = JSON.stringify(toolChoices(meta, draft)) !== before;
+  const defaults = toolDraft(meta, project.type);
+  const isDefault = JSON.stringify(toolChoices(meta, draft)) === JSON.stringify(toolChoices(meta, defaults));
   return (
     <div className="card form">
       <ToolTabs meta={meta} type={project.type} agents={agents} draft={draft} onChange={setDraft} permissions={project.permissions ?? []} projectId={project.id} />
+      {!isDefault && (
+        <p className="muted small">
+          This project keeps the tools that were saved for it.{" "}
+          <button type="button" className="btn ghost small" onClick={() => setDraft(defaults)}>
+            Use the default tools for this kind of project
+          </button>
+        </p>
+      )}
       {changed && (
         <div className="form-actions">
           <button

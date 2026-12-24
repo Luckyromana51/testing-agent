@@ -106,7 +106,7 @@ export function compareSafari(view: SafariView, base: BaseView): ToolFinding[] {
   const mac = view.device === "mac";
   const category = mac ? "functional" : "mobile";
   // On a Mac, real Safari confirms what the cross-browser lab saw in WebKit on the same page.
-  const same = (rule: string) => (mac ? { sameAs: [rule], sameScope: "page" as const, sameText: "Safari's engine (WebKit)" } : {});
+  const same = (rule: string) => (mac ? { sameAs: [rule], sameScope: "page" as const, sameText: "Safari's engine (WebKit" } : {});
   const where = `${view.width} px wide`;
   if (view.error) {
     if (!base.error)

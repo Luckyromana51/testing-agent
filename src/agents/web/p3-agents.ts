@@ -50,10 +50,12 @@ export const carbonAgent: PageAgent = {
         category: "performance",
         rule: "carbon:heavy-page",
         severity: "low",
-        title: `This page emits about ${grams.toFixed(2)}g CO2 per view`,
-        detail: `The page downloads about ${(bytes / 1_000_000).toFixed(1)}MB, roughly ${grams.toFixed(2)}g CO2 per visit (Sustainable Web Design model). Lighter pages are cheaper, faster and greener: compress and lazy-load images, serve modern formats (AVIF/WebP), remove unused JavaScript, and cache at a CDN.`,
+        // Round 12 (Lucky 9): no number in the title, so every heavy page joins one bug; the grams are
+        // in the evidence, and the card shows their range and the list of pages.
+        title: "Heavy page: high carbon footprint per view",
+        detail: `The page downloads about ${(bytes / 1_000_000).toFixed(1)} MB, roughly ${grams.toFixed(2)} g CO2 per visit (Sustainable Web Design model). Lighter pages are cheaper, faster and greener: compress and lazy-load images, serve modern formats (AVIF/WebP), remove unused JavaScript, and cache at a CDN.`,
         pageUrl: ctx.url,
-        evidence: `Transfer weight: ${(bytes / 1_000_000).toFixed(2)}MB`,
+        evidence: `About ${grams.toFixed(2)} g CO2 per view (transfer weight ${(bytes / 1_000_000).toFixed(2)} MB)`,
       }),
     ];
   },
@@ -93,7 +95,7 @@ export const imageVideoSeoAgent: PageAgent = {
   async run(ctx: PageContext): Promise<Finding[]> {
     const facts = await ctx.page
       .evaluate((): MediaSeoFacts => {
-        const hasVideo = document.querySelector("video, iframe[src*='youtube'], iframe[src*='vimeo']") !== null;
+        const hasVideo = document.querySelector("video[src], video source, iframe[src*='youtube'], iframe[src*='vimeo']") !== null;
         let hasVideoSchema = false;
         for (const s of Array.from(document.querySelectorAll('script[type="application/ld+json"]'))) {
           if (/"@type"\s*:\s*"?VideoObject/.test(s.textContent ?? "")) hasVideoSchema = true;
@@ -131,7 +133,11 @@ export const mediaA11yAgent: PageAgent = {
   async run(ctx: PageContext): Promise<Finding[]> {
     const facts = await ctx.page
       .evaluate(() => {
-        const videos = Array.from(document.querySelectorAll("video"));
+        // A <video> with no file (a camera preview, a stream set by script) is not a video to caption.
+        // Round 12 again (demo gallery: 12 scroll-driven clips on /talvora-talent, a muted film loop on
+        // /brew-house): a muted video with no controls has no sound a visitor can turn on, and one hidden
+        // from screen readers is decoration. Neither has speech to caption (WCAG 1.2.2 is for sound).
+        const videos = Array.from(document.querySelectorAll("video")).filter((v) => (v.currentSrc || v.getAttribute("src") || v.querySelector("source")) && !((v.muted && !v.controls) || v.closest('[aria-hidden="true"]')));
         const videosNoCaptions = videos.filter((v) => !v.querySelector('track[kind="captions"],track[kind="subtitles"]')).length;
         const audios = Array.from(document.querySelectorAll("audio"));
         const bodyText = (document.body.textContent ?? "").toLowerCase();

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { InspectData, InspectRequest } from "../../../src/runner/inspect.ts";
 import type { PageResult, Run, VisualResult } from "../../../src/types.ts";
 import { api } from "../api.ts";
+import { TabBar } from "../ui.tsx";
 
 /**
  * The inspect screen for one tested page, laid out like the browser's developer tools and
@@ -83,13 +84,13 @@ export function Inspect({ run, index, onClose, onRunChange }: { run: Run; index:
             Close
           </button>
         </div>
-        <div className="tabs inspect-tabs">
+        <TabBar barClassName="inspect-bar" className="inspect-tabs">
           {tabs.map(([t, label]) => (
             <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>
               {label}
             </button>
           ))}
-        </div>
+        </TabBar>
         <div className="inspect-body">
           {error && <div className="error">{error}</div>}
           {!page.inspect && !hasVisual && <p className="muted">This test did not record the inspect screen. Turn on the Inspect screen module in the owner panel.</p>}

@@ -1,5 +1,6 @@
 import { finding } from "../../runner/finding.js";
 import { PUBLIC_WEB_PRODUCTS, WEB_PRODUCTS } from "../../products.js";
+import { toManual } from "../../manual-checks.js";
 import type { Finding } from "../../types.js";
 import type { PageAgent, SiteAgent, SiteContext } from "../types.js";
 
@@ -76,6 +77,8 @@ const READ = `(function () {
   for (var k = 0; k < all.length && timers.length < 5; k++) {
     var el = all[k];
     if (el.children.length > 4) continue;
+    // A time to pick (a meeting slot in a list, a time field) is not a countdown (round 6).
+    if (/^(OPTION|SELECT|INPUT|TEXTAREA|TIME|LABEL)$/.test(el.tagName) || (el.closest && el.closest("select, datalist, [role=listbox], [role=option]"))) continue;
     var tx = (el.innerText || "").trim();
     if (/^(\\d{1,2}\\s*[:h]\\s*)?\\d{1,2}\\s*[:m]\\s*\\d{2}\\s*s?$/.test(tx) || /^\\d{1,2}\\s*(hrs?|hours?)\\s*\\d{1,2}\\s*(min|mins|minutes?)\\s*\\d{1,2}\\s*(sec|secs|seconds?)$/i.test(tx)) timers.push(tx);
   }
@@ -180,36 +183,100 @@ export function timerSeconds(text: string): number | null {
   return m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : null;
 }
 
+/** The timers that counted down between two readings of the same page, in seconds left (the later reading). Pure, for tests. */
+export function ticking(a: string[], b: string[]): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < a.length; i++) {
+    const p = timerSeconds(a[i]);
+    const q = timerSeconds(b[i] ?? "");
+    if (p !== null && q !== null && q < p && p - q <= 5) out.push(q);
+  }
+  return out;
+}
+
+/**
+ * What a countdown is for, from the words around it: an offer or sale (false urgency when it restarts),
+ * a hold, session or code timer (restarts by design), or unknown.
+ */
+export function timerKind(around: string): "offer" | "hold" | "unknown" {
+  const HOLD = /\b(hold|held|holding|reserv\w*|session|seats?|booking|ticket|otp|one[- ]time|resend|verif\w*|expires?|payment|checkout|admin|dashboard|panel|quiz|exam|test ends|game)\b/i;
+  const SEATS = /\b[A-Z]{1,2}\d{1,2}(?:,\s*[A-Z]{1,2}\d{1,2})+\b/;
+  const OFFER = /\b(offer|sale|deals?|discount|% ?off|\d+ ?% |save|hurry|limited|last chance|ends? in|ending|price|buy|coupon|flash)\b|₹/i;
+  if (HOLD.test(around) || SEATS.test(around)) return "hold";
+  return OFFER.test(around) ? "offer" : "unknown";
+}
+
 async function fakeTimerFindings({ browser, site }: SiteContext): Promise<Finding[]> {
   const out: Finding[] = [];
   // Only pages where the dark-pattern check saw a countdown.
   for (const url of [...new Set(site.timerPages ?? [])].slice(0, 3)) {
     site.signal?.throwIfAborted();
+    const SCAN = `(function () {
+          var out = [];
+          var all = document.querySelectorAll("body *");
+          for (var k = 0; k < all.length && out.length < 5; k++) {
+            if (all[k].children.length > 4) continue;
+            if (/^(OPTION|SELECT|INPUT|TEXTAREA|TIME|LABEL)$/.test(all[k].tagName) || all[k].closest("select, datalist, [role=listbox], [role=option]")) continue;
+            var tx = (all[k].innerText || "").trim();
+            if (/^(\\d{1,2}\\s*[:h]\\s*)?\\d{1,2}\\s*[:m]\\s*\\d{2}\\s*s?$/.test(tx)) out.push(tx);
+          }
+          return out;
+        })()`;
+    // Round 6: only a timer that is counting down on the page is a countdown. A time that stands
+    // still (a meeting slot, opening hours, "10:00") is not, and is the same on every visit by nature.
+    // Round 12 (real demo run: a cinema admin's "RH-6871 · E8, E9 4:58" seat hold was a High "fake
+    // countdown"): the words around the timer say what it is for. A hold, session or code timer starts
+    // again with each new booking or sign-in by design.
+    const around = (n: number) => `(function (n) {
+          var all = document.querySelectorAll("body *"), seen = 0;
+          for (var k = 0; k < all.length && seen < 5; k++) {
+            if (all[k].children.length > 4) continue;
+            if (/^(OPTION|SELECT|INPUT|TEXTAREA|TIME|LABEL)$/.test(all[k].tagName) || all[k].closest("select, datalist, [role=listbox], [role=option]")) continue;
+            var tx = (all[k].innerText || "").trim();
+            if (!/^(\\d{1,2}\\s*[:h]\\s*)?\\d{1,2}\\s*[:m]\\s*\\d{2}\\s*s?$/.test(tx)) continue;
+            if (seen++ !== n) continue;
+            var c = all[k];
+            for (var i = 0; i < 2 && c.parentElement && c.parentElement !== document.body; i++) c = c.parentElement;
+            return (c.innerText || "").replace(/\\s+/g, " ").slice(0, 400) + " | " + document.title;
+          }
+          return "";
+        })(${n})`;
+    let words = "";
     const read = async () => {
       const page = await browser.newPage();
       try {
         await page.goto(url, { waitUntil: "load", timeout: 30_000 });
         await page.waitForTimeout(1500);
-        return (await page.evaluate(`(function () {
-          var out = [];
-          var all = document.querySelectorAll("body *");
-          for (var k = 0; k < all.length && out.length < 5; k++) {
-            if (all[k].children.length > 4) continue;
-            var tx = (all[k].innerText || "").trim();
-            if (/^(\\d{1,2}\\s*[:h]\\s*)?\\d{1,2}\\s*[:m]\\s*\\d{2}\\s*s?$/.test(tx)) out.push(tx);
-          }
-          return out;
-        })()`)) as string[];
+        const a = (await page.evaluate(SCAN)) as string[];
+        await page.waitForTimeout(1300);
+        const b = (await page.evaluate(SCAN)) as string[];
+        const n = a.findIndex((x, i) => ticking([x], [b[i] ?? ""]).length > 0);
+        if (!words && n >= 0) words = String(await page.evaluate(around(n)).catch(() => ""));
+        return ticking(a, b);
       } finally {
         await page.close().catch(() => {});
       }
     };
-    const first = (await read()).map(timerSeconds).filter((n): n is number => n !== null);
+    const first = await read();
     await new Promise((ok) => setTimeout(ok, 4000));
-    const second = (await read()).map(timerSeconds).filter((n): n is number => n !== null);
+    const second = await read();
     if (!first.length || !second.length) continue;
     // A real deadline keeps counting down; a fake one starts again near where it began.
     if (second[0] >= first[0] - 1) {
+      const kind = timerKind(words);
+      if (kind !== "offer") {
+        const f = finding({
+          category: "functional",
+          rule: "dark:fake-timer",
+          severity: "medium",
+          title: "A countdown starts again on every visit",
+          detail: `The timer showed ${first[0]} seconds left, and after a reload four seconds later it showed ${second[0]}. ${kind === "hold" ? "The words around it look like a hold, session or code timer (a seat or cart hold, a payment session, a one-time code), which starts again with each new booking or sign-in by design." : "Nothing around it names an offer or a sale, so the tool cannot tell whether it is false urgency or a hold or session timer."}`,
+          pageUrl: url,
+          evidence: `First visit: ${first[0]}s left\nReload 4s later: ${second[0]}s left\nAround the timer: ${words.slice(0, 200)}`,
+        });
+        out.push(toManual(f, "review", `${kind === "hold" ? "It looks like a hold or session timer, which may restart by design" : "No offer or sale is named next to it"}: a person should check whether it pushes visitors to buy with a deadline that is not real.`, [`Open ${url} and read what the countdown is for`, "Reload the page a few seconds later: a hold, session or code timer may start again; an offer's deadline must not", "If it is an offer or a sale, report it as false urgency (India's dark-pattern guidelines, CCPA 2023, no. 1)"]));
+        continue;
+      }
       out.push(
         finding({
           category: "functional",

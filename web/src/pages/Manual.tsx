@@ -10,7 +10,7 @@ import {
   type RoundCounts,
 } from "../api.ts";
 import { go, timeAgo, usePoll } from "../lib.ts";
-import { Icon } from "../ui.tsx";
+import { Icon, TabBar } from "../ui.tsx";
 
 /*
  * Manual tests: checklists a person works through by hand.
@@ -187,14 +187,14 @@ export function ManualProject({ id }: { id: string }) {
         </div>
       </form>
 
-      <div className="tabs sticky-tabs">
+      <TabBar barClassName="sticky-tabs">
         <button className={tab === "rounds" ? "active" : ""} onClick={() => setTab("rounds")}>
           Rounds <span className="tab-count">{data.rounds.length}</span>
         </button>
         <button className={tab === "cases" ? "active" : ""} onClick={() => setTab("cases")}>
           Cases <span className="tab-count">{on}/{data.cases.length}</span>
         </button>
-      </div>
+      </TabBar>
 
       {tab === "rounds" &&
         (data.rounds.length === 0 ? (

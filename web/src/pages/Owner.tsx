@@ -3,7 +3,7 @@ import type { Category, User } from "../../../src/types.ts";
 import { api, type DeviceView, type HelperView, type Meta } from "../api.ts";
 import type { FarmPhone } from "../../../src/mobile/farm.ts";
 import { CATEGORY_LABEL, go, plural, timeAgo, usePoll } from "../lib.ts";
-import { CrawlNote, MAX_PAGES, OpenCounts, PasswordInput, Toggle } from "../ui.tsx";
+import { CrawlNote, MAX_PAGES, OpenCounts, PasswordInput, TabBar, Toggle } from "../ui.tsx";
 
 type Tab = "overview" | "agents" | "modules" | "team" | "macs" | "devices" | "settings";
 const TABS: [Tab, string][] = [
@@ -46,13 +46,13 @@ export function Owner({
           <h1>Control the testing system</h1>
         </div>
       </div>
-      <div className="tabs">
+      <TabBar>
         {TABS.map(([t, label]) => (
           <button key={t} className={current === t ? "active" : ""} onClick={() => go(`#/owner/${t}`)}>
             {label}
           </button>
         ))}
-      </div>
+      </TabBar>
       {current === "overview" && <OverviewTab />}
       {current === "agents" && <AgentsTab meta={meta} reloadMeta={reloadMeta} />}
       {current === "modules" && <ModulesTab meta={meta} reloadMeta={reloadMeta} />}

@@ -6,7 +6,25 @@ import { promises as dns } from "node:dns";
  * www.example.co.in), and a small DNS client for the record types Node cannot ask for (DS).
  */
 
-/** Two-part public suffixes common for GLV's clients (India, UK, Australia...). */
+import { parse as parseDomain } from "tldts";
+
+/**
+ * Round 11 (Lucky, P0: "On a site hosted on a shared platform, the tool treated the platform's
+ * domain as the site's own ... about 225 false Critical 'can be taken over' bugs"): the registrable
+ * domain comes from the full Public Suffix List, including its private section (github.io,
+ * vercel.app, myshopify.com...), plus the hosting platforms below that the list does not name yet.
+ * On a platform, the site is the exact name the client was given; every other name there belongs
+ * to someone else.
+ */
+export const EXTRA_PLATFORMS = new Set([
+  "hostingersite.com", "hostinger.site", "hstgr.io", "000webhostapp.com", "wpengine.com", "wpenginepowered.com", "godaddysites.com", "glitch.me",
+  "squarespace.com", "weebly.com", "weeblysite.com", "wordpress.com", "tumblr.com", "railway.app", "business.site", "ghost.io", "kinsta.cloud",
+  "cargo.site", "webnode.page", "jimdosite.com", "jimdofree.com", "odoo.com", "bigcartel.com", "zohosites.com", "zohosites.in", "strikingly.com",
+  "mystrikingly.com", "netlify.com", "herokudns.com", "hs-sites.com", "hubspotpagebuilder.com", "site123.me", "yolasite.com", "tilda.ws",
+  "softr.app", "bubbleapps.io", "glide.page", "typedream.app", "webadorsite.com", "mozello.com", "sitey.me", "ucraft.site", "wixsite.com",
+]);
+
+/** Two-part public suffixes, used only when the Public Suffix List cannot read a name. */
 const TWO_PART = new Set(
   [
     "co.in", "net.in", "org.in", "firm.in", "gen.in", "ind.in", "ac.in", "edu.in", "res.in", "gov.in", "nic.in", "mil.in",
@@ -16,9 +34,39 @@ const TWO_PART = new Set(
   ],
 );
 
+const cleanHost = (host: string) => host.toLowerCase().replace(/\.$/, "").replace(/:\d+$/, "");
+const isIp = (h: string) => /^\d+\.\d+\.\d+\.\d+$/.test(h) || h.includes(":");
+
+/** The shared hosting platform a host is on ("github.io", "hostingersite.com"), or undefined for a name the client owns. */
+export function platformOf(host: string): string | undefined {
+  const h = cleanHost(host);
+  if (isIp(h) || !h.includes(".")) return undefined;
+  const parts = h.split(".");
+  for (let i = 1; i < parts.length - 1; i++) {
+    const tail = parts.slice(i).join(".");
+    if (EXTRA_PLATFORMS.has(tail)) return tail;
+  }
+  if (/^blogspot\./.test(parts.slice(-2).join(".")) || /\.blogspot\.[a-z.]+$/.test(h)) return h.slice(h.indexOf("blogspot."));
+  const p = parseDomain(h, { allowPrivateDomains: true });
+  return p.isPrivate && p.publicSuffix && p.publicSuffix !== h ? p.publicSuffix : undefined;
+}
+
+/** The "Not applicable" reason a domain-wide check gives on a shared platform. */
+export function platformNote(host: string, platform: string, what: string): string {
+  return `Not applicable: ${host} is on a shared platform (${platform}), so ${what} belong to the platform, not to this site. Only the address entered is tested; other names on ${platform} belong to other people and are never looked up.`;
+}
+
 export function registrableDomain(host: string): string {
-  const h = host.toLowerCase().replace(/\.$/, "").replace(/:\d+$/, "");
-  if (/^\d+\.\d+\.\d+\.\d+$/.test(h) || h.includes(":") || !h.includes(".")) return h;
+  const h = cleanHost(host);
+  if (isIp(h) || !h.includes(".")) return h;
+  const platform = platformOf(h);
+  if (platform) {
+    // The client's own name on the platform: "shop.example.myshopify.com" -> "example.myshopify.com".
+    const own = h.slice(0, h.length - platform.length - 1).split(".");
+    return own.length ? `${own[own.length - 1]}.${platform}` : h;
+  }
+  const d = parseDomain(h, { allowPrivateDomains: false }).domain;
+  if (d) return d;
   const parts = h.split(".");
   const last2 = parts.slice(-2).join(".");
   return TWO_PART.has(last2) && parts.length >= 3 ? parts.slice(-3).join(".") : last2;

@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { promises as dns } from "node:dns";
+import { registrableDomain } from "./agents/web/domain.js";
 import { validateTarget } from "./runner/urls.js";
 
 /**
@@ -335,4 +336,18 @@ export function writeConsent(
     return { allowed: false, why: `${permit} Or, for a staging or test copy, tick "This is a test copy" on the project's Signed-in app tab.` };
   }
   return { allowed: true, why: `The client allowed checks that change data in writing: ${permit.permission.grantedBy} (${permit.permission.reference}), until ${permit.permission.until.slice(0, 10)}.` };
+}
+
+/**
+ * Round 11 (Lucky, P0: "Add domain ownership verification before any attack-surface scan"): the
+ * domains the client has shown they control, by the proof file or DNS record on one of the
+ * domain's names, under a permission (or the owner unlock) that is not withdrawn or over.
+ */
+export function provenDomains(permissions: Permission[] | undefined, now = Date.now()): string[] {
+  const out = new Set<string>();
+  for (const p of permissions ?? []) {
+    if (p.revokedAt || Date.parse(p.until) < now) continue;
+    for (const h of Object.keys(p.proofs ?? {})) out.add(registrableDomain(h.replace(/:\d+$/, "")));
+  }
+  return [...out];
 }

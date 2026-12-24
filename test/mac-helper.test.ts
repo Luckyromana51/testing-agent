@@ -66,7 +66,7 @@ describe("what the Mac saw, turned into findings", () => {
     assert.deepEqual(compareSafari(view({}), base), [], "the same as Chromium: nothing to report");
     const mac = compareSafari(view({ overflow: 80, counts: { links: 2, images: 4 }, broken: ["https://shop.example/hero.avif"] }), base);
     assert.deepEqual(mac.map((f) => f.rule), ["safari:sideways", "safari:missing-parts", "safari:images-fail"]);
-    assert.ok(mac.every((f) => f.category === "functional" && f.sameScope === "page" && f.sameText === "Safari's engine (WebKit)"));
+    assert.ok(mac.every((f) => f.category === "functional" && f.sameScope === "page" && f.sameText === "Safari's engine (WebKit"));
     assert.deepEqual(mac[1].sameAs, ["browser:missing-parts"]);
     assert.match(mac[1].evidence!, /links: 2 in Safari, 10 in Chromium/);
     const phone = compareSafari(view({ device: "iphone", name: "Safari on iPhone 16 (iOS 18.1)", overflow: 120, width: 393 }), base);
@@ -471,7 +471,7 @@ describe("a stand-in Mac running the helper end to end", () => {
   });
 
   it("Safari: real Safari on Mac and iPhone next to Chromium, with screenshots, folded into the lab's WebKit finding", { timeout: 120_000 }, async () => {
-    const lab: Finding = { id: "w", category: "functional", rule: "browser:missing-parts", severity: "medium", title: "Parts of the page are missing in Safari's engine (WebKit)", detail: "Fewer links.", pageUrl: siteUrl, agent: "web.browsers" };
+    const lab: Finding = { id: "w", category: "functional", rule: "browser:missing-parts", severity: "medium", title: "Parts of the page are missing in Safari's engine (WebKit test build, not real Safari)", detail: "Fewer links.", pageUrl: siteUrl, agent: "web.browsers" };
     const r = await tools("website", { id: "mac-safari", options: { devices: "mac-iphone", pages: "1" } }, result([lab], [siteUrl], { functional: 100, mobile: 100, accessibility: 100 }), { url: siteUrl });
     const t = r.tools![0];
     assert.equal(t.status, "done", `${t.untested}\n${output}`);

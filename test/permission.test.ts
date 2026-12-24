@@ -105,10 +105,12 @@ describe("the client's permission", () => {
   });
 
   it("lets a load or attack tool be chosen only within a permission", () => {
+    // cleanChoices checks against the real clock, so these permissions run from yesterday for 30 days.
+    const today = { from: new Date(Date.now() - DAY).toISOString(), until: new Date(Date.now() + 30 * DAY).toISOString() };
     assert.throws(() => cleanChoices("website", ["k6"]), /Create the project first/);
     assert.throws(() => cleanChoices("website", ["k6"], []), /owner adds it on the project page/);
-    assert.throws(() => cleanChoices("website", ["glv-probes"], [active({ kinds: ["load"] })]), /attack tests/);
-    const p = active({ maxUsers: 50, maxMinutes: 10 });
+    assert.throws(() => cleanChoices("website", ["glv-probes"], [active({ kinds: ["load"], ...today })]), /attack tests/);
+    const p = active({ maxUsers: 50, maxMinutes: 10, ...today });
     assert.deepEqual(cleanChoices("website", [{ id: "k6", options: { users: "50", minutes: "10" } }], [p]), [{ id: "k6", options: { users: "50", minutes: "10" } }]);
     assert.throws(() => cleanChoices("website", [{ id: "k6", options: { users: "100" } }], [p]), /at most 50 users/);
     assert.throws(() => cleanChoices("website", [{ id: "k6", options: { minutes: "15" } }], [p]), /at most 10 minutes/);
@@ -118,8 +120,8 @@ describe("the client's permission", () => {
     assert.deepEqual(cleanChoices("website", [{ id: "jmeter", options: { plan: "11111111-2222-3333-4444-555555555555.jmx" } }], [p]), [
       { id: "jmeter", options: { plan: "11111111-2222-3333-4444-555555555555.jmx" } },
     ]);
-    assert.ok(hasPermission([p], "attack", NOW));
-    assert.equal(hasPermission([{ ...p, revokedAt: "x" }], "attack", NOW), undefined);
+    assert.ok(hasPermission([p], "attack", Date.now()));
+    assert.equal(hasPermission([{ ...p, revokedAt: "x" }], "attack", Date.now()), undefined);
   });
 });
 

@@ -7,10 +7,28 @@ import { getText } from "./geo.js";
 /* ============================================================================================== */
 /* Local SEO: name/address/phone the same everywhere, LocalBusiness schema, map, Google Business.  */
 
-/** Phone numbers and a postal-code-ish address hint found in the page text. Pure, for tests. */
+/** A phone number's last 10 digits, so "+91 90414 42356" and "090414 42356" are the same number. */
+export const phoneKey = (p: string) => p.replace(/\D/g, "").slice(-10);
+
+/**
+ * Phone numbers and a postal-code-ish address hint. Pure, for tests.
+ * Round 9 (Lucky: "+919041442356 vs 19071333190", the second was part of "/assets/style.css?v=13d1e19071333190"):
+ * numbers are read only from the text a visitor sees, tel: links and structured data (JSON-LD
+ * "telephone"), never from addresses, file names or other attributes. tel: links come first: they
+ * are the number the site means.
+ */
 export function extractNap(html: string): { phones: string[]; hasAddress: boolean } {
-  const text = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, " ");
-  const phones = [...new Set((text.match(/(?:\+?\d[\d ().-]{7,}\d)/g) ?? []).map((p) => p.replace(/[^\d+]/g, "")).filter((p) => p.replace(/\D/g, "").length >= 8 && p.replace(/\D/g, "").length <= 13))];
+  const tel = [...html.matchAll(/href\s*=\s*["']tel:([^"']+)["']/gi)].map((m) => decodeURIComponent(m[1]));
+  const ld = [...html.matchAll(/"telephone"\s*:\s*"([^"]+)"/gi)].map((m) => m[1]);
+  // Visible text only: no scripts, styles, comments or tags (so no attribute values), and no web addresses.
+  const text = html
+    .replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<!--[\s\S]*?-->/gi, " ")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;|&#160;/g, " ")
+    .replace(/\b(?:https?:\/\/|www\.)\S+/gi, " ");
+  // A number stands alone: not glued to letters or to a longer code ("13d1e19071333190", "v=123...").
+  const seen = (text.match(/(?<![\w=\/.#-])\+?\d[\d ().-]{7,}\d(?![\w])/g) ?? []).filter((p) => !/^\d{4}[-.]\d{2}[-.]\d{2}/.test(p));
+  const phones = [...new Set([...tel, ...ld, ...seen].map((p) => p.replace(/[^\d+]/g, "")).filter((p) => p.replace(/\D/g, "").length >= 8 && p.replace(/\D/g, "").length <= 13))];
   const hasAddress = /\b(street|road|lane|avenue|marg|nagar|sector|floor|suite|p\.?o\.?\s*box)\b/i.test(text) || /\b\d{6}\b/.test(text) || /\b\d{5}(?:-\d{4})?\b/.test(text);
   return { phones, hasAddress };
 }
@@ -39,10 +57,32 @@ async function localSeoFindings({ browser, origin, pages, log }: SiteContext): P
     log("Local SEO: no page could be read");
     return out;
   }
-  if (!hasLocalBusiness) add("seo:no-localbusiness-schema", "medium", "No LocalBusiness schema", "A business with a physical place should add LocalBusiness JSON-LD (name, address, phone, opening hours, geo) so Google and maps show it correctly and it can appear in the local pack.", naps[0].url);
-  const phoneSets = naps.filter((n) => n.phones.length).map((n) => n.phones[0]);
-  const distinct = new Set(phoneSets);
-  if (distinct.size > 1) add("seo:nap-phone-mismatch", "low", "The phone number differs between pages", "Keep the name, address and phone (NAP) identical on every page and matching your Google Business Profile; mismatches confuse local ranking and customers.", naps[0].url, [...distinct].slice(0, 6).join("\n"));
+  // Not a business with a physical place (no address, map, business profile or LocalBusiness data): not applicable.
+  if (!anyAddress && !hasMap && !hasGbp && !hasLocalBusiness) {
+    log("Local SEO: not applicable (no physical address on the site)");
+    return out;
+  }
+  // Round 10 (Lucky: "'No LocalBusiness schema' should be Low, and only for sites with a physical
+  // address"): a map or a business-profile link alone is not an address.
+  if (!hasLocalBusiness && anyAddress) add("seo:no-localbusiness-schema", "low", "No LocalBusiness schema", "A business with a physical place should add LocalBusiness JSON-LD (name, address, phone, opening hours, geo) so Google and maps show it correctly and it can appear in the local pack.", naps[0].url);
+  // The main number of each page (its tel: link, else the first number in its text), compared by
+  // its last 10 digits. Pages that share any number with the others are consistent.
+  const withPhone = naps.filter((n) => n.phones.length);
+  const main = new Map<string, { phone: string; url: string }>();
+  for (const n of withPhone) {
+    const k = phoneKey(n.phones[0]);
+    if (!main.has(k)) main.set(k, { phone: n.phones[0], url: n.url });
+  }
+  const shared = (k: string) => withPhone.every((n) => n.phones.some((p) => phoneKey(p) === k));
+  if (main.size > 1 && ![...main.keys()].some(shared))
+    add(
+      "seo:nap-phone-mismatch",
+      "low",
+      "The phone number differs between pages",
+      "Show the same phone number (and name and address) on every page, matching your Google Business Profile. Different numbers confuse local ranking and customers.",
+      naps[0].url,
+      [...main.values()].slice(0, 6).map((m) => `${m.phone} on ${m.url}`).join("\n"),
+    );
   if (!anyAddress && !hasLocalBusiness) add("seo:no-address", "low", "No address found on the site", "If this is a local business, show the full address in the footer (as text, not only an image) and in LocalBusiness schema.", naps[0].url);
   if (!hasMap && (hasLocalBusiness || anyAddress)) add("seo:no-map", "info", "No map embed found", "A map (Google Maps or OpenStreetMap embed) on the contact page helps customers and confirms the location.", naps[0].url);
   if (!hasGbp && (hasLocalBusiness || anyAddress)) add("seo:no-gbp-link", "info", "No link to a Google Business Profile", "Link to your Google Business Profile (g.page or a Maps place link) so visitors can see reviews and directions, and to tie the site to the verified listing.", naps[0].url);

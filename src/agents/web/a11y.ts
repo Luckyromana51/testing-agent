@@ -1,3 +1,4 @@
+import { FIXED_KIND_JS } from "./fixed-kind.js";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { finding } from "../../runner/finding.js";
@@ -23,6 +24,7 @@ interface TabStop {
   obscuredBy: string;
   positive: boolean;
   inModal: boolean;
+  segmented?: boolean;
 }
 
 /** Presses Tab through the page like a keyboard user, and checks every stop. */
@@ -64,16 +66,59 @@ export const keyboardAgent: PageAgent = {
       window.scrollTo(0, 0);
       return els.length;
     })()`)) as number;
+    // Practice run (W3C's BAD demo): two things the page's own code does to keyboard users, read from
+    // the markup. A link that throws its focus away (onfocus="blur()") cannot be used with Tab, and a
+    // drop-down that opens another page as soon as its choice changes moves a keyboard user, who
+    // changes it with the arrow keys, away before they can pick (WCAG 2.4.7, 3.2.2).
+    const marks = (await page
+      .evaluate(`(function () {
+        var out = { blur: [], jump: [] };
+        var name = function (el) { return (el.innerText || el.getAttribute("aria-label") || el.getAttribute("name") || el.tagName.toLowerCase()).replace(/\\s+/g, " ").trim().slice(0, 40); };
+        document.querySelectorAll("[onfocus]").forEach(function (el) { if (/\\bblur\\s*\\(/.test(el.getAttribute("onfocus") || "")) out.blur.push(name(el)); });
+        document.querySelectorAll("select[onchange]").forEach(function (el) { if (/location|href|submit\\s*\\(|window\\.open/i.test(el.getAttribute("onchange") || "")) out.jump.push(name(el)); });
+        return out;
+      })()`)
+      .catch(() => ({ blur: [], jump: [] }))) as { blur: string[]; jump: string[] };
+    if (marks.blur.length)
+      out.push(
+        finding({
+          category: "accessibility",
+          rule: "a11y:focus-blur",
+          severity: "medium",
+          title: `${marks.blur.length} link${marks.blur.length === 1 ? " throws" : "s throw"} the keyboard focus away (onfocus blur)`,
+          detail: 'Their code says onfocus="blur()": the moment Tab reaches them, the focus is taken away, so keyboard users cannot see or use them (WCAG 2.4.7, 2.1.1). Remove the onfocus handler; to hide the focus ring for mouse users only, use :focus-visible in CSS.',
+          pageUrl: url,
+          evidence: list([...new Set(marks.blur)], 6),
+          count: marks.blur.length,
+        }),
+      );
+    if (marks.jump.length)
+      out.push(
+        finding({
+          category: "accessibility",
+          rule: "a11y:select-changes-page",
+          severity: "medium",
+          title: "A drop-down opens another page as soon as its choice changes",
+          detail: "Keyboard users change a drop-down with the arrow keys, one option at a time: the first press already opens another page, so they cannot reach the option they want (WCAG 3.2.2 On Input). Add a Go button, and open the page only when it is pressed.",
+          pageUrl: url,
+          evidence: list([...new Set(marks.jump)], 4),
+          count: marks.jump.length,
+        }),
+      );
     if (!total) return out;
 
     const stops: TabStop[] = [];
     let sameInARow = 0;
     let trapped = "";
+    let cancels = false;
     for (let i = 0; i < 70; i++) {
       await page.keyboard.press("Tab");
       const stop = (await page.evaluate(`(function () {
         var el = document.activeElement;
         if (!el || el === document.body || el === document.documentElement) return null;
+        // Practice-site run (the-internet's star rating and date pickers): inside a shadow root the
+        // document only shows the host element, so Tab moving between its parts looked "stuck".
+        while (el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
         var list = window.__glvFocus || [];
         var key = -1;
         for (var i = 0; i < list.length; i++) if (list[i].el === el) { key = i; break; }
@@ -84,9 +129,12 @@ export const keyboardAgent: PageAgent = {
         if (r.width && r.height && cx >= 0 && cy >= 0 && cx < innerWidth && cy < innerHeight) {
           var top = document.elementFromPoint(cx, cy);
           if (top && top !== el && !el.contains(top) && !top.contains(el)) {
+            // Round 12: only a header or footer bar, a dialog or an overlay hides a focused item. A
+            // full-screen 3D canvas, an app's root box or a side rail is the page itself.
+            var kindOf = ${FIXED_KIND_JS};
             for (var n = top; n && n !== document.body; n = n.parentElement) {
               var pos = getComputedStyle(n).position;
-              if (pos === "fixed" || pos === "sticky") { obscuredBy = window.__glvDescribe(n); break; }
+              if (pos === "fixed" || pos === "sticky") { if (kindOf(n)) obscuredBy = window.__glvDescribe(n); break; }
             }
           }
         }
@@ -97,6 +145,8 @@ export const keyboardAgent: PageAgent = {
           obscuredBy: obscuredBy,
           positive: Number(el.getAttribute("tabindex")) > 0,
           inModal: Boolean(el.closest('[aria-modal="true"], dialog[open]')),
+          // A native date or time box: Tab first moves through its own parts (day, month, year).
+          segmented: el.tagName === "INPUT" && /^(date|time|datetime-local|month|week)$/i.test(el.getAttribute("type") || ""),
         };
       })()`)) as TabStop | null;
       if (!stop) {
@@ -106,8 +156,19 @@ export const keyboardAgent: PageAgent = {
       const last = stops.at(-1);
       if (last && last.key === stop.key && last.desc === stop.desc) {
         sameInARow++;
-        if (sameInARow >= 3) {
+        if (sameInARow >= (stop.segmented ? 8 : 3)) {
           trapped = stop.desc;
+          // A second, different method (round 7): send the Tab key straight to the stuck element.
+          // When the page's own code cancels it, the trap is in the page, not in how this browser
+          // moves focus.
+          cancels = (await page
+            .evaluate(`(function () {
+              var el = document.activeElement;
+              if (!el || el === document.body) return false;
+              var ev = new KeyboardEvent("keydown", { key: "Tab", code: "Tab", keyCode: 9, bubbles: true, cancelable: true });
+              return !el.dispatchEvent(ev);
+            })()`)
+            .catch(() => false)) as boolean;
           break;
         }
         continue;
@@ -132,6 +193,7 @@ export const keyboardAgent: PageAgent = {
             "Pressing Tab stops moving forward, so a keyboard user cannot reach the rest of the page (WCAG 2.1.2, level A). Let Tab and Shift+Tab leave every widget, or tell the user which key does.",
           pageUrl: url,
           evidence: trapped,
+          ...(cancels ? { confirmedBy: "The page's own code cancels the Tab key on that element (checked a second way, by sending the key event straight to it)." } : {}),
         }),
       );
     }
@@ -328,16 +390,29 @@ export const textSpacingAgent: PageAgent = {
   interacts: true,
   async run({ page, url }) {
     const before = new Set((await page.evaluate(CLIPPED_JS)) as string[]);
-    await page.addStyleTag({
-      content:
-        "* { line-height: 1.5 !important; letter-spacing: 0.12em !important; word-spacing: 0.16em !important; } p { margin-bottom: 2em !important; }",
-    });
+    // The spacing goes in through the CSS object model (a constructed style sheet), not a <style>
+    // tag: a strict Content-Security-Policy blocks style tags, which made this check fail and showed
+    // up as a "CSP violation" of our own making on every page.
+    const applied = await page.evaluate(`(function () {
+      var rules = "* { line-height: 1.5 !important; letter-spacing: 0.12em !important; word-spacing: 0.16em !important; } p { margin-bottom: 2em !important; }";
+      try {
+        var sheet = new CSSStyleSheet();
+        sheet.replaceSync(rules);
+        document.adoptedStyleSheets = document.adoptedStyleSheets.concat([sheet]);
+        window.__glvSpacing = sheet;
+        return true;
+      } catch (e) {
+        return false;
+      }
+    })()`);
+    if (!applied) return [];
     await page.waitForTimeout(150);
     const after = (await page.evaluate(CLIPPED_JS)) as string[];
     // Take the spacing away again: the next agents and the screenshot see the page as it was.
     await page.evaluate(`(function () {
-      var tags = document.querySelectorAll("style");
-      for (var i = tags.length - 1; i >= 0; i--) if (tags[i].textContent.indexOf("letter-spacing: 0.12em !important") >= 0) { tags[i].remove(); break; }
+      var s = window.__glvSpacing;
+      if (s) document.adoptedStyleSheets = document.adoptedStyleSheets.filter(function (x) { return x !== s; });
+      delete window.__glvSpacing;
     })()`);
     const lost = [...new Set(after.filter((d) => !before.has(d)))];
     if (!lost.length) return [];
@@ -408,7 +483,8 @@ export const screenReaderAgent: PageAgent = {
         var a = as[j];
         if (!visible(a)) continue;
         var described = a.getAttribute("aria-describedby") || a.getAttribute("title");
-        links.push({ name: nameOf(a).toLowerCase().slice(0, 80), href: a.href.split("#")[0], described: Boolean(described) });
+        // "Read More...", "Learn more »" and "See more →" say no more than "read more" (W3C BAD demo, practice run).
+        links.push({ name: nameOf(a).toLowerCase().replace(/^[\\s«‹<←]+|[\\s.…:!»›>→]+$/g, "").slice(0, 80), href: a.href.split("#")[0], described: Boolean(described) });
       }
       return {
         headings: headings,
@@ -456,7 +532,7 @@ export const screenReaderAgent: PageAgent = {
           category: "accessibility",
           rule: "a11y:vague-link",
           severity: "low",
-          title: `${vague.length} link${vague.length === 1 ? " says" : "s say"} only "${vague[0].name}"`,
+          title: `${vague.length} link${vague.length === 1 ? " says" : "s say"} only ${[...new Set(vague.map((l) => l.name))].slice(0, 2).map((n) => `"${n}"`).join(" or ")}`,
           detail:
             "Screen reader users often list all the links on a page; \"Read more\" five times tells them nothing (WCAG 2.4.4). Name the target, e.g. \"Read more about pricing\", or add the words for screen readers with aria-label.",
           pageUrl: url,
