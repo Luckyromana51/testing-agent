@@ -311,6 +311,14 @@ describe("round 12: scope and counting (Lucky 1 to 5)", () => {
     assert.equal(list.filter((x) => x.category === "seo").every((x) => x.severity === "info"), true);
     assert.equal(list.find((x) => x.rule === "nav:menu-inconsistent")!.severity, "info");
     assert.equal(list.filter((x) => x.rule === "heavy-page").length, 1, "7.2 MB is fine for a showcase, 14 MB is not");
+    // Round 12 again (demo /talvora-talent, 13.1 MB): over a showcase's 10 MB it is Low (Medium past 20 MB), never High.
+    const heavy = list.find((x) => x.rule === "heavy-page")!;
+    assert.equal(heavy.severity, "low");
+    assert.match(heavy.detail, /The limit for this site is 10 MB a page/);
+    const { bugList } = await import("../src/bugs.js");
+    const card = bugList({ id: "r", result: { startUrl: "https://demo.test/", pages: [], findings: [heavy], scores: {}, overallScore: 90 } } as never)[0];
+    assert.match(card.expected, /less than 10 MB/);
+    assert.doesNotMatch(`${card.expected} ${card.fix} ${card.steps.join(" ")}`, /3 MB/);
     assert.equal(list.find((x) => x.rule === "axe:button-name")!.severity, "high", "accessibility is never relaxed");
     // A noindex page on a marketing site: search advice there is information too.
     const m = [f({ category: "seo", severity: "medium", rule: "seo:description-missing", pageUrl: "https://glv.test/thanks" })];

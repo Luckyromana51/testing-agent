@@ -214,6 +214,13 @@ export const WEIGHT_LIMIT: Record<SitePurpose, number> = {
 };
 
 const MB = /(\d+(?:\.\d+)?)\s?MB/;
+/** Why a purpose has its page weight limit, for the card. */
+const PURPOSE_WORDS: Record<SitePurpose, string> = {
+  marketing: "a public marketing site",
+  app: "an app, whose screens load once and then work",
+  internal: "an internal tool on a known network",
+  showcase: "a showcase or demo, where 3D scenes, videos and big pictures are the point",
+};
 
 /**
  * Applies the site's purpose to the findings, in place. Search advice becomes information on a
@@ -239,6 +246,17 @@ export function applyPurpose(findings: Finding[], purpose: SitePurpose, noindexP
       if (mb && mb * 1_000_000 < WEIGHT_LIMIT[purpose]) {
         findings.splice(i, 1);
         changed++;
+      } else if (f.rule !== "carbon:heavy-page") {
+        // Round 12 again (demo /talvora-talent: 13.1 MB was High, with "Should be: less than 3 MB"):
+        // over the purpose's limit, the size is Medium at twice the limit and Low below that, never
+        // High, and the card names the limit that applies.
+        const limit = WEIGHT_LIMIT[purpose] / 1_000_000;
+        const sev = mb && mb > 2 * limit ? "medium" : "low";
+        if (f.severity !== sev && f.severity !== "info") {
+          f.severity = sev;
+          changed++;
+        }
+        if (!/The limit for this site is/.test(f.detail)) f.detail = `${f.detail} (The limit for this site is ${limit} MB a page: ${PURPOSE_WORDS[purpose]}.)`;
       }
     }
   }

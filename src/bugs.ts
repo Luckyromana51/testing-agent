@@ -681,7 +681,9 @@ function partsOf(g: IssueGroup): BugPart[] {
     const ev = plainLines(items[0].evidence, 1)[0]?.slice(0, 160) ?? "";
     const num = NUM_UNIT.exec(items[0].title)?.[0];
     const value = speed?.value ?? (ev && !similar(ev, name) ? ev : num ?? (/\b(does not|doesn't|no|not|missing|only)\b/i.test(name) ? "missing" : "found"));
-    const expected = meta ? meta[2] : undefined;
+    // Round 12 again: a page weight limit that follows the site's purpose is the one the card shows.
+    const ownLimit = /The limit for this site is (\d+(?:\.\d+)?) MB/.exec(items.map((i) => i.detail).join(" "))?.[1];
+    const expected = meta ? (ownLimit && /MB$/.test(meta[2]) ? `under ${ownLimit} MB` : meta[2]) : undefined;
     return { name, value, ...(expected ? { expected } : {}), pages: new Set(items.map((i) => i.pageUrl)).size };
   });
   // The same thing seen at two screen sizes is one line, not two.
@@ -776,14 +778,17 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
   // Round 10 (Lucky: "'Pages load slowly' has a CDN 'Should be'. Show the LCP element and the
   // measured value"): a slow page's "Should be" names the main content element, never another part's rule.
   const slowExpected = g.key === "family:slow-load" || (rep.rule === "perf:lcp" && speed) ? speedText?.expected : undefined;
-  const expected =
+  // Round 12 again: the page weight limit that follows the site's purpose ("The limit for this site is 10 MB").
+  const weightLimit = /^(family:page-weight|heavy-page\b)/.test(g.key) ? /The limit for this site is (\d+(?:\.\d+)?) MB/.exec(g.items.map((i) => i.detail).join(" "))?.[1] : undefined;
+  const ownWeight = (t: string) => (weightLimit ? t.replace(/less than 3 MB/g, `less than ${weightLimit} MB`) : t);
+  const expected = ownWeight(
     slowExpected ??
     (joined ? undefined : rep.expected) ??
     expectedFor(fam && !parts.length ? "" : g.key, rep.rule, rep.title, rep.detail) ??
     (parts.length ? `Each line below passes: ${parts.filter((p) => p.expected).map((p) => `${p.name.replace(/\s*\(.*\)$/, "")} ${p.expected}`).slice(0, 3).join(", ")}.` : undefined) ??
     // Round 11 (Lucky A14: "'The page no longer has this problem' on a bug that is still open"): plain
     // words that say what passing looks like, never that it is already fixed.
-    "When the change in the Fix line is made, this check finds nothing on any page.";
+    "When the change in the Fix line is made, this check finds nothing on any page.");
   const actual =
     rep.actual && !useSpeed && !joined
       ? rep.actual
@@ -820,7 +825,7 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
     g.key === "family:privacy-notice"
       ? `Add a short, plain-language section to the privacy notice for each item that is missing: ${[...new Set(g.items.map((x) => /does not explain (.+?)\.?$/.exec(plainText(x.title))?.[1]).filter(Boolean))].join("; ")}. Keep what is already there.`
       : undefined;
-  const fixText = noticeFix ?? (g.key === "family:slow-load" ? speedText?.fix : undefined) ?? FAMILY_FIX[g.key] ?? (ownFix ? plainText(ownFix) : fix.steps === rep.detail ? split.fix ?? split.about : plainText(fix.steps));
+  const fixText = ownWeight(noticeFix ?? (g.key === "family:slow-load" ? speedText?.fix : undefined) ?? FAMILY_FIX[g.key] ?? (ownFix ? plainText(ownFix) : fix.steps === rep.detail ? split.fix ?? split.about : plainText(fix.steps)));
   return {
     id: bugId(g),
     key: g.key,
