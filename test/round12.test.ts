@@ -893,6 +893,23 @@ describe("round 12 again: what the second demo rerun showed", () => {
     }
   });
 
+  it("a joined bug lists one line per problem, not one per page, and a value that repeats its name gives the number", async () => {
+    const { bugList } = await import("../src/bugs.js");
+    const f = (rule: string, title: string, pageUrl: string, evidence: string, category = "mobile"): Finding => ({ id: pageUrl + rule, category, rule, severity: "low", title, detail: "Small text is hard to read.", pageUrl, evidence }) as Finding;
+    const small = bugList({ id: "r", result: { startUrl: "https://d.test/", pages: [], scores: {}, overallScore: 90, findings: [
+      f("mobile-small-text", "18 blocks of text smaller than 12px on phones", "https://d.test/a", "10.5px: Sector 17, Chandigarh"),
+      f("mobile-small-text", "3 blocks of text smaller than 12px on phones", "https://d.test/b", "11px: Amalfi Coast"),
+      f("a11y2:tiny-font", "Tiny font on the page", "https://d.test/c", "8px: PEOPLE. PURPOSE."),
+    ] } } as never)[0];
+    assert.equal(small.parts?.length, 2, JSON.stringify(small.parts));
+    assert.ok(small.parts!.every((p) => !/^\d/.test(p.name)), JSON.stringify(small.parts));
+    const slow = bugList({ id: "r", result: { startUrl: "https://d.test/", pages: [], scores: {}, overallScore: 90, findings: [
+      f("perf:dom-size", "Page has 4,236 elements (very large)", "https://d.test/a", "Elements on the page: 4,236 (limit used: 3,000)", "performance"),
+      f("perf:no-http2", "The site is served over old HTTP/1.1", "https://d.test/a", "Protocol: http/1.1", "performance"),
+    ] } } as never).find((b) => b.parts)!;
+    assert.equal(slow.parts!.find((p) => p.name === "Elements on the page")?.value, "4,236");
+  });
+
   it("a bug an earlier test reported that this test shows as information is not 'Fixed'", async () => {
     const { compareRuns } = await import("../src/bugs.js");
     const f = (severity: string, detail: string): Finding => ({ id: "x", category: "seo", rule: "seo:no-meta-description", severity, title: "No meta description", detail, pageUrl: "https://d.test/a" }) as Finding;

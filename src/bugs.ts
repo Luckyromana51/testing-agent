@@ -671,7 +671,9 @@ function partsOf(g: IssueGroup): BugPart[] {
   const byPart = new Map<string, Finding[]>();
   for (const f of g.items) {
     const meta = PARTS.find(([re]) => re.test(f.rule));
-    const name = meta ? meta[1] : plainText(f.title).replace(/\s*\([\w.-]+\.[a-z]{2,}\)$/i, "");
+    // Round 12 again (demo /mobile: 14 lines "18 blocks of text smaller than 12px", "3 blocks ...", one
+    // per page): the same problem on several pages is one line, whatever its count on each page.
+    const name = meta ? meta[1] : withoutCount(plainText(f.title).replace(/\s*\([\w.-]+\.[a-z]{2,}\)$/i, ""));
     byPart.set(name, [...(byPart.get(name) ?? []), f]);
   }
   if (byPart.size < 2) return [];
@@ -680,7 +682,10 @@ function partsOf(g: IssueGroup): BugPart[] {
     const speed = meta ? speedOf(items) : null;
     const ev = plainLines(items[0].evidence, 1)[0]?.slice(0, 160) ?? "";
     const num = NUM_UNIT.exec(items[0].title)?.[0];
-    const value = speed?.value ?? (ev && !similar(ev, name) ? ev : num ?? (/\b(does not|doesn't|no|not|missing|only)\b/i.test(name) ? "missing" : "found"));
+    // Round 12 again (demo /mobile: "Elements on the page: found"): evidence that repeats the part's
+    // name ("Elements on the page: 4,214 (limit used: 3,000)") gives the value after its colon.
+    const afterName = ev && similar(ev, name) && ev.includes(": ") ? ev.slice(ev.indexOf(": ") + 2).replace(/\s*\(limit used:[^)]*\)/, "").trim() : "";
+    const value = speed?.value ?? (ev && !similar(ev, name) ? ev : /\d/.test(afterName) ? afterName : num ?? (/\b(does not|doesn't|no|not|missing|only)\b/i.test(name) ? "missing" : "found"));
     // Round 12 again: a page weight limit that follows the site's purpose is the one the card shows.
     const ownLimit = /The limit for this site is (\d+(?:\.\d+)?) MB/.exec(items.map((i) => i.detail).join(" "))?.[1];
     const expected = meta ? (ownLimit && /MB$/.test(meta[2]) ? `under ${ownLimit} MB` : meta[2]) : undefined;
