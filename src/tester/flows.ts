@@ -38,6 +38,10 @@ export function isFieldLine(m: string, form?: FormState): boolean {
   return !fields.length && /please (fill|select|enter|choose|match|include|lengthen)|is required|required field|not a valid|is invalid|must (be|contain|have)|at least \d|too (short|long)/i.test(hit[2]);
 }
 
+/** Round 12 again: a form's own line that only says the send failed ("Could not send, please try again"). */
+export const SEND_FAILED = /could ?n[o']t (be )?(send|sent|submit)|(failed|unable) to (send|submit)|not (be(en)? )?sent|(send|sending|submission) failed|something went wrong|please try again|try again later|network (error|problem)|server error/i;
+/** Words that name what is wrong with a value: such a line is the form's check, not a failed send. */
+const VALUE_WORDS = /\b(e-?mail|phone|number|name|address|field|valid|invalid|required|format|characters?|digits?|too (short|long)|missing|enter|@)\b/i;
 export const NETWORK_NOISE = /failed to fetch|networkerror|network ?error|load failed|network request failed|net::err_|err_blocked_by_client|err_failed|fetch failed|request failed|could not connect to the server|the internet connection appears to be offline/i;
 
 export const SUCCESS = /thank(s| you)|received|we('ll| will) (be in touch|get back|contact)|message (has been |was )?sent|success|submitted|subscribed|confirm(ation)? (email|link)|check your (email|inbox)|added to (your )?(cart|bag|basket)/i;
@@ -1200,7 +1204,10 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       // tried to send its details (a send that failed for want of a connection, or the browser's own
       // "no internet" page). A field's own message is the form's checks, not news about the connection.
       const chromeOffline = /^chrome-error:/.test(d.finalUrl) || /ERR_INTERNET_DISCONNECTED|no internet|you are offline|you're offline/i.test(d.finalText);
-      if (!tool && d.formCase && !(d.tried ?? []).length && !stoppedSend && !chromeOffline) return { status: "blocked", actual: "Could not test: with no connection, pressing Send started no send of the form's details that the test could see, so whether the visitor is told could not be checked. Check by hand: turn off the Wi-Fi, press Send, and see that the page says it did not go." };
+      // Round 12 again (demo /mobile/contact/): the form's own "Could not send, please try again" after
+      // Send with no connection is the visitor being told, even when its failed send was not seen.
+      const failSaid = [...(d.form?.banners ?? []), ...d.messages].find((m) => !isFieldLine(m, d.form) && SEND_FAILED.test(m) && !VALUE_WORDS.test(m));
+      if (!tool && d.formCase && !(d.tried ?? []).length && !stoppedSend && !chromeOffline && !failSaid) return { status: "blocked", actual: "Could not test: with no connection, pressing Send started no send of the form's details that the test could see, so whether the visitor is told could not be checked. Check by hand: turn off the Wi-Fi, press Send, and see that the page says it did not go." };
       const told = [...(d.form?.banners ?? []), ...d.messages].find((m) => !isFieldLine(m, d.form) && (REFUSE.test(m) || /offline|connection|network|internet|try again|unable to (send|connect)|went wrong/i.test(m)));
       if (told) return { status: "passed", actual: tool ? `With no connection, the page said it could not finish: "${told.slice(0, 160)}".` : `The page said it could not be sent: "${told.slice(0, 160)}".` };
       // A tool that works in the browser needs no connection: its file is ready offline too.
@@ -1342,6 +1349,11 @@ export function judge(tc: TestCase, d: RunData): Verdict {
     case "forgot-password":
     case "newsletter": {
       if (failedStep) return { status: "blocked", actual: `Could not fill the form: ${failedStep.error}` };
+      // Round 12 again (demo /mobile/contact/: "a wrong email address" on a form with no email field):
+      // the value under test went nowhere, so there is nothing to judge.
+      const wanted = tc.steps.find((s): s is Extract<Action, { do: "fill-form" }> => s.do === "fill-form")?.set;
+      if (tc.field?.length && wanted && Object.keys(wanted).length && d.filled && !d.filled.changed.length)
+        return { status: "skipped", actual: `Not applicable: the form has no ${tc.field.join(" or ")} field, so the value under test could not be typed anywhere.` };
       // Round 10: the message of the field under test, never another field's (the form read right after Send).
       if (tc.field?.length) {
         const v = tc.accept ? acceptVerdict(tc.field, d) : validationVerdict(tc.field, d);
@@ -1354,7 +1366,12 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       // browser's "Failed to fetch" when the test stopped the send.
       const real = d.form?.found ? [...d.form.fields.filter((f) => f.shown && (f.marked || f.own)).map((f) => `${f.label}: ${messageOf(f)}`), ...d.form.banners].filter((m) => !NETWORK_NOISE.test(m)) : d.messages.filter((m) => !NETWORK_NOISE.test(m));
       const fieldMsgs = real.filter((m) => /^[^:]{1,40}: /.test(m));
-      const refusal = real.find((m) => REFUSE.test(m)) ?? fieldMsgs[0];
+      // Round 12 again (demo /mobile/contact/: "The form refused it: 'Could not send, please try again'"):
+      // after test mode stopped the send, the form's own "could not send" line is about the stopped
+      // request, not the value. Only a line that names what is wrong is a refusal.
+      const sendFailed = (m: string) => SEND_FAILED.test(m) && !VALUE_WORDS.test(m);
+      const refusal = real.find((m) => REFUSE.test(m) && !sendFailed(m)) ?? fieldMsgs.find((m) => !sendFailed(m));
+      const failLine = real.find(sendFailed);
       if (refusal) {
         const banner = real.find((m) => m !== refusal && !fieldMsgs.includes(m) && REFUSE.test(m));
         return { status: "passed", actual: `The form refused it: "${refusal}"${fieldMsgs.length > 1 ? ` (and ${fieldMsgs.slice(1, 3).map((m) => `"${m}"`).join(", ")})` : ""}${banner ? `, with the message "${banner.slice(0, 160)}"` : ""}.` };
@@ -1367,8 +1384,9 @@ export function judge(tc: TestCase, d: RunData): Verdict {
       if (stoppedSend && tc.soft)
         return { status: "blocked", actual: `Needs manual check: the form sent the details (the test stopped the request in the browser: ${sentList[0].replace(/ — .*$/, "")}), and no validation message appeared before sending. The wrong values here are only short (a one-letter name or message) and the form sets no minimum length, so the site may allow them: check by hand whether it should.` };
       if (stoppedSend)
-        return { status: "failed", severity: "low", actual: `No check before sending: the form sent the details with the wrong value in them (the test stopped the request in the browser: ${sentList[0].replace(/ — .*$/, "")}), and no message appeared before sending. The site's server may still refuse it; run on a test copy with "Send forms" on to see its answer.${d.messages.some((m) => NETWORK_NOISE.test(m)) ? ` The page then said "${d.messages.find((m) => NETWORK_NOISE.test(m))}", which is the browser's own message for the stopped request, not the form's.` : ""}` };
+        return { status: "failed", severity: "low", actual: `No check before sending: the form sent the details with the wrong value in them (the test stopped the request in the browser: ${sentList[0].replace(/ — .*$/, "")}), and no message appeared before sending. The site's server may still refuse it; run on a test copy with "Send forms" on to see its answer.${failLine ? ` The page then said "${failLine.slice(0, 120)}", which is its message for the stopped request, not a check of the value.` : d.messages.some((m) => NETWORK_NOISE.test(m)) ? ` The page then said "${d.messages.find((m) => NETWORK_NOISE.test(m))}", which is the browser's own message for the stopped request, not the form's.` : ""}` };
       // Round 10: the form neither refused it nor sent it: nothing to go on (rule 12: never a bug).
+      if (failLine) return { status: "blocked", actual: `Needs manual check: after pressing Send, the page said only "${failLine.slice(0, 120)}", which says the send failed, not what is wrong with the value. Check by hand that the form asks for a correct value.` };
       if (d.form?.found || tc.field?.length) return { status: "blocked", actual: `Needs manual check: after pressing Send, the form showed no message${tc.field?.length && !tc.field.includes("*") ? ` at the field under test (${tc.field.join(", ")})` : ""} and sent nothing the test could see. Check by hand that it asks for a correct value.` };
       return { status: "failed", actual: "Nothing showed what was wrong.", severity: "low" };
     }

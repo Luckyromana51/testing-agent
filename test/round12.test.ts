@@ -609,6 +609,48 @@ describe("round 12: a send that test mode stopped (Lucky 12)", () => {
     }
     assert.ok(cases.some((c) => (c as { soft?: boolean }).soft), cases.map((c) => c.title).join("\n"));
   });
+
+  // Round 12 again (Lucky sent the list a second time; re-run of demo /mobile/contact/): the form has
+  // name, phone, details and a consent box (no email), and says "Could not send, please try again"
+  // when its send fails.
+  const COULD_NOT = "Could not send, please try again";
+  const fill = (set: Record<string, string>) => ({ do: "fill-form", set });
+  it("the form's own 'could not send' after a stopped send is not a refusal of the value", async () => {
+    const { judge } = await import("../src/tester/flows.js");
+    const v = judge(tc({ field: ["phone"], steps: [fill({ phone: "abc" })] }), data({ formCase: true, formStopped: ["POST x.test/enquiry.php — not sent"], messages: [COULD_NOT], filled: { filled: [], unfilled: [], changed: [{ label: "Phone", kind: "phone", said: '"abc"' }] } }));
+    assert.equal(v.status, "failed", v.actual);
+    assert.equal(v.severity, "low");
+    assert.match(v.actual, /^No check before sending.*Could not send, please try again.*not a check of the value/);
+    // No send seen, only the failed-send line: a person checks.
+    const w = judge(tc({ field: ["phone"], steps: [fill({ phone: "abc" })] }), data({ formCase: true, messages: [COULD_NOT], filled: { filled: [], unfilled: [], changed: [{ label: "Phone", kind: "phone", said: '"abc"' }] } }));
+    assert.equal(w.status, "blocked", w.actual);
+    // A line that names the problem is still the form's check.
+    const x = judge(tc({ field: ["phone"], steps: [fill({ phone: "abc" })] }), data({ formCase: true, formStopped: ["POST x.test/enquiry.php — not sent"], messages: ["Please enter a valid phone number and try again"], filled: { filled: [], unfilled: [], changed: [{ label: "Phone", kind: "phone", said: '"abc"' }] } }));
+    assert.equal(x.status, "passed", x.actual);
+  });
+
+  it("a wrong-email case on a form with no email field is not applicable, and is not made", async () => {
+    const { judge } = await import("../src/tester/flows.js");
+    const { formErrorCases } = await import("../src/tester/features.js");
+    const v = judge(tc({ field: ["email"], steps: [fill({ email: "name@" })] }), data({ formCase: true, formStopped: ["POST x.test/enquiry.php — not sent"], messages: [COULD_NOT], filled: { filled: [], unfilled: [], changed: [] } }));
+    assert.equal(v.status, "skipped", v.actual);
+    assert.match(v.actual, /^Not applicable: the form has no email field/);
+    const fl = (key: string, type: string, label: string) => ({ key, type, name: key, id: key, label, placeholder: "", autocomplete: "", required: true, minlength: key === "name" ? 2 : 0, options: 0 });
+    const site = (fields: unknown[]) => ({ startUrl: "https://x.test/", purpose: "", understoodBy: "rules", pages: [{ url: "https://x.test/contact/", title: "Contact", kind: "contact", purpose: "", heading: "", excerpt: "", components: [{ kind: "contact-form", label: "Enquiry", selector: "#enquiry", meta: { fl: JSON.stringify(fields) } }] }] }) as never;
+    const noEmail = formErrorCases(site([fl("name", "text", "Your name"), fl("phone", "tel", "Phone number"), fl("consent", "checkbox", "I agree")]), new Map());
+    assert.ok(!noEmail.some((c) => c.id === "combo1"), noEmail.map((c) => c.title).join("\n"));
+    const withEmail = formErrorCases(site([fl("name", "text", "Your name"), fl("email", "email", "Email")]), new Map());
+    assert.ok(withEmail.some((c) => c.id === "combo1"));
+  });
+
+  it("with no connection, the form's own 'could not send' tells the visitor, even when its send was not seen", async () => {
+    const { judge } = await import("../src/tester/flows.js");
+    const v = judge(tc({ id: "offline1", kind: "form-offline" }), data({ formCase: true, messages: [COULD_NOT] }));
+    assert.equal(v.status, "passed", v.actual);
+    assert.match(v.actual, /Could not send, please try again/);
+    // Nothing said and nothing sent: still "could not test".
+    assert.equal(judge(tc({ id: "offline1", kind: "form-offline" }), data({ formCase: true, messages: [] })).status, "blocked");
+  });
 });
 
 /**

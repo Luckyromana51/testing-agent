@@ -747,6 +747,9 @@ export function formErrorCases(site: SiteMap, fileSets: Map<string, FileSet>, te
     const fill = (set?: Record<string, string>): Action => ({ do: "fill-form", scope, email, ...(set ? { set } : {}) });
     const all = (): Action[] => [fill()];
     const where = new URL(cp.url).pathname;
+    // Round 12 again (demo /mobile/contact/ has name, phone, details and a consent box, no email): the
+    // wrong-email case is made only when the form has an email field (or its fields are not known).
+    if (!model.length || model.some((f) => fieldKind(f) === "email"))
     out.push({
       id: "combo1",
       kind: "form-combos",
