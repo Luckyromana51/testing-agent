@@ -72,7 +72,11 @@ export function plainSummary(result: Pick<ScanResult, "findings" | "pages" | "ov
   const tasks = result.findings.filter((f) => f.rule.startsWith("ai-tester:"));
   const caseNames = new Set(tasks.map((f) => f.title));
   const parts: string[] = [];
-  parts.push(`We tested ${result.pages.length} ${unit}${result.pages.length === 1 ? "" : "s"} and found ${groups.length} distinct issue${groups.length === 1 ? "" : "s"}.`);
+  // Round 12 again (demo /software: "28 pages (12 variants)" at the top, "We tested 40 pages" here):
+  // views of one page with other parameters are counted the same way as in the page count.
+  const variants = result.pages.filter((p) => (p as { variantOf?: string }).variantOf).length;
+  const tested = result.pages.length - variants;
+  parts.push(`We tested ${tested} ${unit}${tested === 1 ? "" : "s"}${variants ? ` (${variants} variant${variants === 1 ? "" : "s"})` : ""} and found ${groups.length} distinct issue${groups.length === 1 ? "" : "s"}.`);
   // Round 8 (Lucky: "1 high need fixing first"): the noun and verb follow the count.
   if (crit || high) parts.push(`${crit ? `${crit} critical` : ""}${crit && high ? " and " : ""}${high ? `${high} high` : ""} ${crit + high === 1 ? "bug needs" : "bugs need"} fixing first: ${crit + high === 1 ? "it breaks" : "they break"} something visitors do, or ${crit + high === 1 ? "puts" : "put"} data at risk.`);
   else parts.push("Nothing critical or high was found; what is left is polish.");

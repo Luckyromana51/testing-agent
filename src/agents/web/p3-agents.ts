@@ -134,7 +134,10 @@ export const mediaA11yAgent: PageAgent = {
     const facts = await ctx.page
       .evaluate(() => {
         // A <video> with no file (a camera preview, a stream set by script) is not a video to caption.
-        const videos = Array.from(document.querySelectorAll("video")).filter((v) => v.currentSrc || v.getAttribute("src") || v.querySelector("source"));
+        // Round 12 again (demo gallery: 12 scroll-driven clips on /talvora-talent, a muted film loop on
+        // /brew-house): a muted video with no controls has no sound a visitor can turn on, and one hidden
+        // from screen readers is decoration. Neither has speech to caption (WCAG 1.2.2 is for sound).
+        const videos = Array.from(document.querySelectorAll("video")).filter((v) => (v.currentSrc || v.getAttribute("src") || v.querySelector("source")) && !((v.muted && !v.controls) || v.closest('[aria-hidden="true"]')));
         const videosNoCaptions = videos.filter((v) => !v.querySelector('track[kind="captions"],track[kind="subtitles"]')).length;
         const audios = Array.from(document.querySelectorAll("audio"));
         const bodyText = (document.body.textContent ?? "").toLowerCase();

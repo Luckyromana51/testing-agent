@@ -2,7 +2,7 @@ import { resultScopeKey } from "./scope.js";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { chromium } from "playwright";
-import { bugList, CATEGORY_NAME, compareRuns, effectiveScore, falseAlarms, partialAreas, plainText, type Bug } from "./bugs.js";
+import { bugList, CATEGORY_NAME, compareRuns, effectiveScore, falseAlarms, partialAreas, plainText, withoutCount, type Bug } from "./bugs.js";
 import { handbookReport } from "./handbook.js";
 import { describeTool, TOOLS } from "./tools/index.js";
 import { checkOutcomes, notConnectedWhy, OUTCOME_LABEL, ranLine, type Outcome } from "./outcomes.js";
@@ -331,9 +331,13 @@ export function reportHtml(run: Run, projectName: string, brand = process.env.RE
   const capLine = shown.cap
     ? `<p class="capline"><b>Score ${shown.cap.score}, capped to ${shown.overall}</b> because of ${capping.length || shown.cap.by.length} verified Critical bug${(capping.length || shown.cap.by.length) === 1 ? "" : "s"} (${esc((capping.length ? capping.map((b) => `${b.id}: ${b.title}`) : shown.cap.by).slice(0, 3).join("; "))}). Fix ${(capping.length || shown.cap.by.length) === 1 ? "it" : "them"}, or mark ${(capping.length || shown.cap.by.length) === 1 ? "it" : "them"} as a false alarm, and the score goes back to ${shown.cap.score}.</p>`
     : "";
+  // Round 12 again (demo /mobile/apps run on 24 Dec compared with that day's /software run): when the
+  // last test of the site had another scope, the line says so.
+  const lastScope = earlier[0] ? ("bugs" in earlier[0] ? earlier[0].scope : resultScopeKey(earlier[0].result)) : undefined;
+  const otherScope = Boolean(lastScope && resultScopeKey(r) && lastScope !== resultScopeKey(r));
   const lastDate = earlier[0] ? new Date("at" in earlier[0] ? earlier[0].at : earlier[0].createdAt).toLocaleDateString("en-IN", { dateStyle: "medium" }) : "";
   const since = cmp
-    ? ` · since the last test of this site${lastDate ? ` (${esc(lastDate)})` : ""}: <b>${cmp.counts.new} new</b>${cmp.counts.newPage ? ` (${cmp.counts.newPage} on page${cmp.counts.newPage === 1 ? "" : "s"} tested for the first time)` : ""}, <b>${cmp.counts.still} still open</b>, <b>${cmp.counts.cameBack} came back</b>, <b>${cmp.counts.fixed} fixed</b> (not found in 2 tests in a row)${cmp.counts.notFound ? `, <b>${cmp.counts.notFound} not found this time</b> (fixed if the next test agrees)` : ""}${cmp.counts.notRetested ? `, <b>${cmp.counts.notRetested} not re-tested</b> (this test did not open their pages)` : ""}${cmp.counts.falseAlarms ? `, <b>${cmp.counts.falseAlarms} removed</b> (marked as a false alarm)` : ""}${cmp.counts.corrected ? `, <b>${cmp.counts.corrected} removed (false alarm)</b>: the tool's check was corrected, nothing was fixed on the site` : ""}${cmp.counts.unsure ? `, <b>${cmp.counts.unsure} could not be confirmed this time</b> (in "Needs manual check", not counted as fixed)` : ""} (matched by bug ID)`
+    ? ` · since the last test of this site${lastDate ? ` (${esc(lastDate)}${otherScope ? ", a test with another scope" : ""})` : ""}: <b>${cmp.counts.new} new</b>${cmp.counts.newPage ? ` (${cmp.counts.newPage} on page${cmp.counts.newPage === 1 ? "" : "s"} tested for the first time)` : ""}, <b>${cmp.counts.still} still open</b>, <b>${cmp.counts.cameBack} came back</b>, <b>${cmp.counts.fixed} fixed</b> (not found in 2 tests in a row)${cmp.counts.notFound ? `, <b>${cmp.counts.notFound} not found this time</b> (fixed if the next test agrees)` : ""}${cmp.counts.notRetested ? `, <b>${cmp.counts.notRetested} not re-tested</b> (this test did not open their pages)` : ""}${cmp.counts.falseAlarms ? `, <b>${cmp.counts.falseAlarms} removed</b> (marked as a false alarm)` : ""}${cmp.counts.corrected ? `, <b>${cmp.counts.corrected} removed (false alarm)</b>: the tool's check was corrected or now shows it as information, nothing was fixed on the site` : ""}${cmp.counts.unsure ? `, <b>${cmp.counts.unsure} could not be confirmed this time</b> (in "Needs manual check", not counted as fixed)` : ""} (matched by bug ID)`
     : " · first test of this site";
   const manualCount = r.manual?.length ?? 0;
   const marked = falseAlarmList(r, issues, cmp?.falseAlarm);
@@ -407,8 +411,8 @@ ${releaseSection(releaseSummary(r, bugs, opts.plan))}
 ${top ? `<h2>Fix these 5 first</h2><ol class="top">${top}</ol>` : ""}
 ${marked.length ? `<p class="muted"><b>Removed (${marked.length}): marked as a false alarm by your team and left out:</b> ${marked.slice(0, 10).map((m) => `${esc(m.title)}${m.reason ? ` (${esc(cut(m.reason, 120))})` : ""}`).join("; ")}${marked.length > 10 ? ` and ${marked.length - 10} more` : ""}</p>` : ""}
 ${r.domainShared ? `<p class="muted"><b>Domain checks (${r.domainShared.count}) are in the ${esc(r.domainShared.host)} report</b> of ${esc(r.domainShared.at.slice(0, 10))}: ${esc(r.domainShared.titles.slice(0, 6).join("; "))}. They belong to ${esc(r.domainShared.domain)} (DNS, email records, lookalike domains, demo hosts), so they are shown once per domain and are not counted here.</p>` : ""}
-${corrected.length ? `<p class="muted"><b>Removed (false alarm) (${corrected.length}): reported by an older version of the tool, whose check was corrected. Nothing changed on the site, so they are not "Fixed":</b> ${corrected.slice(0, 10).map((c) => `${esc(plainText(c.title))} (${esc(c.id)}: ${esc(c.what)})`).join("; ")}${corrected.length > 10 ? ` and ${corrected.length - 10} more` : ""}</p>` : ""}
-${fixed.length ? `<p class="muted"><b>Fixed since the last test (${fixed.length}):</b> ${fixed.slice(0, 10).map((f) => `${esc(plainText(f.title))} (${esc(f.id)})`).join("; ")}${fixed.length > 10 ? ` and ${fixed.length - 10} more` : ""}</p>` : ""}
+${corrected.length ? `<p class="muted"><b>Removed (false alarm) (${corrected.length}): reported by an older version of the tool, whose check was corrected or now shows it as information. Nothing changed on the site, so they are not "Fixed":</b> ${corrected.slice(0, 10).map((c) => `${esc(withoutCount(plainText(c.title)))} (${esc(c.id)}: ${esc(c.what)})`).join("; ")}${corrected.length > 10 ? ` and ${corrected.length - 10} more` : ""}</p>` : ""}
+${fixed.length ? `<p class="muted"><b>Fixed since the last test (${fixed.length}):</b> ${fixed.slice(0, 10).map((f) => `${esc(withoutCount(plainText(f.title)))} (${esc(f.id)})`).join("; ")}${fixed.length > 10 ? ` and ${fixed.length - 10} more` : ""}</p>` : ""}
 <h2>What was not tested</h2>
 ${notTestedBox(r)}
 ${loaded ? `<p class="muted">${loaded} speed reading${loaded === 1 ? " was" : "s were"} taken while many pages loaded at once. ${loaded === 1 ? "It is" : "They are"} in the appendix for information only: the score and the severities use the pages measured on their own (3 runs each, the middle value).</p>` : ""}

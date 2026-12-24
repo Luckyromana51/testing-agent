@@ -298,6 +298,10 @@ export const mediaPlaysAgent: PageAgent = {
         // Practice-site run (the-internet's /permissions camera preview): a player with no file is a
         // place for a live camera or a stream the page sets by script, not a video that fails.
         if (!src && !m.querySelector("source")) continue;
+        // Round 12 again (demo /brew-house, /saffron-table: a muted, hidden film the page scrubs as the
+        // visitor scrolls): a video hidden from screen readers, or muted with no controls and no
+        // autoplay, is a picture the page drives itself, not a player a visitor presses play on.
+        if (m.getAttribute("aria-hidden") === "true" || m.closest('[aria-hidden="true"]') || (m.tagName === "VIDEO" && m.muted && !m.controls && !m.autoplay)) continue;
         // Round 7: the open-source test browser has no H.264, HEVC or AAC (a licence limit): a file
         // in those formats that "does not play" here may play for every visitor.
         var typ = ((m.querySelector("source") || {}).type || "").toLowerCase();
@@ -325,6 +329,8 @@ export const mediaPlaysAgent: PageAgent = {
     // in a format the test browser cannot decode is "Could not test" (Round 7, Lucky).
     const broken: { src: string; why: string; http?: number }[] = [];
     const codecOnly: { src: string; why: string; http?: number }[] = [];
+    // The player did not start, but its file answers (200 or 206): the two methods disagree.
+    const loads: { src: string; why: string; http?: number }[] = [];
     for (const r of failed) {
       let http: number | undefined;
       if (/^https?:/.test(r.src)) {
@@ -334,6 +340,7 @@ export const mediaPlaysAgent: PageAgent = {
           .catch(() => undefined);
       }
       if (r.codec && http !== undefined && http < 400) codecOnly.push({ ...r, http });
+      else if (http !== undefined && http < 400 && /did not load/.test(r.why)) loads.push({ ...r, http });
       else broken.push({ ...r, ...(http !== undefined ? { http } : {}) });
     }
     const out: Finding[] = [];
@@ -350,6 +357,19 @@ export const mediaPlaysAgent: PageAgent = {
           ...(broken.some((b) => (b.http ?? 0) >= 400) ? { confirmedBy: "The file's own address answers with an error" } : {}),
         }),
       );
+    if (loads.length) {
+      const f = finding({
+        category: "functional",
+        rule: "media:does-not-play",
+        severity: "medium",
+        title: "A video or audio player did not start in the test",
+        detail: "Pressing play did not start it, but its file loads from its own address. The page may start it only after a click or a scroll, so a person should check.",
+        pageUrl: url,
+        evidence: list(loads.map((b) => `${b.src.slice(0, 120)}: it did not start, but the file answers HTTP ${b.http}`)),
+      });
+      toManual(f, "not-confirmed", "Not confirmed: the player did not start when pressed, but its file loads, so the two checks disagree. Check by hand that it plays.", [`Open ${url}`, "Press play on each video or audio player (or scroll to it)", "Check the time moves and there is picture and sound"]);
+      out.push(f);
+    }
     if (codecOnly.length) {
       const f = finding({
         category: "functional",

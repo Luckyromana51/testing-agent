@@ -28,6 +28,13 @@ const BROWSER_PRODUCTS = new Set(["website", "webapp", "saas", "crm", "ecommerce
 const isUrl = (s: string) => /^https?:\/\//.test(s);
 
 /** What a result's "pages" are: web pages, API endpoints, or files. */
+
+/** Round 12 again: "28 pages (12 variants)", as in the report: views of one page with other parameters are counted apart. */
+function pagesTested(pages: { url: string; variantOf?: string }[], one: string): string {
+  const variants = pages.filter((p) => p.variantOf).length;
+  return `${plural(pages.length - variants, one)}${variants ? ` (${plural(variants, "variant")})` : ""}`;
+}
+
 function unitOf(run: Run): { one: string; many: string; tab: string } {
   const label = run.result?.label?.pages;
   if (label === "Endpoints") return { one: "endpoint", many: "endpoints", tab: "Endpoints" };
@@ -100,7 +107,7 @@ export function Report({ id }: { id: string }) {
           ) : (
             `Queued ${new Date(run.createdAt).toLocaleString()}`
           )}
-          {run.result && unitOf(run).one !== "file" && ` · ${plural(run.result.pages.length, unitOf(run).one)} tested`}
+          {run.result && unitOf(run).one !== "file" && ` · ${pagesTested(run.result.pages, unitOf(run).one)} tested`}
           {run.agents && ` · ${run.agents.length} agents`}
           {run.tools && run.tools.length > 0 && ` · ${plural(run.tools.length, "tool")}`}
         </div>
@@ -267,7 +274,7 @@ export function Report({ id }: { id: string }) {
           {Boolean(run.siteSince.notRetested) && <span className="muted" title="This test did not open their pages or run their checks">{run.siteSince.notRetested} not re-tested</span>}
           {Boolean(run.siteSince.falseAlarms) && <span className="muted" title="Marked as a false alarm by your team">{run.siteSince.falseAlarms} removed</span>}
           {Boolean(run.siteSince.corrected) && (
-            <span className="muted" title={`Reported by an older version of the tool, whose check was corrected. Nothing changed on the site, so not "Fixed": ${(run.siteSince.correctedList ?? []).map((c) => `${c.title} (${c.what})`).join("; ")}`}>
+            <span className="muted" title={`Reported by an older version of the tool, whose check was corrected or now shows it as information. Nothing changed on the site, so not "Fixed": ${(run.siteSince.correctedList ?? []).map((c) => `${c.title} (${c.what})`).join("; ")}`}>
               {run.siteSince.corrected} removed (false alarm)
             </span>
           )}

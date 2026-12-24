@@ -55,7 +55,7 @@ export function BugsTab({ runId, hasProject }: { runId: string; hasProject: bool
                 {data.since.notFound ? `, ${data.since.notFound} not found this time (fixed after one more clean test)` : ""}
                 {data.since.notRetested ? `, ${data.since.notRetested} not re-tested (this test did not open their page)` : ""}
                 {data.since.falseAlarms ? `, ${data.since.falseAlarms} removed (marked as a false alarm)` : ""}
-                {data.since.corrected ? `, ${data.since.corrected} removed (false alarm: the tool's check was corrected, nothing was fixed on the site)` : ""}
+                {data.since.corrected ? `, ${data.since.corrected} removed (false alarm: the tool's check was corrected or now shows it as information, nothing was fixed on the site)` : ""}
                 {data.since.unsure ? `, ${data.since.unsure} could not be confirmed this time (not counted as fixed)` : ""} (matched by bug ID).
               </span>
             ) : (

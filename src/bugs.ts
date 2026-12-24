@@ -206,9 +206,17 @@ export function withoutCount(title: string): string {
   const plural = (t: string) => t.replace(/\b(\d[\d,]*)\s+((?:[a-z-]+\s+){0,2}[a-z-]+)\(s\)/gi, (_m, n: string, w: string) => (n === "1" ? `1 ${w}` : `${n} ${w}s`)).replace(/([a-z])\(s\)/gi, "$1s");
   // "Text is cut off when spacing is widened (1 place)", "Text is drawn over other text in 3 places".
   title = title.replace(/\s*\(\d[\d,]* (?:place|item|element|spot)s?\)/gi, "").replace(/ in \d[\d,]* (?:place|spot)s?\b/gi, "");
+  // Round 12 again (demo /software: "The page makes 194 requests while loading", "Privacy notice is
+  // hard to read: 6,989 words with no short summary", "(Est savings of 60 KiB)"): the count or
+  // estimate is in the bug's Actual line, not its title.
+  title = title
+    .replace(/\s*\(est(?:imated)? savings of [^)]*\)/gi, "")
+    .replace(/\bmakes [\d,]+ requests\b/i, "makes too many requests")
+    .replace(/:\s*[\d,]+ words with no short summary/i, ": long, with no short summary");
   const m = /^(\d[\d,]*)\s+(?!(?:ms|s|sec|seconds?|minutes?|min|h|hours?|days?|kb|mb|gb|bytes?|px|%|g|kg|fps|x|times?|of|out|in|to|and|or)\b)([a-z][\w-]*)(.*)$/i.exec(title);
   if (!m) return plural(title);
   const [, , first, rest] = m;
+  // A bug joins pages with different counts, so the title is plural: "Videos without captions".
   const word = /\(s\)$/.test(first) ? first.replace(/\(s\)$/, "s") : first;
   return plural(`${word.charAt(0).toUpperCase()}${word.slice(1)}${rest}`);
 }
@@ -735,7 +743,7 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
     title = speed?.headline && speedText?.lcp
       ? `Pages load slowly: main content takes ${speed.headline} to appear${loadNote}`
       : one && value
-        ? `Pages load slowly: ${one[1].replace(/\s*\(.*\)$/, "")} is ${value} (should be ${one[2]})${others ? `, and ${others} more speed problem${others === 1 ? "" : "s"}` : ""}`
+        ? `Pages load slowly: ${one[1].replace(/\s*\(.*\)$/, "")} is ${value} (should be ${one[2]})${others ? `, and ${others === 1 ? "one more speed problem" : "other speed problems"}` : ""}`
         : f.title;
   }
   else if (speed?.headline && !fam) title = rep.title.replace(NUM_UNIT, speed.headline) + loadNote;
@@ -750,7 +758,11 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
   const useSpeed = Boolean(speed) && (!fam || !parts.length);
   const foundLines = found?.split("\n").slice(0, 2).join("; ");
   const range = !parts.length && !useSpeed ? rangeOf(g.items) : undefined;
-  const measured = parts.length
+  // Round 12 again (demo /software: "Measured: page 3, phone"): a picture change is measured by how
+  // much of the picture changed, never by the picture's label.
+  const shares = /^visual:/.test(rep.rule) ? g.items.map((x) => Number(/(\d+(?:\.\d+)?)% of the \w+ picture changed/.exec(x.detail)?.[1])).filter((n) => n > 0) : [];
+  const visualMeasure = shares.length ? `${Math.max(...shares)}% of the picture changed${shares.length > 1 ? ` (the most on one page; ${Math.min(...shares)}% the least)` : ""}` : undefined;
+  const measured = visualMeasure ?? (parts.length
     ? undefined
     : useSpeed
       ? speed!.value
@@ -758,7 +770,7 @@ export function bugOf(g: IssueGroup, issue?: Issue, runId?: string, pages?: Page
         ? range
         : foundLines && /(^|[\s(:=,])\d/.test(foundLines)
           ? foundLines
-          : NUM_UNIT.exec(rep.title)?.[0];
+          : NUM_UNIT.exec(rep.title)?.[0]);
   // One "Should be" per bug: the family's or the rule's, never one per part.
   const joined = fam && parts.length > 0;
   // Round 10 (Lucky: "'Pages load slowly' has a CDN 'Should be'. Show the LCP element and the
@@ -861,7 +873,14 @@ export function compareRuns(current: Pick<Run, "result">, earlier: (Pick<Run, "r
   });
   // What this test could not confirm ("Needs manual check") is not "Fixed".
   const unsure = new Set((current.result.manual ?? []).map((m) => `${m.rule}@${templateOf(m.pageUrl)}`));
-  return compareHistory(snapsOf(current), snaps, hidden, unsure, testedOf(current.result), current.result.checksVersion ?? CHECKS_VERSION);
+  // Round 12 again: bugs of earlier tests that this test still finds but shows as information.
+  const nowInfo = new Map(
+    groupFindings(current.result.findings.filter((f) => f.severity === "info")).map((g) => {
+      const why = /\(([^()]+): shown as information, not a bug\.\)/.exec(g.first.detail)?.[1];
+      return [g.key, why ? `still found, now shown as information: ${why.charAt(0).toLowerCase()}${why.slice(1)}` : "still found, now shown as information, not a bug"] as const;
+    }),
+  );
+  return compareHistory(snapsOf(current), snaps, hidden, unsure, testedOf(current.result), current.result.checksVersion ?? CHECKS_VERSION, nowInfo);
 }
 
 /** What a person marked as a false alarm in this project: by key, and by the rules and page templates it was marked on. */

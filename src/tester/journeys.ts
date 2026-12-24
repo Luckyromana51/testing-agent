@@ -191,6 +191,12 @@ const CANVAS_JS = `(function () {
   }
   if (!best) return null;
   best.setAttribute("data-glv-canvas", "1");
+  // Round 12 again (demo /asterway.html: "Canvas 631 x -2270 px"): a canvas further down the page is
+  // brought on screen first, so the drag lands on it and its size is the part a visitor sees.
+  var r0 = best.getBoundingClientRect();
+  if (r0.top < 0 || r0.bottom > innerHeight || r0.left < 0 || r0.right > innerWidth) {
+    try { best.scrollIntoView({ block: r0.height > innerHeight ? "start" : "center", inline: "nearest", behavior: "instant" }); } catch (e) { best.scrollIntoView(); }
+  }
   var r2 = best.getBoundingClientRect();
   var st = getComputedStyle(best);
   var w = window;
@@ -200,7 +206,7 @@ const CANVAS_JS = `(function () {
   var decorative = st.pointerEvents === "none" || best.getAttribute("aria-hidden") === "true";
   return {
     x: Math.max(0, r2.left), y: Math.max(0, r2.top),
-    width: Math.min(r2.width, innerWidth - Math.max(0, r2.left)), height: Math.min(r2.height, innerHeight - Math.max(0, r2.top)),
+    width: Math.max(0, Math.min(r2.right, innerWidth) - Math.max(0, r2.left)), height: Math.max(0, Math.min(r2.bottom, innerHeight) - Math.max(0, r2.top)),
     full: r2.width >= innerWidth * 0.9 && r2.height >= innerHeight * 0.8,
     webgl: best.getAttribute("data-glv-gl") || "",
     engine: engine,
@@ -288,6 +294,10 @@ export async function canvasJourney(page: Page, context: BrowserContext, url: st
   const out: CanvasReport = { found: Boolean(c), glErrors: [], notes: [] };
   if (!c) return out;
   Object.assign(out, { size: `${Math.round(c.width)} x ${Math.round(c.height)} px`, full: c.full, webgl: c.webgl, engine: c.engine, invites: c.invites, decorative: c.decorative });
+  if (c.width < 50 || c.height < 50) {
+    out.notes.push("the view could not be brought on screen, so it was not dragged");
+    return out;
+  }
   const clip = { x: c.x, y: c.y, width: Math.max(1, Math.min(c.width, 1366)), height: Math.max(1, Math.min(c.height, 900)) };
   const snap = () => page.screenshot({ clip, type: "png", scale: "css", animations: "allow" }).catch(() => Buffer.alloc(0));
   const cx = c.x + clip.width / 2;

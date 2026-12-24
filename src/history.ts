@@ -272,7 +272,7 @@ function matches(cur: BugSnap, curUnique: Set<string>, earlier: BugSnap[]): BugS
  * was fixed that way, judged only against tests that opened its page. `tested` is what this test
  * looked at.
  */
-export function compareHistory(current: BugSnap[], earlier: SiteSnapshot[], hidden: Set<string> = new Set(), unsure: Set<string> = new Set(), tested?: Tested, checks: number = CHECKS_VERSION): HistoryCompare | null {
+export function compareHistory(current: BugSnap[], earlier: SiteSnapshot[], hidden: Set<string> = new Set(), unsure: Set<string> = new Set(), tested?: Tested, checks: number = CHECKS_VERSION, nowInfo: Map<string, string> = new Map()): HistoryCompare | null {
   if (!earlier.length) return null;
   const cur = current.filter((b) => !hiddenBy(hidden, b));
   const snaps = earlier.map((s) => ({ bugs: s.bugs.filter((b) => !hiddenBy(hidden, b)), tested: testedOfSnap(s), checks: s.checks }));
@@ -330,7 +330,11 @@ export function compareHistory(current: BugSnap[], earlier: SiteSnapshot[], hidd
       }
       // Round 10: its check was corrected since that test, so it was a false alarm, not fixed.
       const fix = correctionFor(b.rules, e.checks, checks);
-      if (fix) corrected.push({ ...b, what: fix.what });
+      // Round 12 again: still found, but now shown as information (a showcase's search advice, a
+      // gallery's menu checks): nothing was fixed on the site, so it is not "Fixed".
+      const info = nowInfo.get(b.key);
+      if (info) corrected.push({ ...b, what: info });
+      else if (fix) corrected.push({ ...b, what: fix.what });
       else if (!lookedAgain(tested, b)) notRetested.push(b);
       else if (cleanBefore + 1 >= FIXED_AFTER) fixed.push(b);
       else notFound.push(b);

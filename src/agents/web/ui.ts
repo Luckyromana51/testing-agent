@@ -289,6 +289,27 @@ const COVER_JS = `(function () {
   return { share: covered / vh, bars: bars, popups: popups };
 })()`;
 
+/**
+ * Round 12 again: the part of an address that asks the page to open a panel or dialog
+ * ("?assistant=1", "?chat=open", "#signup"), or undefined. Such a panel was asked for by the link.
+ */
+export function askedForPanel(address: string): string | undefined {
+  let u: URL;
+  try {
+    u = new URL(address);
+  } catch {
+    return undefined;
+  }
+  const PANEL = /^(assistant|ai|chat|chatbot|bot|advisor|help|support|modal|popup|pop|dialog|lightbox|overlay|drawer|panel|open|show|tour|login|signin|sign-in|signup|sign-up|register|subscribe|newsletter|quote|enquiry|inquiry|book|booking|contact|demo|preview|video|share|cart|menu|search|filter)$/i;
+  for (const [k, v] of u.searchParams) {
+    if (PANEL.test(k) && !/^(0|false|off|no|closed?)$/i.test(v)) return `?${k}${v ? `=${v}` : ""}`;
+    if (/^(open|show|modal|panel|view|tab|popup|dialog)$/i.test(k) && PANEL.test(v)) return `?${k}=${v}`;
+  }
+  const hash = u.hash.replace(/^#/, "");
+  if (hash && PANEL.test(hash)) return `#${hash}`;
+  return undefined;
+}
+
 export const coverAgent: PageAgent = {
   id: "ui.cover",
   name: "Bars and pop-ups covering the phone screen",
@@ -299,8 +320,13 @@ export const coverAgent: PageAgent = {
   products: WEB_PRODUCTS,
   stage: "mobile",
   skipErrorPages: true,
-  async run({ page, url }) {
+  async run({ page, url, result }) {
     const c = (await page.evaluate(COVER_JS)) as { share: number; bars: string[]; popups: string[] };
+    // Round 12 again (demo /software: /hotel?assistant=1 "Shift brief", /subscriptions?assistant=1
+    // "Orbit AI"): a link that asks for the panel (?assistant=1, ?chat=open, #signup) opens it on
+    // purpose. The same page opened without it has no pop-up, so it is not a pop-up on arrival.
+    const asked = askedForPanel(result?.redirectedFrom ?? url) ?? askedForPanel(url);
+    if (asked) c.popups = [];
     const out: Finding[] = [];
     if (c.share > 0.3) {
       out.push(

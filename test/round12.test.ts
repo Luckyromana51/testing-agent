@@ -730,7 +730,7 @@ describe("round 12: what the real demo run still showed", () => {
 
   it("bug titles carry no leading count, and '(s)' becomes a real plural", async () => {
     const { withoutCount } = await import("../src/bugs.js");
-    assert.equal(withoutCount("1 request(s) failed to load"), "Requests failed to load");
+    assert.equal(withoutCount("3 request(s) failed to load"), "Requests failed to load");
     assert.equal(withoutCount("3 focused items are hidden behind a fixed bar"), "Focused items are hidden behind a fixed bar");
     assert.equal(withoutCount("1 video(s) without captions"), "Videos without captions");
     assert.equal(withoutCount("3 clickable items cannot be reached with the keyboard"), "Clickable items cannot be reached with the keyboard");
@@ -779,5 +779,132 @@ describe("round 12: what the real demo run still showed", () => {
     assert.ok(isMachineProxy("net::ERR_PROXY_CONNECTION_FAILED"));
     assert.ok(!isMachineProxy("net::ERR_NAME_NOT_RESOLVED"));
     assert.ok(!isMachineProxy("net::ERR_CONNECTION_REFUSED"));
+  });
+});
+
+/**
+ * Round 12 again (24 December 2026: Lucky sent the list a second time). The rerun of
+ * demo.glvinfotechsolutions.com/software on the current code still showed these, each fixed here.
+ */
+describe("round 12 again: what the second demo rerun showed", () => {
+  let browser: Browser;
+  before(async () => {
+    browser = await chromium.launch();
+  });
+  after(async () => {
+    await browser.close();
+  });
+
+  /** /hotel?assistant=1: the link opens the "Shift brief" assistant, a dialog over half the phone screen. */
+  const ASSISTANT = `<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Hotel</title>
+<style>body{margin:0;font:16px system-ui} dialog{position:fixed;left:12px;right:12px;bottom:8px;top:auto;height:55vh;margin:0;width:auto;max-width:none;border:1px solid #ccc}</style></head>
+<body><main><h1>Front desk</h1><p>${words(60)}</p></main><dialog open aria-label="Shift brief"><p>${words(30)}</p><button>Close</button></dialog></body></html>`;
+
+  it("a panel the link itself asks for (?assistant=1) is not a pop-up on arrival; the same panel with no such link is", async () => {
+    const { askedForPanel } = await import("../src/agents/web/ui.js");
+    assert.equal(askedForPanel("https://demo.test/hotel?assistant=1"), "?assistant=1");
+    assert.equal(askedForPanel("https://demo.test/admissions?design=campus&assistant=1"), "?assistant=1");
+    assert.equal(askedForPanel("https://demo.test/x?open=chat"), "?open=chat");
+    assert.equal(askedForPanel("https://demo.test/x#signup"), "#signup");
+    assert.equal(askedForPanel("https://demo.test/hotel?assistant=0"), undefined);
+    assert.equal(askedForPanel("https://demo.test/mobile/apps?os=ios"), undefined);
+    assert.equal(askedForPanel("https://demo.test/hotel"), undefined);
+    const page = await browser.newPage({ viewport: PHONE });
+    try {
+      await page.setContent(ASSISTANT);
+      const run = (url: string, redirectedFrom?: string) => coverAgent.run({ page, url, result: { url, status: 200, ...(redirectedFrom ? { redirectedFrom } : {}) } } as never) as Promise<Finding[]>;
+      assert.deepEqual((await run("https://demo.test/hotel?assistant=1")).filter((f) => f.rule === "ui:intrusive-popup"), []);
+      // /subscriptions?assistant=1 lands on /subscriptions with the panel open.
+      assert.deepEqual((await run("https://demo.test/subscriptions", "https://demo.test/subscriptions?assistant=1")).filter((f) => f.rule === "ui:intrusive-popup"), []);
+      const plain = (await run("https://demo.test/hotel")).filter((f) => f.rule === "ui:intrusive-popup");
+      assert.equal(plain.length, 1);
+      assert.match(plain[0].evidence ?? "", /Shift brief/);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("'In short' counts pages the way the page count does: variants apart", async () => {
+    const { plainSummary } = await import("../src/priority.js");
+    const pages = [{ url: "https://d.test/a" }, { url: "https://d.test/a?assistant=1", variantOf: "https://d.test/a" }, { url: "https://d.test/b" }];
+    const text = plainSummary({ findings: [], pages: pages as never, overallScore: 100, incomplete: [] } as never);
+    assert.match(text, /^We tested 2 pages \(1 variant\) and found 0 distinct issues\./);
+  });
+
+  it("no count or estimate is left in a bug's title; the slow-load title names one part and 'other speed problems'", async () => {
+    const { withoutCount } = await import("../src/bugs.js");
+    assert.equal(withoutCount("The page makes 194 requests while loading"), "The page makes too many requests while loading");
+    assert.equal(withoutCount("Privacy notice is hard to read: 6,989 words with no short summary at the top"), "Privacy notice is hard to read: long, with no short summary at the top");
+    assert.equal(withoutCount("Use efficient cache lifetimes (Est savings of 60 KiB)"), "Use efficient cache lifetimes");
+    assert.equal(withoutCount("1 request(s) failed to load"), "Requests failed to load");
+    // Measurements stay (round 11 asked for the number on a slow page).
+    assert.equal(withoutCount("Main content takes 4.7 s to appear (LCP)"), "Main content takes 4.7 s to appear (LCP)");
+  });
+
+  it("a picture change is measured by how much changed, not by the picture's label", async () => {
+    const { bugList } = await import("../src/bugs.js");
+    const f = (pageUrl: string, pct: number): Finding => ({ id: pageUrl, category: "visual", rule: "visual:changed", severity: "medium", title: "The page looks different from its approved picture (phone)", detail: `${pct}% of the phone picture changed since it was approved on 2026-12-18.`, pageUrl, evidence: "page 3, phone" }) as Finding;
+    const bugs = bugList({ id: "r", result: { startUrl: "https://d.test/", pages: [], findings: [f("https://d.test/a", 6.5), f("https://d.test/b", 1.51)], scores: {}, overallScore: 90 } } as never);
+    const text = JSON.stringify(bugs[0]);
+    assert.match(text, /6\.5% of the picture changed/);
+    assert.doesNotMatch(text, /Measured: page 3/);
+  });
+
+  it("a muted clip with no controls, or one hidden from screen readers, needs no captions; a video with sound does", async () => {
+    const { mediaA11yAgent } = await import("../src/agents/web/p3-agents.js").then((m) => ({ mediaA11yAgent: Object.values(m).find((x) => (x as { id?: string }).id === "a11y.media") as { run: (c: unknown) => Promise<Finding[]> } }));
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`<main><video muted playsinline src="/clip.mp4"></video><div aria-hidden="true"><video src="/bg.mp4" autoplay loop></video></div></main>`);
+      assert.deepEqual(await mediaA11yAgent.run({ page, url: "https://d.test/talvora-talent" }), []);
+      await page.setContent(`<main><video controls src="/talk.mp4"></video><video muted controls src="/talk2.mp4"></video></main>`);
+      const found = await mediaA11yAgent.run({ page, url: "https://d.test/talk" });
+      assert.equal(found.filter((x) => x.rule === "mediaa11y:no-captions").length, 1);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("a muted film the page scrubs on scroll is not a player that fails; the 3D view is brought on screen first", async () => {
+    const { mediaPlaysAgent } = await import("../src/agents/web/human-checks.js");
+    const { canvasJourney } = await import("../src/tester/journeys.js");
+    const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
+    try {
+      await page.route("https://media.test/**", (r) => (r.request().url().endsWith("/") ? r.fulfill({ contentType: "text/html", body: "<main></main>" }) : r.fulfill({ status: 404, body: "" })));
+      await page.goto("https://media.test/");
+      await page.setContent(`<main><h1>Brew house</h1><video muted playsinline preload="none" aria-hidden="true" tabindex="-1" src="https://media.test/film-v2.mp4"></video><video muted playsinline src="https://media.test/scrub.mp4"></video></main>`);
+      assert.deepEqual(await mediaPlaysAgent.run({ page, url: "https://media.test/brew-house" } as never), []);
+      await page.setContent(`<main><video controls src="https://media.test/talk.mp4"></video></main>`);
+      const found = (await mediaPlaysAgent.run({ page, url: "https://media.test/talk" } as never)) as Finding[];
+      assert.equal(found.filter((f) => f.rule === "media:does-not-play" && !f.manual).length, 1);
+      // /asterway.html: the 3D view sits below the first screen.
+      await page.setContent(`<main><div style="height:2400px">${words(40)}</div><canvas width="631" height="631" style="width:631px;height:631px;display:block"></canvas><div style="height:600px"></div></main>`);
+      const report = await canvasJourney(page, page.context(), "https://media.test/asterway.html", [], []);
+      assert.equal(report.size, "631 x 631 px");
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("a bug an earlier test reported that this test shows as information is not 'Fixed'", async () => {
+    const { compareRuns } = await import("../src/bugs.js");
+    const f = (severity: string, detail: string): Finding => ({ id: "x", category: "seo", rule: "seo:no-meta-description", severity, title: "No meta description", detail, pageUrl: "https://d.test/a" }) as Finding;
+    const run = (sev: string, detail: string) => ({ result: { startUrl: "https://d.test/", pages: [{ url: "https://d.test/a" }], findings: [f(sev, detail)], scores: {}, overallScore: 90, checksVersion: 13 } });
+    const cmp = compareRuns(run("info", "Add one. (A showcase or demo site is not meant to rank in search: shown as information, not a bug.)") as never, [run("low", "Add one.") as never])!;
+    assert.equal(cmp.fixed.length, 0);
+    assert.equal(cmp.corrected.length, 1);
+    assert.match(cmp.corrected[0].what, /still found, now shown as information: a showcase/);
+  });
+
+  it("the round 12 corrections are listed as removed false alarms, not fixed", async () => {
+    const { CHECKS_VERSION, correctionFor } = await import("../src/corrections.js");
+    assert.equal(CHECKS_VERSION, 13);
+    assert.match(correctionFor(["ui:intrusive-popup@/noor-atelier"], 12)?.what ?? "", /3D stage|\?assistant=1/);
+    // A real failure the site fixed stays "Fixed": only checks whose false alarms were removed are listed.
+    assert.equal(correctionFor(["failed-request@/"], 12), undefined);
+    assert.equal(correctionFor(["seo:no-title@/"], 12), undefined);
+    assert.match(correctionFor(["dark:fake-timer@/cinema"], 12)?.what ?? "", /seat/);
+    assert.match(correctionFor(["mediaa11y:no-captions@/x"], 12)?.what ?? "", /muted/);
+    assert.equal(correctionFor(["axe:color-contrast@/x"], 12), undefined);
+    assert.equal(correctionFor(["ui:intrusive-popup@/x"], 13), undefined, "seen by this version: not a correction");
   });
 });

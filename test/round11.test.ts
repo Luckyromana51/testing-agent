@@ -356,7 +356,7 @@ describe("round 11 A2: a download link is a download", () => {
 describe("round 11: the corrected checks are listed as removed false alarms", () => {
   it("names the round 11 corrections", async () => {
     const { CHECKS_VERSION, correctionFor } = await import("../src/corrections.js");
-    assert.equal(CHECKS_VERSION, 12);
+    assert.ok(CHECKS_VERSION >= 12);
     assert.match(correctionFor(["hack:hidden-iframe@x"], 11)?.what ?? "", /ad, analytics/);
     assert.match(correctionFor(["testssl:ipv4_in_header@x"], 11)?.what ?? "", /cookie/);
     assert.equal(correctionFor(["axe:label@x"], 11), undefined);
@@ -485,7 +485,7 @@ describe("round 11 C6, C7, A15/B6: titles with a number, the console line, a sho
     const bugs = bugList(run([f({ rule: "lighthouse:perf-tbt", title: "Total Blocking Time is 480 ms" }), f({ rule: "perf:dom-size", severity: "low", title: "Page has 6,018 elements (very large)" })]));
     const slow = bugs.find((b) => /^Pages load slowly/.test(b.title));
     assert.ok(slow, bugs.map((b) => b.title).join(" | "));
-    assert.match(slow!.title, /Total Blocking Time is 480 ms \(should be under 200 ms\), and 1 more speed problem/);
+    assert.match(slow!.title, /Total Blocking Time is 480 ms \(should be under 200 ms\), and one more speed problem/);
   });
 
   it("says what the clean console and CSP check saw", async () => {

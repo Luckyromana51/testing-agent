@@ -80,7 +80,7 @@ describe("practice sites: pure rules", () => {
   });
 
   it("the checks corrected by the practice runs are listed as removed false alarms, not fixed", () => {
-    assert.equal(CHECKS_VERSION, 12);
+    assert.ok(CHECKS_VERSION >= 12);
     assert.match(correctionFor(["page-error-status@x"], 10)?.what ?? "", /401/);
     assert.match(correctionFor(["sec:password-over-http@x"], 10)?.what ?? "", /local|private network/);
     assert.match(correctionFor(["a11y:keyboard-trap@x"], 10)?.what ?? "", /shadow/);

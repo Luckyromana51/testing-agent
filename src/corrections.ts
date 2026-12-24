@@ -11,7 +11,7 @@
  * corrections made since.
  */
 
-export const CHECKS_VERSION = 12;
+export const CHECKS_VERSION = 13;
 
 export interface Correction {
   /** The CHECKS_VERSION that first had the corrected check. */
@@ -54,6 +54,14 @@ export const CORRECTIONS: Correction[] = [
   { version: 12, rule: /^(small-tap-targets|tablet-small-targets)$/, what: "spans in a PDF preview, a canvas or an editor are not tap targets" },
   { version: 12, rule: /^(perf:hanging-request|page-load-failed)$/, what: "a request slow only while the test loaded the site is timed again alone (3 runs) before it is reported, and a download link is not a failed page" },
   { version: 12, rule: /^ux:(review|ai-review)$/, what: '"no links" is not a dead end on a sign-in screen' },
+  // Round 12 (Lucky's demo gallery list, 18 and 24 December 2026).
+  { version: 13, rule: /^(ui:intrusive-popup|ui:sticky-cover|a11y:focus-obscured)$/, what: "a full-screen 3D stage under see-through text, an app's own box or side rail, and a panel the link itself opens (?assistant=1) are not pop-ups or covering bars" },
+  { version: 13, rule: /^visual:[a-z-]+$/, what: "each view is compared with its approved picture once per test: two links that land on the same address are not two changes" },
+  { version: 13, rule: /^dark:fake-timer$/, what: "a seat, booking or session hold that counts down is not a fake offer countdown" },
+  { version: 13, rule: /^(heavy-page|carbon:heavy-page|lighthouse:perf-total-byte-weight)$/, what: "page weight and CO2 are one bug, with a weight limit that follows the site's purpose" },
+  { version: 13, rule: /^media:does-not-play$/, what: "a muted film the page drives itself (hidden from screen readers, or with no controls) is not a player, and a file that loads is not a broken player" },
+  { version: 13, rule: /^mediaa11y:no-captions$/, what: "a muted video with no controls (no sound to turn on) or one hidden from screen readers needs no captions" },
+  { version: 13, rule: /^ai-tester:main-menu$/, what: "menu labels are matched by their words; counts such as (12) are ignored" },
 ];
 
 /** The rule of a history rule key ("rule|title words@template" or "rule@template"). Pure. */
